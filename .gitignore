@@ -3,6 +3,9 @@ node_modules/
 .env.local
 *.log
 dist/
+# Firmware do người vận hành upload qua server.js (UPLOAD_DIR mặc định).
+# Không có '/' ở cuối: khớp cả thư mục lẫn symlink, để `git clean -fd` của deploy không xóa nó.
+/uploads
 
 # Firmware & Build Artifacts
 *.bin
