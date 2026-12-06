@@ -1,8 +1,15 @@
 # Hướng Dẫn Triển Khai Khối Điều Khiển Motor Đề (Starter Motor)
 
+> **Ghi chú 2026-12-06:** đã sửa cho khớp netlist và phần cứng thực tế: starter là motor **brushless** 3 dây (không cảm
+> biến) chạy bằng ESC BLHeli_S; tín hiệu ESC starter ở **GPIO25** (header U4 `ESC_START` chân 3, qua R21 220 Ω), bơm ở
+> **GPIO26** (U9 chân 3, qua R20 220 Ω); trên ESP32 dùng LEDC trực tiếp, không dùng thư viện Servo/ESP32Servo. Cách nối
+> GND (mục 1.1) đã sửa để tránh vòng đất qua board ECU. Nguyên nhân reset ở ~1465 µs chưa được đo xác nhận: firmware hiện
+> in `EV:BOOT|RST=<lý do>` khi khởi động (`RST=BROWNOUT` = sụt áp). Đi dây pha starter xa cảm biến RPM:
+> `RPM_FRONTEND_REWORK.md`; nguồn glow plug: `EGT_GLOWPLUG_GROUNDING.md`.
+
 ## Mục Tiêu
 
-Giải quyết triệt để **lỗi reset tại mức xung ~1465µs** của mạch ECU khi khởi động động cơ phản lực Enjet E86, bằng cách đồng bộ hóa **Phần cứng (Hardware)**, **Cài đặt ESC (Configuration)**, và **Phần mềm (Firmware Code)**.
+Xử lý **lỗi reset tại mức xung ~1465µs** của mạch ECU khi khởi động động cơ phản lực Enjet E86, bằng cách đồng bộ hóa **Phần cứng (Hardware)**, **Cài đặt ESC (Configuration)**, và **Phần mềm (Firmware Code)**.
 
 ---
 
@@ -20,23 +27,31 @@ Giải quyết triệt để **lỗi reset tại mức xung ~1465µs** của m�
 |-----------|---------|
 | **Pin LiPo 3S khởi động motor đề** | Cấp riêng cho ESC 30A |
 | **Nguồn vi điều khiển** | BEC 5V từ pin 2S/3S khác HOẶC sạc dự phòng 5V USB riêng |
-| **Nối chung GND** | ✅ Nối GND của ESC + GND của vi điều khiển cùng với pin (điểm tham chiếu chung) |
+| **GND tham chiếu** | ✅ Dây GND (nâu) của rắc servo ESC (U4 chân 1) đã nối GND ESC với GND ECU — **không** nối thêm dây GND riêng từ pin motor tới mạch ECU |
 | **Không nối chung VDD** | ❌ Tuyệt đối không dùng chung pin 3S trực tiếp |
 
 **Sơ đồ nối nguồn**:
 ```
 Pin 3S (Motor)
   ├─ Dây (+) → ESC 30A (cực dương IN)
-  ├─ Dây (-) → ESC GND (cực âm IN)
-  └─ GND chung tới vi điều khiển
+  └─ Dây (-) → ESC GND (cực âm IN)
+ESC starter ── rắc servo: GND (nâu) + tín hiệu (vàng) xoắn với nhau → ECU U4 (chân 1, 3); dây đỏ BEC để trống
 
 Pin 5V / BEC (Vi điều khiển)
-  ├─ Dây 5V → Arduino/ESP32 VCC
-  ├─ Dây GND → Arduino/ESP32 GND
-  └─ GND chung tới pin motor (điểm tham chiếu duy nhất)
+  ├─ Dây 5V → ECU U10 (5V_LOGIC)
+  └─ Dây GND → ECU U10 GND
 
 (Không có dây VDD trực tiếp từ pin 3S motor tới vi điều khiển)
 ```
+
+**Tránh vòng đất**: dòng starter (hàng chục ampe) phải về pin qua dây âm động lực của ESC, không chia sang dây GND mảnh của
+rắc servo và mạch ECU. Vì vậy:
+- Không nối thêm dây GND từ pin motor (hoặc từ âm ESC) tới board ECU/UBEC ngoài dây GND của rắc servo.
+- Nếu nhiều ESC (starter, bơm) và UBEC dùng chung một pin: nối các cực âm động lực về **một điểm sao** (âm pin hoặc board
+  phân phối nguồn), dây ngắn, không đi vòng qua board ECU.
+- Pin glow plug: xem `EGT_GLOWPLUG_GROUNDING.md` (với đầu dò EGT nối vỏ, âm pin glow không được chung với âm ESC/ECU).
+- Laptop nối USB với ECU cũng nối GND ECU vào GND laptop: khi chạy starter, cho laptop chạy pin (rút sạc) hoặc dùng bộ
+  cách ly USB.
 
 ### 1.2 Tụ Lọc Nguồn Lớn (Buffer Capacitor) — **KHUYẾN CÁO**
 
@@ -232,10 +247,11 @@ Sau khi đã nạp cấu hình chống reset (Mục 2.4), cần thêm bước n�
 
 Từ lúc này, hành trình ga của ESC đã được đồng bộ chuẩn xác với mạch ECU tự chế.
 
-**✅ Đã tích hợp sẵn vào firmware chính** (`ECU_TestV1_EGT_DRY_START_PATCH.ino`) — không cần nạp riêng 1 sketch bench cho bước này nữa:
-- Lệnh Serial/API: `esccal start` (phát MAX 2000µs trên PUMP+STARTER, tự động hạ về MIN 1000µs sau 5 giây — non-blocking, không dùng `delay()` để không treo vòng lặp ECU) và `esccal cancel` (hủy giữa chừng, về an toàn ngay)
-- Nút bấm trên **Web UI, tab Settings**: "⚠️ Bắt Đầu Cân Chỉnh ESC" (có hộp thoại xác nhận nhắc tháo bánh răng/củ đề trước) và "Hủy / Về An Toàn"
-- Chỉ hoạt động khi ECU đang ở mode **WAITING/ABORTED** (giống các lệnh test tay khác), van nhiên liệu không mở trong lúc chạy lệnh này (chỉ hiệu chỉnh dải PWM, không phun dầu thật)
+**✅ Đã tích hợp sẵn vào firmware chính** (`ECU_ManualV1.ino`) — không cần nạp riêng 1 sketch bench cho bước này nữa:
+- Lệnh Serial: `esccal start` (giữ 2000µs trên cả ESC bơm và ESC starter tối đa 5 giây rồi về 1000µs, không treo vòng lặp ECU) và `esccal cancel` (hủy giữa chừng, về an toàn ngay; mọi lệnh dừng như `estop`, `alloff` cũng hủy)
+- Nút bấm trên dashboard (tab Settings), có bước xác nhận nhắc tháo bánh răng/củ đề trước
+- Bị từ chối khi động cơ đang chạy (`ERR:REFUSED|ENGINE_LIVE`), khi đang chốt lỗi hoặc ngay sau dừng khẩn cấp; trong lúc cân chỉnh van luôn đóng, glow tắt và mọi lệnh điều khiển khác bị từ chối
+- ⚠️ Chỉ bấm `esccal start` khi **pin ESC đang rút**, rồi cắm pin trong vòng 5 giây. Nếu ESC đã có điện và đã arm, 2000µs là **ga tối đa**: starter quay hết cỡ và bơm bơm hết cỡ — tháo củ đề/khớp starter và tháo ống dầu bơm khỏi động cơ trước khi cân chỉnh
 
 ---
 
@@ -266,7 +282,11 @@ Ví dụ:
 
 Dưới đây là code Arduino/ESP32 để test thuật toán ramping:
 
-#### **Phiên Bản 1: Dùng Servo library (Đơn giản)**
+#### **Phiên Bản 1: Dùng Servo library (Đơn giản)** — chỉ cho Arduino AVR
+
+> ⚠️ Không dùng thư viện Servo/ESP32Servo cho ESC trên ESP32 của dự án này: bản ESP32Servo lệch phiên bản với core ESP32 đã
+> từng tạo xung PWM sai làm starter giật/khựng trên bàn thử. Trên ESP32 dùng Phiên Bản 2 (LEDC trực tiếp) hoặc
+> `escAttach()` / `escWriteUs()` trong `ECU_ManualV1.ino`.
 
 ```cpp
 #include <Servo.h>
@@ -280,7 +300,7 @@ const int rampInterval = 10; // Cứ mỗi 10ms thì tăng xung 1 lần (1µs)
 void setup() {
   Serial.begin(115200);
   
-  // Gắn servo vào chân GPIO (ví dụ: chân 9 trên Arduino, GPIO 27 trên ESP32)
+  // Gắn servo vào chân 9 (Arduino AVR)
   starterMotor.attach(9);
   
   // Khởi tạo ESC ở mức 0% ga (1000µs)
@@ -325,9 +345,8 @@ void loop() {
 #### **Phiên Bản 2: Dùng LEDC (ESP32 native, không cần Servo library)**
 
 ```cpp
-// ESP32 LEDC PWM
-const int MOTOR_PIN = 27;        // Chân GPIO điều khiển motor
-const int LEDC_CHANNEL = 0;
+// ESP32 LEDC PWM (Arduino core ESP32 >= 3.x: ledcAttach/ledcWrite theo CHÂN)
+const int MOTOR_PIN = 25;        // ESC starter trên board ECU (U4 chân 3); ESC bơm là GPIO26
 const int LEDC_FREQ = 50;        // 50Hz cho servo/ESC
 const int LEDC_RES = 16;         // 16-bit resolution
 const int PWM_MIN = 1000;        // µs
@@ -376,9 +395,9 @@ void loop() {
 // Hàm chuyển đổi µs → duty cycle LEDC
 void writePWM(int microSeconds) {
   // LEDC 50Hz → 1 chu kỳ = 20ms = 20000µs
-  // duty = (microSeconds / 20000) × 2^16
-  int duty = map(microSeconds, 1000, 2000, 800, 1600);  // Tương ứng với 5% – 8% duty
-  ledcWrite(LEDC_CHANNEL, duty);
+  // duty = microSeconds / 20000 × (2^16 - 1): 1000µs → 3276 (5%), 2000µs → 6553 (10%)
+  uint32_t duty = (uint32_t)microSeconds * 65535UL / 20000UL;
+  ledcWrite(MOTOR_PIN, duty);
 }
 ```
 
@@ -393,7 +412,7 @@ void writePWM(int microSeconds) {
 2. **Cấp nguồn**: 
    - Pin 3S cho ESC
    - BEC 5V cho Arduino/ESP32
-   - Cắm cáp từ GPIO (Arduino pin 9 / ESP32 GPIO 27) vào chân tín hiệu ESC
+   - Cắm cáp từ GPIO (Arduino pin 9 / ESP32 GPIO25 = header U4 chân 3 trên board ECU) vào chân tín hiệu ESC
 
 3. **Mở Serial Monitor** ở 115200 baud → xem in log PWM
 
@@ -408,7 +427,7 @@ void writePWM(int microSeconds) {
 | Triệu chứng | Nguyên nhân | Cách khắc phục |
 |-----------|----------|---|
 | Motor không quay | ESC không nhận lệnh | Kiểm tra cáp nối GPIO → ESC, kiểm tra ESC đã khởi tạo thành công |
-| Motor quay rồi dừng + reset | Sụt áp → vi điều khiển reset | Kiểm tra tụ lọc 1000µF đã hàn chưa? Kiểm tra pin 3S có đủ dung lượng không? |
+| Motor quay rồi dừng + reset | Sụt áp → vi điều khiển reset (xác nhận bằng `EV:BOOT\|RST=BROWNOUT` khi ECU khởi động lại) | Kiểm tra tụ lọc 1000µF đã hàn chưa? Kiểm tra pin 3S có đủ dung lượng không? Đo 5 V tại U10 bằng máy hiện sóng |
 | Reset ở tua cao nhất | Dòng quá lớn | Giảm `targetPWM` xuống, hoặc tăng `rampInterval` (chậm hơn) |
 | Motor khởi động rất yếu | Startup Power ESC quá thấp | Tăng từ 0.125 lên 0.25 / 0.375 trong BLHeliSuite |
 
@@ -420,7 +439,7 @@ void writePWM(int microSeconds) {
 - [ ] Chuẩn bị 2 pin LiPo riêng (1 cho ESC motor, 1 cho BEC vi điều khiển)
 - [ ] Hàn capacitor 1000µF/25V song song vào 2 cực vào ESC
 - [ ] **Nối Mạch Lọc Nhiễu DC 0-50V 4A**: Pin → Mạch lọc → UBEC 5V → ESP32
-- [ ] Nối dây GND chung giữa pin motor + pin BEC + vi điều khiển (điểm tham chiếu duy nhất)
+- [ ] GND: chỉ qua dây GND của rắc servo ESC; nếu các ESC/UBEC chung pin thì nối các cực âm động lực về một điểm sao (mục 1.1) — không nối thêm dây GND từ pin motor tới ECU
 - [ ] Chuẩn bị mạch CH340 với jumper 3.3V
 
 ### ✅ Giai Đoạn 2: Cấu Hình ESC
@@ -478,8 +497,8 @@ void writePWM(int microSeconds) {
 - Mỗi lần test cách nhau ít nhất 5–10 phút (để pin hạ nhiệt)
 
 ⚠️ **Motor Đề**:
-- Motor đề của Enjet E86 thường là motor brushed DC nhỏ (không phải brushless)
-- Nếu ESC của bạn là cho brushless, cần ESC khác hoặc chuyển đổi firmware (nếu ESC hỗ trợ)
+- Motor đề trên bản dựng này là motor **brushless 3 dây, không cảm biến** (đã xác nhận), chạy bằng ESC BLHeli_S — đúng loại ESC
+- Motor đặt cách cảm biến RPM KMZ10A khoảng 4–5 cm: bó gọn/xoắn ba dây pha và dây nguồn ESC, đi xa cảm biến và cáp RPM
 
 ---
 
@@ -490,6 +509,6 @@ Bằng cách kết hợp:
 2. **Tuning ESC** (Startup Power + Timing + Low RPM Protect)
 3. **Code ramping mịn** (tăng dòng từ từ)
 
-Bạn sẽ **loại bỏ triệt để lỗi reset ở 1465µs** và có một khối điều khiển motor đề ổn định, sẵn sàng cho giai đoạn khởi động động cơ phản lực tiếp theo.
+Bạn sẽ giảm mạnh nguy cơ reset ở ~1465µs (nguyên nhân cần xác nhận bằng `EV:BOOT|RST=...` và đo nguồn) và có một khối điều khiển motor đề ổn định, sẵn sàng cho giai đoạn khởi động động cơ phản lực tiếp theo.
 
 Nếu vẫn gặp khó khăn ở bất kỳ bước nào, hãy báo với mình — chúng ta sẽ debug từng phần một! 🚀
