@@ -26,6 +26,7 @@
 
 // Single firmware version marker (VER= in telemetry, EV:BOOT)
 #define ECU_FW_VERSION "8.0"
+char buildId[9] = "00000000";   // BUILD=: first 8 hex chars of the running image MD5 (set in setup(); zeros = unknown)
 
 // 1 = disable the brown-out detector (old behaviour). Default 0: a supply sag resets the chip cleanly (outputs float low).
 #ifndef ECU_DISABLE_BROWNOUT
@@ -44,18 +45,12 @@
   #include <ArduinoOTA.h>
 #endif
 
-// Forward declarations & Global variables needed across functions
-extern bool sdMounted;
-extern void allOff();
-extern void sendWebStatus();
-extern void sdLogEvent(const char* evt);
-extern void sdLogEvent(const String& msg);
-extern int pumpUs;
-extern int startUs;
-extern const char* rpmEdgeName();
+// Forward declarations
 extern char otaUrl[192];
 extern SemaphoreHandle_t sdMutex;
-void emergencyStop();
+void allOff(const char* cause);
+void sendWebStatus();
+bool sdLogEvent(const char* evt);
 void applyOutputs();
 void tripEngine(uint8_t code, const char* detail);
 bool fuelOn();
@@ -615,39 +610,31 @@ void updateEgt() {
   }
 }
 
-// ---------------- SD config (Chuyển sang HSPI để không đụng VSPI của MAX31855) ----------------
+// ---------------- SD card (HSPI, separate from the MAX31855 pins) ----------------
 SPIClass sdSPI(HSPI);
-bool sdOk = false, sdMounted = false;
+bool sdMounted = false;                      // FAT mounted; changed with sdMutex held once the SD task runs
 static const char* CONFIG_PATH = "/ECUCFG.TXT";
 
-bool mountSd(bool force = false) {
-  if (sdMounted && sdOk && !force) return true;
-
-  sdOk = false;
-  sdMounted = false;
-
+// quiet = no prints (the SD task on Core 0 re-mounts with it). A failed card is unmounted first: SD.begin() is a
+// no-op while an old mount is still registered.
+bool mountSd(bool quiet = false) {
+  if (sdMounted) return true;
+  SD.end();
   pinMode(PIN_SD_CS, OUTPUT);
   digitalWrite(PIN_SD_CS, HIGH);
-
   sdSPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
   delay(20);
-
-  // Thử 4MHz trước, nếu không được thử 1MHz
-  if (!SD.begin(PIN_SD_CS, sdSPI, 4000000)) {
-    if (!SD.begin(PIN_SD_CS, sdSPI, 1000000)) {
-      Serial.println("SD: begin() FAIL.");
-      return false;
-    }
-  }
-
-  if (SD.cardType() == CARD_NONE) {
-    Serial.println("SD: no card inserted.");
+  if (!SD.begin(PIN_SD_CS, sdSPI, 4000000) && !SD.begin(PIN_SD_CS, sdSPI, 1000000)) {   // 4 MHz, then 1 MHz
+    if (!quiet) Serial.println("SD: begin() FAIL.");
     return false;
   }
-
-  sdOk = true;
+  if (SD.cardType() == CARD_NONE) {
+    SD.end();
+    if (!quiet) Serial.println("SD: no card inserted.");
+    return false;
+  }
   sdMounted = true;
-  Serial.println("SD: Mounted OK.");
+  if (!quiet) Serial.println("SD: Mounted OK.");
   return true;
 }
 
@@ -658,6 +645,8 @@ Preferences preferences;
 char wifiSsid[33] = "";
 char wifiPass[64] = "";
 bool wifiConnecting = false;
+uint32_t wifiConnectStartMs = 0;
+static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;   // WIFI=CONNECTING ends after this without association
 bool wifiScanRequested = false;
 unsigned long wifiScanStartMs = 0;
 
@@ -670,6 +659,17 @@ void connectWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(wifiSsid, wifiPass);
   wifiConnecting = true;
+  wifiConnectStartMs = millis();
+}
+
+// loop(): no association 20 s after connectWifi() -> stop the driver's retries (non-blocking) and report WIFI=OFF
+void updateWifiConnect() {
+  if (!wifiConnecting || WiFi.status() == WL_CONNECTED) return;
+  if (millis() - wifiConnectStartMs < WIFI_CONNECT_TIMEOUT_MS) return;
+  wifiConnecting = false;
+  WiFi.disconnect(false, false, 0);
+  Serial.println("WIFI: connect timeout");
+  sendWebStatus();
 }
 
 // Config ranges / defaults. validateConfig() runs after the NVS load, the SD import and every setter.
@@ -679,7 +679,9 @@ static const uint32_t LINK_TO_DEF_MS = 3000, LINK_TO_MIN_MS = 1000, LINK_TO_MAX_
 
 bool linkTimeoutValid(long v) { return v == 0 || (v >= (long)LINK_TO_MIN_MS && v <= (long)LINK_TO_MAX_MS); }
 static bool cfgFloatOk(float v, float lo, float hi) { return isfinite(v) && v >= lo && v <= hi; }
+static bool cfgRepaired = false;   // validateConfig() replaced a value (NVS load: the repaired config is written back)
 static void cfgNotice(const char* src, const char* key, const char* what, double v = NAN) {
+  cfgRepaired = true;
   Serial.print("CFG("); Serial.print(src); Serial.print("): "); Serial.print(key); Serial.print(" "); Serial.print(what);
   if (isfinite(v)) { Serial.print(" "); Serial.print(v, 0); }
   Serial.println();
@@ -762,7 +764,9 @@ bool loadConfigFromNvs() {
   oUrl.toCharArray(otaUrl, sizeof(otaUrl));
   preferences.end();
   Serial.println("NVS: Config loaded from ESP32 Flash NVS.");
+  cfgRepaired = false;
   validateConfig("NVS");
+  if (cfgRepaired) cfgDirty = true;   // deferred save writes the repaired values (engine not live at boot)
   return true;
 }
 
@@ -1021,7 +1025,7 @@ static const char* otaUpdateErrToken(int e, bool redirected) {
 void performHttpOtaUpdate() {
   int scheme = otaPrecheck();
   if (scheme < 0) return;
-  allOff();
+  allOff("OTA");
   Serial.print("HTTP OTA: outputs safe - downloading and flashing "); Serial.println(otaUrl);
   t_httpUpdate_return ret;
   int err;
@@ -1113,7 +1117,7 @@ void updateArduinoOta() {
   otaHandleAllowed = !engineLive();
   if (otaBusy) {
     if (!wasBusy) { wasBusy = true; lastTens = 255; Serial.println("OTA: network upload started - all outputs off."); }
-    if (engineLive()) allOff();
+    if (engineLive()) allOff("OTA");
     uint8_t tens = otaProgressPct / 10;
     if (tens != lastTens) { lastTens = tens; Serial.printf("OTA Progress: %u%%\n", (unsigned)tens * 10); }
   } else if (wasBusy) {
@@ -1125,193 +1129,230 @@ void updateArduinoOta() {
 }
 #endif
 
-// ---------------- SD Telemetry & Event Logging (Async Core 0 Task) ----------------
-bool sdLoggingEnabled = true;
-char sdLogPath[32] = "/ECU000.CSV";
-static uint32_t lastSdTelemetryMs = 0;
-static const uint32_t SD_LOG_PERIOD_MS = 500; // Ghi Telemetry 2Hz (500ms/mẫu)
-static uint32_t sdWriteFailCount = 0;
-static uint32_t sdConsecFail = 0;
-static const uint32_t SD_MAX_CONSEC_FAIL = 5;
+// ---------------- SD logging (writer task on Core 0) ----------------
+// loop() builds every CSV row and queues it; the SD task is the only writer of the log file and never prints.
+// EVENT rows have priority: a DATA row is queued only while >= SD_DATA_MIN_FREE slots are free and the card is not
+// failed; a row that cannot be queued is counted (sdDroppedRows). A failed write is retried; after SD_MAX_CONSEC_FAIL
+// failures in a row the card is unmounted and a re-mount is tried every SD_REMOUNT_MS. Logging then resumes in the
+// same file (with a header if the file is new on that card), starting with the row that failed.
+static const char* const SD_CSV_HEADER = "ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip";
+static const uint32_t SD_LOG_PERIOD_MS = 500;        // DATA row every 500 ms
+static const uint8_t  SD_QUEUE_SIZE = 32, SD_DATA_MIN_FREE = 8, SD_MAX_CONSEC_FAIL = 5;
+static const uint32_t SD_RETRY_MS = 100, SD_REMOUNT_MS = 10000;
+static const uint16_t SD_LOG_SLOTS = 1000;           // /ECU000.CSV .. /ECU999.CSV
+static const uint16_t SD_PROBE_FILES = 8;            // slots tried from the NVS index before a binary search
+
+bool sdLoggingEnabled = true;                        // "set sdlog on|off" (RAM only; loop task)
+char sdLogPath[16] = "/ECU000.CSV";
+enum : uint8_t { SDL_NONE = 0, SDL_OK, SDL_RETRY, SDL_FAIL };   // logger state; the SD task writes it once it runs
+volatile uint8_t sdLogState = SDL_NONE;
+volatile uint32_t sdWriteFails = 0, sdFailCount = 0, sdResumeCount = 0;   // written by the SD task only
+uint32_t sdDroppedRows = 0;                          // loop task only
+static bool sdDropRecent = false;                    // a row was dropped less than SD_DROP_SHOW_MS ago (SD=- meanwhile)
+static uint32_t sdLastDropMs = 0, sdSeenFail = 0, sdSeenResume = 0, lastSdTelemetryMs = 0;
+static const uint32_t SD_DROP_SHOW_MS = 2000;
 
 static QueueHandle_t sdQueue = NULL;
 SemaphoreHandle_t sdMutex = NULL;
 static TaskHandle_t sdTaskHandle = NULL;
-static const uint8_t SD_QUEUE_SIZE = 32;
+struct SdLogMsg { char line[256]; };
 
-struct SdLogMsg {
-  char line[256];
-};
+// ---- SD task ----
+static SdLogMsg sdRow;                               // row being written, kept until it is on the card
+static bool sdRowHeld = false;
+static bool sdRemounted = false;                     // re-mounted after a failure, no row written since
+static uint8_t sdConsecFail = 0;
 
-void sdTaskWorker(void *pvParameters) {
-  SdLogMsg msg;
-  for (;;) {
-    if (xQueueReceive(sdQueue, &msg, portMAX_DELAY) == pdTRUE) {
-      if (!sdOk || !sdLoggingEnabled) continue;
-
-      if (sdMutex && xSemaphoreTake(sdMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-        File f = SD.open(sdLogPath, FILE_APPEND);
-        if (!f) {
-          sdWriteFailCount++;
-          sdConsecFail++;
-          if (sdWriteFailCount == 1 || sdWriteFailCount % 10 == 0) {
-            Serial.print("SD LOG WRITE FAIL count="); Serial.println(sdWriteFailCount);
-          }
-          if (sdConsecFail >= SD_MAX_CONSEC_FAIL) {
-            sdOk = false;
-            Serial.println("SD LOG: DISABLED (repeated write failures - card removed or corrupt).");
-          }
-        } else {
-          size_t n = f.println(msg.line);
-          f.close();
-          if (n == 0) {
-            sdWriteFailCount++;
-            sdConsecFail++;
-          } else {
-            sdConsecFail = 0;
-          }
-        }
-        xSemaphoreGive(sdMutex);
-      }
-    }
+// 1 = written, 0 = card error, -1 = bus busy (config I/O holds the card)
+static int sdWriteLine(const char* line) {
+  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(500)) != pdTRUE) return -1;
+  int ok = 0;
+  if (sdMounted) {
+    File f = SD.open(sdLogPath, FILE_APPEND);
+    if (f) { ok = f.println(line) > 0; f.close(); }
   }
+  xSemaphoreGive(sdMutex);
+  return ok;
 }
 
-String sdFloat(float v, int decimals) {
-  if (isnan(v) || isinf(v)) return "";
-  return String(v, decimals);
+static bool sdRemount() {
+  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(500)) != pdTRUE) return false;
+  sdMounted = false;
+  bool ok = mountSd(true);
+  if (ok && !SD.exists(sdLogPath)) {                 // another card: the file starts with a header
+    File f = SD.open(sdLogPath, FILE_APPEND);
+    ok = false;
+    if (f) { ok = f.println(SD_CSV_HEADER) > 0; f.close(); }
+  }
+  xSemaphoreGive(sdMutex);
+  return ok;
 }
 
-String sdCsvQuote(String s) {
-  s.replace("\"", "\"\"");
-  return String("\"") + s + "\"";
+// One step of the SD task; returns how long the task sleeps before the next step (0 = go on at once).
+// Logging counts as resumed only when a row reached the card after the re-mount; a card that mounts but still fails
+// stays in the same failure episode (no new fail/resume report).
+uint32_t sdTaskStep() {
+  if (sdLogState == SDL_FAIL) {
+    if (!sdRemount()) return SD_REMOUNT_MS;
+    sdConsecFail = 0; sdLogState = SDL_RETRY; sdRemounted = true;
+  }
+  if (!sdRowHeld) {
+    if (xQueueReceive(sdQueue, &sdRow, pdMS_TO_TICKS(1000)) != pdTRUE) return 0;
+    sdRowHeld = true;
+  }
+  const int r = sdWriteLine(sdRow.line);
+  if (r < 0) return SD_RETRY_MS;
+  if (r > 0) {
+    sdRowHeld = false; sdConsecFail = 0; sdLogState = SDL_OK;
+    if (sdRemounted) { sdRemounted = false; sdResumeCount = sdResumeCount + 1; }
+    return 0;
+  }
+  sdWriteFails = sdWriteFails + 1;
+  if (++sdConsecFail < SD_MAX_CONSEC_FAIL) { sdLogState = SDL_RETRY; return SD_RETRY_MS; }
+  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(500)) == pdTRUE) { SD.end(); sdMounted = false; xSemaphoreGive(sdMutex); }
+  if (!sdRemounted) sdFailCount = sdFailCount + 1;   // a new failure episode
+  sdLogState = SDL_FAIL;
+  return SD_REMOUNT_MS;
 }
 
-String sdCsvLine(const char* type, const String& eventText) {
-  String line;
-  line.reserve(256);
-  line += String(millis()); line += ",";
-  line += type; line += ",";
-  line += sdFloat(egt.ok ? egt.c : NAN, 1); line += ",";
-  line += sdFloat(egt.ok ? egt.gradientCps : NAN, 1); line += ",";
-  const bool rpmShown = rpmV2.state() == RpmV2::VALID || rpmV2.state() == RpmV2::STALE;   // else rpm/fRpm empty
-  if (rpmShown) line += String(rpmL(rpmV2.rpm()));
-  line += ",";
-  if (rpmShown) line += String(rpmL(rpmV2.rpmSmoothed()));
-  line += ",";
-  line += String(rpmL(rpmV2.rpmRaw())); line += ",";
-  line += String(pumpUs); line += ",";
-  line += String(startUs); line += ",";
-  line += (ignCmd ? "1" : "0"); line += ",";
-  line += (valve1Cmd ? "1" : "0"); line += ",";
-  line += (valve2Cmd ? "1" : "0"); line += ",";
-  line += sdCsvQuote(eventText); line += ",";
-  line += rpmV2.sigName(); line += ",";
-  if (tripCode) { line += "E0"; line += (int)tripCode; } else line += "NONE";
-  return line;
+void sdTaskWorker(void*) {
+  for (;;) { const uint32_t d = sdTaskStep(); if (d) vTaskDelay(pdMS_TO_TICKS(d)); }
 }
 
-void sdAppendLine(const String& line) {
-  if (!sdOk || !sdLoggingEnabled || sdQueue == NULL) return;
-
-  SdLogMsg msg;
-  snprintf(msg.line, sizeof(msg.line), "%s", line.c_str());
-  
-  // Non-blocking send from Core 1 to Core 0 queue
-  xQueueSend(sdQueue, &msg, 0);
+// ---- loop side ----
+static const char* tripName() {
+  static const char* const n[] = {"NONE", "E01", "E02", "E03", "E04", "E05", "E06", "E07"};
+  return tripCode < 8 ? n[tripCode] : "E??";
 }
 
-void sdLogEvent(const char* msg) {
-  if (!sdOk || !sdLoggingEnabled || msg == NULL) return;
-  sdAppendLine(sdCsvLine("EVENT", String(msg)));
+// ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,"event",sig,trip. The event text is quoted
+// ('"' doubled) and shortened if the row would not fit; rpm/fRpm are empty unless the RPM state is VALID or STALE.
+static void sdCsvRow(char* out, size_t cap, bool event, const char* text) {
+  char egtC[16] = "", dEgt[16] = "", rpm[16] = "", fRpm[16] = "", tail[24];
+  if (egt.ok && isfinite(egt.c)) snprintf(egtC, sizeof(egtC), "%.1f", (double)egt.c);
+  if (egt.ok && isfinite(egt.gradientCps)) snprintf(dEgt, sizeof(dEgt), "%.1f", (double)egt.gradientCps);
+  if (rpmV2.state() == RpmV2::VALID || rpmV2.state() == RpmV2::STALE) {
+    snprintf(rpm, sizeof(rpm), "%ld", rpmL(rpmV2.rpm()));
+    snprintf(fRpm, sizeof(fRpm), "%ld", rpmL(rpmV2.rpmSmoothed()));
+  }
+  const size_t tl = (size_t)snprintf(tail, sizeof(tail), "\",%s,%s", rpmV2.sigName(), tripName());
+  size_t n = (size_t)snprintf(out, cap, "%lu,%s,%s,%s,%s,%s,%ld,%d,%d,%d,%d,%d,\"", (unsigned long)millis(),
+                              event ? "EVENT" : "DATA", egtC, dEgt, rpm, fRpm, rpmL(rpmV2.rpmRaw()), pumpUs, startUs,
+                              (int)ignCmd, (int)valve1Cmd, (int)valve2Cmd);
+  const size_t lim = cap - 1 - tl;                   // the event text ends before lim
+  for (const char* p = text; *p && n < lim; p++) {
+    if (*p == '"') { if (n + 2 > lim) break; out[n++] = '"'; }
+    out[n++] = *p;
+  }
+  memcpy(out + n, tail, tl + 1);
 }
 
-void sdLogEvent(const String& msg) {
-  if (!sdOk || !sdLoggingEnabled) return;
-  sdAppendLine(sdCsvLine("EVENT", msg));
+static bool sdDrop() { sdDroppedRows++; sdDropRecent = true; sdLastDropMs = millis(); return false; }
+
+// loop task only. Returns true if the row was queued.
+static bool sdQueueRow(bool event, const char* text) {
+  if (sdQueue == NULL || !sdLoggingEnabled) return false;
+  const unsigned freeSlots = (unsigned)uxQueueSpacesAvailable(sdQueue);
+  if (event ? freeSlots == 0 : (freeSlots < SD_DATA_MIN_FREE || sdLogState == SDL_FAIL)) return sdDrop();
+  static SdLogMsg m;                                 // kept off the loop stack
+  sdCsvRow(m.line, sizeof(m.line), event, text);
+  return xQueueSend(sdQueue, &m, 0) == pdTRUE || sdDrop();
 }
 
-void flushSdEventQueue() {
-  // FreeRTOS queue handles buffered processing asynchronously on Core 0
+bool sdLogEvent(const char* msg) { return msg != NULL && sdQueueRow(true, msg); }
+
+// SD= in telemetry: OK = logger running, writes succeed, no row lost in the last 2 s; OFF = "set sdlog off";
+// - = no card / not started / failing / rows being dropped
+static const char* sdStateText() {
+  if (!sdLoggingEnabled) return "OFF";
+  return (sdQueue != NULL && sdLogState == SDL_OK && !sdDropRecent) ? "OK" : "-";
 }
 
+// loop(): SD task state changes are reported here (the task never prints); DATA row every SD_LOG_PERIOD_MS
 void updateSdTelemetry() {
-  if (!sdOk || !sdLoggingEnabled) return;
-
-  uint32_t now = millis();
+  char ev[48];
+  if (sdDropRecent && millis() - sdLastDropMs >= SD_DROP_SHOW_MS) sdDropRecent = false;
+  if (sdFailCount != sdSeenFail) {
+    sdSeenFail = sdFailCount;
+    Serial.println("SD LOG: card write failed - logging paused, re-mount tried every 10 s.");
+    snprintf(ev, sizeof(ev), "SD_LOG_FAIL|FAILS=%lu", (unsigned long)sdWriteFails);
+    sdLogEvent(ev);
+  }
+  if (sdResumeCount != sdSeenResume) {
+    sdSeenResume = sdResumeCount;
+    Serial.printf("SD LOG: card back - logging resumed in %s (dropped rows: %lu).\n", sdLogPath, (unsigned long)sdDroppedRows);
+    snprintf(ev, sizeof(ev), "SD_LOG_RESUMED|DROPPED=%lu", (unsigned long)sdDroppedRows);
+    sdLogEvent(ev);
+  }
+  if (sdQueue == NULL || !sdLoggingEnabled) return;
+  const uint32_t now = millis();
   if (now - lastSdTelemetryMs < SD_LOG_PERIOD_MS) return;
   lastSdTelemetryMs = now;
-
-  sdAppendLine(sdCsvLine("DATA", ""));
+  sdQueueRow(false, "");
 }
 
+static void sdLogName(uint16_t i) { snprintf(sdLogPath, sizeof(sdLogPath), "/ECU%03u.CSV", (unsigned)i); }
+static bool sdLogUsed(uint16_t i) { sdLogName(i); return SD.exists(sdLogPath); }
+
+// First free log slot without scanning the card: the NVS index (next slot) and a few after it; only when those are all
+// used (a card written by older firmware) a binary search over the higher slots (files are created in order), then
+// the slots below the index. -1 = every slot used.
+static int sdPickLogSlot(uint16_t start) {
+  uint16_t i = start;
+  for (; i < SD_LOG_SLOTS && i < start + SD_PROBE_FILES; i++) if (!sdLogUsed(i)) return i;
+  uint16_t lo = i, hi = SD_LOG_SLOTS;                // slot lo - 1 is used
+  while (lo < hi) { const uint16_t mid = (uint16_t)((lo + hi) / 2); if (sdLogUsed(mid)) lo = mid + 1; else hi = mid; }
+  if (lo < SD_LOG_SLOTS) return lo;                  // hi moved: slot lo was seen free
+  for (i = 0; i < start; i++) if (!sdLogUsed(i)) return i;
+  return -1;
+}
+
+// Boot and "set sdlog on" (engine not live): mount, choose the file (NVS "logidx" = next slot), header into the new
+// file, start the SD task. Without a card the ECU runs without logging (SD=-).
 void initSdLogging() {
-  if (!sdLoggingEnabled) {
-    Serial.println("SD LOG: disabled by config.");
+  if (sdQueue != NULL) return;
+  if (sdMutex == NULL) sdMutex = xSemaphoreCreateMutex();
+  if (sdMutex == NULL || xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) != pdTRUE) return;
+  int slot = -1;
+  bool fileOk = false;
+  const bool mounted = mountSd();
+  if (mounted) {
+    preferences.begin("ecu_log", false);
+    uint16_t start = preferences.getUShort("logidx", 0);
+    if (start >= SD_LOG_SLOTS) start = 0;
+    slot = sdPickLogSlot(start);
+    if (slot >= 0) preferences.putUShort("logidx", (uint16_t)((slot + 1) % SD_LOG_SLOTS));
+    preferences.end();
+    sdLogName(slot >= 0 ? (uint16_t)slot : SD_LOG_SLOTS - 1);   // every slot used: append to /ECU999.CSV
+    File f = SD.open(sdLogPath, FILE_APPEND);
+    if (f) { fileOk = slot < 0 || f.println(SD_CSV_HEADER) > 0; f.close(); }
+  }
+  xSemaphoreGive(sdMutex);
+  if (!mounted) { Serial.println("SD LOG: card not available. ECU continues without SD logging."); return; }
+  if (slot < 0) Serial.println("SD LOG: WARNING - all 1000 slots full! Appending to ECU999.CSV.");
+  sdQueue = xQueueCreate(SD_QUEUE_SIZE, sizeof(SdLogMsg));
+  sdLogState = fileOk ? SDL_OK : SDL_FAIL;           // FAIL: the task re-mounts before it writes
+  if (sdQueue == NULL || xTaskCreatePinnedToCore(sdTaskWorker, "sdTask", 4096, NULL, 1, &sdTaskHandle, 0) != pdPASS) {
+    if (sdQueue != NULL) vQueueDelete(sdQueue);
+    sdQueue = NULL; sdLogState = SDL_NONE;
+    Serial.println("SD LOG: start FAILED - no SD logging.");
     return;
   }
-
-  if (sdMutex == NULL) {
-    sdMutex = xSemaphoreCreateMutex();
-  }
-
-  if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(1000)) == pdTRUE) {
-    bool mounted = mountSd();
-    if (!mounted) {
-      Serial.println("SD LOG: card not available. ECU continues without SD logging.");
-      xSemaphoreGive(sdMutex);
-      return;
-    }
-
-    sdWriteFailCount = 0;
-    sdConsecFail = 0;
-
-    bool slotsFull = false;
-    for (uint16_t i = 0; i < 1000; i++) {
-      snprintf(sdLogPath, sizeof(sdLogPath), "/ECU%03u.CSV", i);
-      if (!SD.exists(sdLogPath)) break;
-      if (i == 999) {
-        slotsFull = true;
-        Serial.println("SD LOG: WARNING - all 1000 slots full! Appending to ECU999.CSV.");
-      }
-    }
-    xSemaphoreGive(sdMutex);
-
-    if (sdQueue == NULL) {
-      sdQueue = xQueueCreate(SD_QUEUE_SIZE, sizeof(SdLogMsg));
-    }
-
-    if (sdTaskHandle == NULL) {
-      // Pin SD Logging task to Core 0 (xCoreID = 0)
-      xTaskCreatePinnedToCore(
-        sdTaskWorker,
-        "sdTask",
-        4096,
-        NULL,
-        1,            // Priority 1
-        &sdTaskHandle,
-        0             // Core 0
-      );
-    }
-
-    if (!slotsFull) {
-      sdAppendLine("ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip");
-    }
-    sdLogEvent(slotsFull ? "BOOT SD_LOG_READY (slots full)" : "BOOT SD_LOG_READY");
-
-    Serial.print("SD LOG: OK (Async Core 0) file="); Serial.println(sdLogPath);
-  }
+  if (fileOk) { Serial.print("SD LOG: OK (Async Core 0) file="); Serial.println(sdLogPath); }
+  else Serial.printf("SD LOG: cannot write %s - re-mount tried every 10 s.\n", sdLogPath);
+  sdLogEvent(slot >= 0 ? "BOOT SD_LOG_READY" : "BOOT SD_LOG_READY (slots full)");
 }
 
 void printSdStatus() {
+  static const char* const st[] = {"NOT_STARTED", "OK", "RETRY", "FAILED (re-mount every 10 s)"};
   Serial.println("===== SD LOG STATUS =====");
-  Serial.print("sdOk="); Serial.println(sdOk ? "OK" : "FAIL/NOT_INIT");
-  Serial.print("sdLoggingEnabled="); Serial.println(sdLoggingEnabled ? "ON" : "OFF");
-  Serial.print("sdLogPath="); Serial.println(sdLogPath);
-  Serial.print("sdWriteFailCount="); Serial.println(sdWriteFailCount);
-  Serial.print("sdQueueSpaces="); Serial.println(sdQueue ? uxQueueSpacesAvailable(sdQueue) : 0);
-  Serial.println("Task: Core 0 (Async FreeRTOS)");
-  Serial.println("Pins: CS=13 SCK=14 MOSI=23 MISO=27 (HSPI)");
+  Serial.printf("state=%s | logging=%s | file=%s | SD=%s\n", st[sdQueue != NULL ? (sdLogState & 3) : 0],
+                sdLoggingEnabled ? "ON" : "OFF", sdQueue != NULL ? sdLogPath : "-", sdStateText());
+  Serial.printf("writeFails=%lu | remounts=%lu | dropped=%lu | queueFree=%u/%u\n", (unsigned long)sdWriteFails,
+                (unsigned long)sdResumeCount, (unsigned long)sdDroppedRows,
+                sdQueue != NULL ? (unsigned)uxQueueSpacesAvailable(sdQueue) : 0u, (unsigned)SD_QUEUE_SIZE);
+  if (sdQueue == NULL) Serial.println("Logger not running: insert a card, then send 'set sdlog on' (engine stopped).");
+  Serial.println("Pins: CS=13 SCK=14 MOSI=23 MISO=27 (HSPI), writer task on Core 0");
   Serial.println("=========================");
 }
 
@@ -1340,7 +1381,11 @@ void applyOutputs() {
 
 void startEstopHold() { estopHoldActive = true; estopHoldStartMs = millis(); }
 
-void emergencyStop() {
+// cause: "CMD" (estop/coolstop), "BUTTON" or the trip code "E02".."E07". Prints exactly one EV line; the SD row
+// adds the cause and the outputs as they were before the cut.
+void emergencyStop(const char* cause) {
+  const int pumpWas = pumpUs;
+  const bool ignWas = ignCmd, v1Was = valve1Cmd, v2Was = valve2Cmd;
   egtRefresh();   // purge decision on the current EGT validity
   // Fuel + igniter off at once (no ramp)
   setPumpTargetUs(ESC_SAFE_US);
@@ -1350,35 +1395,43 @@ void emergencyStop() {
   escCalActive = false;
   applyOutputs();
   startEstopHold();
-  sdLogEvent("EV:A03_ESTOP");
 
   // Cooling purge, fail-closed: purge unless EGT is valid and <= 80 C. A running starter is left as it is.
   bool purge = true;
+  char ev[32];
   if (startTargetUs > ESC_SAFE_US) {
-    Serial.print("EV:A03|START="); Serial.println(startUs);
+    snprintf(ev, sizeof(ev), "EV:A03|START=%d", startUs);
   } else if (!egt.ok || isnan(egt.c) || egt.c > PURGE_COOL_C) {
     setStartTargetUs(PURGE_STARTER_US);
-    Serial.print("EV:A03|EGT=");
-    if (egt.ok && !isnan(egt.c)) Serial.println(egt.c, 1); else Serial.println("ERR");
+    if (egt.ok && !isnan(egt.c)) snprintf(ev, sizeof(ev), "EV:A03|EGT=%.1f", (double)egt.c);
+    else snprintf(ev, sizeof(ev), "EV:A03|EGT=ERR");
   } else {
     purge = false;
-    Serial.println("EV:A04");
+    snprintf(ev, sizeof(ev), "EV:A04");
   }
   if (purge && !purgeActive) {
     purgeActive = true; purgeEgtSeen = false; purgeCoolTiming = false; purgeStartMs = millis();
   }
   applyOutputs();
+  Serial.println(ev);
+  char row[96];
+  snprintf(row, sizeof(row), "%s|CAUSE=%s|PUMP=%d|IGN=%d|V1=%d|V2=%d", ev, cause, pumpWas, (int)ignWas, (int)v1Was, (int)v2Was);
+  sdLogEvent(row);
 }
 
-void allOff() {
+// cause: "CMD", "BUTTON" or "OTA". The caller prints EV:A05 (OTA does not).
+void allOff(const char* cause) {
+  char row[96];
+  snprintf(row, sizeof(row), "ALL_OFF|CAUSE=%s|PUMP=%d|START=%d|IGN=%d|V1=%d|V2=%d", cause, pumpUs, startUs, (int)ignCmd,
+           (int)valve1Cmd, (int)valve2Cmd);
   setPumpTargetUs(ESC_SAFE_US); setStartTargetUs(ESC_SAFE_US);
-  pumpUs = ESC_SAFE_US; startUs = ESC_SAFE_US; // Ngắt lập tức không qua Ramp
+  pumpUs = ESC_SAFE_US; startUs = ESC_SAFE_US;   // at once, no ramp
   ignCmd = false; valve1Cmd = false; valve2Cmd = false;
   escCalActive = false;
   purgeActive = false;
   applyOutputs();
   startEstopHold();
-  sdLogEvent("EV:A05_ALL_OFF");
+  sdLogEvent(row);
 }
 
 // Automatic trip: cut fuel (estop semantics + purge), latch the first cause, report once.
@@ -1399,7 +1452,9 @@ void tripEngine(uint8_t code, const char* detail) {
     return;
   }
   if (tripCode == 0) { tripCode = code; trip2Logged = 0; }
-  emergencyStop();
+  char cause[8];
+  snprintf(cause, sizeof(cause), "E%02u", (unsigned)code);
+  emergencyStop(cause);
   char line[96];
   snprintf(line, sizeof(line), "ERR:E%02u|%s", (unsigned)code, detail);
   Serial.println(line);
@@ -1647,85 +1702,105 @@ bool argFloatInRange(const String& cmd, const char* prefix, float lo, float hi, 
   return true;
 }
 
+static const char HELP_TEXT[] =
+    "===== ECU Manual V1 - commands (VER " ECU_FW_VERSION ", PROTO 2) =====\r\n"
+    "starter <1000..2000>|off | pump <1000..2000>|off | ign on|off | valve1 on|off | valve2 on|off\r\n"
+    "estop | coolstop          -> fuel + igniter off, cooling purge while hot\r\n"
+    "alloff | stop | off | shutdown -> every output off at once\r\n"
+    "ack                       -> clear the latched trip (fuel off)\r\n"
+    "status | showcfg | getcfg | sdstatus | sdtest | wifi status\r\n"
+    "rpmdetail | rpmdetail on|off | rpmreset\r\n"
+    "set ppr 1|2 | set rpmedge rising|falling\r\n"
+    "set rpmfilter <20..250>    -> RPM minimum pulse width (us), clamped by maxrpm/ppr\r\n"
+    "set pegtmax|egtmax <300..1200> | set maxrpm <5000..250000>\r\n"
+    "set startset|pumpset <1000..2000> | set startstep|pumpstep <1..100>\r\n"
+    "set linktimeout <0|1000..10000> -> ms without hb before E04 (0 = off)\r\n"
+    "set pumpramp on|off | set starterramp on|off | set sdlog on|off\r\n"
+    "esccal start | esccal cancel -> both ESCs 2000 us for 5 s, then 1000 us\r\n"
+    "savecfg -> NVS + export /ECUCFG.TXT (no WiFi password) | loadcfg -> import /ECUCFG.TXT to RAM + NVS\r\n"
+    "set wifi <ssid> <password> | set wifi \"<ssid>\" <password> | set wifi off | wifi scan\r\n"
+    "ota check | ota confirm [force] (30 s window; force skips the EGT check) | ota cancel | set ota url <url>\r\n"
+#if ECU_ENABLE_ARDUINO_OTA
+    "set ota on|off -> ArduinoOTA network upload (bench build, password)\r\n"
+#endif
+    "hb -> dashboard heartbeat (no reply; the first one arms the link watchdog)\r\n"
+    "Refused while the engine runs: set ppr|rpmfilter|rpmedge|wifi|ota|sdlog, wifi scan, ota check|confirm,\r\n"
+    "  savecfg, loadcfg, esccal start, rpmreset, rpmdetail on\r\n";
+
+// The help text is long: printed only when it fits the free TX buffer, so a pasted burst of "help" never blocks the loop.
 void printHelp() {
-  Serial.println("===== ECU Manual V1 - commands =====");
-  Serial.println("help | status | showcfg");
-  Serial.println("rpmdetail | rpmdetail on/off | rpmreset");
-  Serial.println("set rpmfilter <20..250>    -> RPM minimum pulse width (us), clamped by maxrpm/ppr");
-  Serial.println("set rpmedge rising|falling -> RPM active edge");
-  Serial.println("set ppr 1|2                -> pulses per revolution");
-  Serial.println("starter <1000..2000> | starter off  -> hold starter ESC PWM");
-  Serial.println("pump <1000..2000>    | pump off     -> hold pump ESC PWM");
-  Serial.println("ign on | ign off            -> igniter/glow");
-  Serial.println("valve1 on|off | valve2 on|off");
-  Serial.println("esccal start | esccal cancel -> ESC throttle-range calib");
-  Serial.println("estop                       -> emergency stop (fuel/ign off, starter purges)");
-  Serial.println("alloff | stop               -> all outputs to safe (total shutdown)");
-  Serial.println("savecfg | loadcfg           -> save/reload sensor setup to SD");
-  Serial.println("sdstatus | sdtest           -> check SD status / write test mark");
-  Serial.println("set sdlog on|off            -> enable/disable SD telemetry logging");
+  if (Serial.availableForWrite() < (int)sizeof(HELP_TEXT)) { Serial.println("help: serial output busy - send help again."); return; }
+  Serial.write((const uint8_t*)HELP_TEXT, sizeof(HELP_TEXT) - 1);
 }
 
-// EGT=<c>C or ERR(<fault>) | dEGT=<C/s> (0.0 when invalid or no gradient) | PEGT=<c> (= EGT without gradient) or "-"
-void printEgtFields() {
+// ---------------- Telemetry lines ----------------
+// Built in tline and sent with one Serial.write (a print from another task cannot split a line). loop task only.
+struct LineBuf {
+  char b[640];
+  size_t n = 0;
+  __attribute__((format(printf, 2, 3))) void add(const char* fmt, ...) {
+    if (n >= sizeof(b) - 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(b + n, sizeof(b) - n, fmt, ap);
+    va_end(ap);
+    if (k > 0) n = (n + (size_t)k < sizeof(b)) ? n + (size_t)k : sizeof(b) - 1;
+  }
+  void send() { Serial.write((const uint8_t*)b, n); n = 0; }
+};
+static LineBuf tline;
+
+// EGT=<c>C or ERR(<fault>) | dEGT=<C/s> (0.0 when invalid or no gradient) [| PEGT=<c> (= EGT without gradient) or -]
+static void addEgtFields(bool pegt) {
+  LineBuf& t = tline;
   egtRefresh();
-  Serial.print("EGT=");
-  if (egt.ok) { Serial.print(egt.c, 1); Serial.print("C"); } else { Serial.print("ERR("); Serial.print(egtGuard.faultText()); Serial.print(")"); }
-  Serial.print(" | dEGT="); Serial.print(isnan(egt.gradientCps) ? 0.0f : egt.gradientCps, 1);
+  if (egt.ok) t.add("EGT=%.1fC", (double)egt.c); else t.add("EGT=ERR(%s)", egtGuard.faultText());
+  t.add(" | dEGT=%.1f", isfinite(egt.gradientCps) ? (double)egt.gradientCps : 0.0);
+  if (!pegt) return;
+  if (egt.ok && isfinite(egt.cProjected3s)) t.add(" | PEGT=%.1f", (double)egt.cProjected3s); else t.add(" | PEGT=-");
 }
 
-// RPM= validated (STALE: held, LOST/NONE: 0) | FRPM= smoothed | RRPM= raw edge rate | SIG= | RNOISE=
-void printRpmFields() {
-  Serial.print(" | RPM="); Serial.print(rpmL(rpmV2.rpm()));
-  Serial.print(" | FRPM="); Serial.print(rpmL(rpmV2.rpmSmoothed()));
-  Serial.print(" | RRPM="); Serial.print(rpmL(rpmV2.rpmRaw()));
-  Serial.print(" | SIG="); Serial.print(rpmV2.sigName());
-  Serial.print(" | RNOISE="); Serial.print(rpmV2.noiseName());
+// RPM= validated (STALE: held, LOST/NONE: 0) | FRPM= smoothed | RRPM= raw edge rate | SIG= | RNOISE=, then the outputs
+static void addRpmOutputFields() {
+  LineBuf& t = tline;
+  t.add(" | RPM=%ld | FRPM=%ld | RRPM=%ld | SIG=%s | RNOISE=%s", rpmL(rpmV2.rpm()), rpmL(rpmV2.rpmSmoothed()),
+        rpmL(rpmV2.rpmRaw()), rpmV2.sigName(), rpmV2.noiseName());
+  t.add(" | PUMP=%dus | START=%dus | IGN=%d | V1=%d | V2=%d | SD=%s", pumpUs, startUs, (int)ignCmd, (int)valve1Cmd,
+        (int)valve2Cmd, sdStateText());
+}
+
+static void addWifiField() {
+  LineBuf& t = tline;
+  if (WiFi.status() == WL_CONNECTED) {
+    const IPAddress ip = WiFi.localIP();
+    t.add(" | WIFI=%u.%u.%u.%u", (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3]);
+  } else {
+    t.add(" | WIFI=%s", wifiConnecting ? "CONNECTING" : "OFF");
+  }
 }
 
 void sendWebStatus() {
-  Serial.print("WEB_DATA|");
-  printEgtFields();
-  Serial.print(" | PEGT="); if (egt.ok) { Serial.print(egt.cProjected3s, 1); } else { Serial.print("-"); }
-  printRpmFields();
-  Serial.print(" | PUMP="); Serial.print(pumpUs); Serial.print("us");
-  Serial.print(" | START="); Serial.print(startUs); Serial.print("us");
-  Serial.print(" | IGN="); Serial.print(ignCmd ? 1 : 0);
-  Serial.print(" | V1="); Serial.print(valve1Cmd ? 1 : 0);
-  Serial.print(" | V2="); Serial.print(valve2Cmd ? 1 : 0);
-  Serial.print(" | SD="); Serial.print(sdOk ? "OK" : "-");
-  Serial.print(" | ALEARN=0/0");   // learning table removed; key kept for old dashboards
-  Serial.print(" | PRAMP="); Serial.print(pumpRampEnabled ? 1 : 0);
-  Serial.print(" | SRAMP="); Serial.print(starterRampEnabled ? 1 : 0);
+  LineBuf& t = tline;
+  t.n = 0;
+  t.add("WEB_DATA|");
+  addEgtFields(true);
+  addRpmOutputFields();
+  t.add(" | ALEARN=0/0 | PRAMP=%d | SRAMP=%d", (int)pumpRampEnabled, (int)starterRampEnabled);   // ALEARN: old dashboards
   if (otaUpdatePending) {
-    int remainSec = 30 - ((millis() - otaNoticeStartMs) / 1000);
-    if (remainSec < 0) remainSec = 0;
-    Serial.print(" | OTA=PENDING_"); Serial.print(remainSec); Serial.print("S");
+    const uint32_t s = (millis() - otaNoticeStartMs) / 1000, w = OTA_PENDING_MS / 1000;
+    t.add(" | OTA=PENDING_%luS", (unsigned long)(s >= w ? 0 : w - s));
   } else {
 #if ECU_ENABLE_ARDUINO_OTA
-    Serial.print(" | OTA="); Serial.print(otaEnabled ? (otaBusy ? "BUSY" : "READY") : "OFF");
+    t.add(" | OTA=%s", otaEnabled ? (otaBusy ? "BUSY" : "READY") : "OFF");
 #else
-    Serial.print(" | OTA=OFF");
+    t.add(" | OTA=OFF");
 #endif
   }
-  Serial.print(" | WIFI=");
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.print(WiFi.localIP());
-  } else if (wifiConnecting) {
-    Serial.print("CONNECTING");
-  } else {
-    Serial.print("OFF");
-  }
-  Serial.print(" | VER=" ECU_FW_VERSION);
-  Serial.print(" | PROTO=2 | TRIP=");
-  if (tripCode) { Serial.print("E0"); Serial.print((int)tripCode); } else { Serial.print("NONE"); }
-  Serial.print(" | LINK="); Serial.print(linkStateName());
-  Serial.print(" | PURGE="); Serial.print(purgeActive ? 1 : 0);
-  Serial.print(" | LIVE="); Serial.print(engineLive() ? 1 : 0);
-  Serial.print(" | RQ="); Serial.print((unsigned)rpmV2.quality());
-  Serial.print(" | REDGE="); Serial.print((unsigned long)rpmV2.edgesPerSec());
-  Serial.print(" | LOOP="); Serial.print(loopMaxMs);
-  Serial.println();
+  addWifiField();
+  t.add(" | VER=" ECU_FW_VERSION " | PROTO=2 | TRIP=%s | LINK=%s | PURGE=%d | LIVE=%d | RQ=%u | REDGE=%lu | LOOP=%lu\r\n",
+        tripName(), linkStateName(), (int)purgeActive, (int)engineLive(), (unsigned)rpmV2.quality(),
+        (unsigned long)rpmV2.edgesPerSec(), (unsigned long)loopMaxMs);
+  t.send();
 }
 
 // Copy for a CONFIG_DATA field: '|' (field separator) and non-printable characters become '?'
@@ -1738,28 +1813,30 @@ static void cfgFieldCopy(char* out, size_t cap, const char* s) {
   out[i] = '\0';
 }
 
-// One line, one write (another core's print cannot split it)
+// One line, one write
 void sendWebConfig() {
   char ssid[sizeof(wifiSsid)], url[sizeof(otaUrl)], line[512];
   cfgFieldCopy(ssid, sizeof(ssid), wifiSsid);
   cfgFieldCopy(url, sizeof(url), otaUrl);
-  snprintf(line, sizeof(line),
+  const int n = snprintf(line, sizeof(line),
            "CONFIG_DATA|START_SET=%d | PUMP_SET=%d | START_STEP=%d | PUMP_STEP=%d | PEGT_MAX=%.1f | EGT_MAX=%.1f | MAX_RPM=%.0f"
-           " | WIFI_SSID=%s | OTA_URL=%s | PPR=%u | RPM_FILTER=%lu | RPM_EDGE=%s | LINK_TO=%lu | PROTO=2\r\n",
+           " | WIFI_SSID=%s | OTA_URL=%s | PPR=%u | RPM_FILTER=%lu | RPM_EDGE=%s | LINK_TO=%lu | PROTO=2 | BUILD=%s\r\n",
            startSetUs, pumpSetUs, startStepUs, pumpStepUs, (double)pegtLimit, (double)egtMaxLimit, (double)maxRpmLimit,
-           ssid, url, (unsigned)rpmV2.ppr(), (unsigned long)rpmV2.minPulseUs(), rpmEdgeName(), (unsigned long)linkTimeoutMs);
-  Serial.print(line);
+           ssid, url, (unsigned)rpmV2.ppr(), (unsigned long)rpmV2.minPulseUs(), rpmEdgeName(), (unsigned long)linkTimeoutMs,
+           buildId);
+  if (n > 0) Serial.write((const uint8_t*)line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1);
 }
+
+// "status": the WEB_DATA fields EGT..SD (no PEGT) + trip, link, purge, live, WiFi and build
 void printStatus() {
-  printEgtFields();
-  printRpmFields();
-  Serial.print(" | PUMP="); Serial.print(pumpUs); Serial.print("us");
-  Serial.print(" | START="); Serial.print(startUs); Serial.print("us");
-  Serial.print(" | IGN="); Serial.print(ignCmd ? 1 : 0);
-  Serial.print(" | V1="); Serial.print(valve1Cmd ? 1 : 0);
-  Serial.print(" | V2="); Serial.print(valve2Cmd ? 1 : 0);
-  Serial.print(" | SD="); Serial.print(sdOk ? "OK" : "-");
-  Serial.println();
+  LineBuf& t = tline;
+  t.n = 0;
+  addEgtFields(false);
+  addRpmOutputFields();
+  t.add(" | TRIP=%s | LINK=%s | PURGE=%d | LIVE=%d", tripName(), linkStateName(), (int)purgeActive, (int)engineLive());
+  addWifiField();
+  t.add(" | BUILD=%s\r\n", buildId);
+  t.send();
 }
 
 static const char* rpmStateName() {
@@ -1793,13 +1870,21 @@ void printRpmDetail() {
 }
 
 void showCfg() {
-  Serial.println("===== SETUP =====");
+  char ssid[sizeof(wifiSsid)];
+  cfgFieldCopy(ssid, sizeof(ssid), wifiSsid);
+  Serial.println("===== SETUP (NVS = boot config; savecfg = NVS + SD export, loadcfg = SD import) =====");
+  Serial.printf("pegtmax=%.1f C | egtmax=%.1f C | maxrpm=%.0f | linktimeout=%lu ms\r\n", (double)pegtLimit,
+                (double)egtMaxLimit, (double)maxRpmLimit, (unsigned long)linkTimeoutMs);
+  Serial.printf("startset=%d us | pumpset=%d us | startstep=%d us | pumpstep=%d us | pumpramp=%d | starterramp=%d\r\n",
+                startSetUs, pumpSetUs, startStepUs, pumpStepUs, (int)pumpRampEnabled, (int)starterRampEnabled);
   Serial.print("ppr="); Serial.println((int)pulsesPerRev);
   Serial.print("rpmfilter="); Serial.print((unsigned long)rpmMinPulseUs); Serial.print(" us (effective ");
   Serial.print((unsigned long)rpmV2.minPulseUs()); Serial.println(rpmV2.minPulseClamped() ? " us, clamped by maxrpm/ppr)" : " us)");
   Serial.print("rpmedge="); Serial.println(rpmEdgeName());
+  Serial.printf("wifi ssid=%s | ota url=%s\r\n", ssid[0] ? ssid : "-", otaUrl[0] ? otaUrl : "-");
   Serial.print("ESC period pump/start="); Serial.print(escPumpPeriodUs, 1); Serial.print("/"); Serial.print(escStartPeriodUs, 1); Serial.println(" us");
-  Serial.print("SD="); Serial.println(sdOk ? "OK" : "FAIL/NONE");
+  Serial.printf("SD=%s | BUILD=%s | VER=" ECU_FW_VERSION " | NVS %s\r\n", sdStateText(), buildId,
+                cfgDirty ? "write pending (engine live)" : "up to date");
   Serial.println("=================");
 }
 
@@ -1911,9 +1996,13 @@ void handleCommand(String cmd) {
   if (cmd == "set starterramp off") { starterRampEnabled = false; startUs = startTargetUs; Serial.println("STARTER RAMP OFF"); sendWebStatus(); return; }
 
   if (cmd == "sdstatus") { printSdStatus(); return; }
-  if (cmd == "sdtest") { sdLogEvent("SD_TEST_MARK"); flushSdEventQueue(); Serial.println("SD test mark logged."); return; }
+  if (cmd == "sdtest") { Serial.println(sdLogEvent("SD_TEST_MARK") ? "SD test mark logged." : "SD test: not logged (SD log off, not running or queue full)."); return; }
   if ((cmd == "set sdlog on" || cmd == "set sdlog off") && refuseLive(cmd.c_str())) return;
-  if (cmd == "set sdlog on")  { sdLoggingEnabled = true;  sdLogEvent("SD_LOG_ON");  Serial.println("SD log ON");  return; }
+  if (cmd == "set sdlog on") {
+    sdLoggingEnabled = true; Serial.println("SD log ON");
+    if (sdQueue == NULL) initSdLogging(); else sdLogEvent("SD_LOG_ON");   // no card at boot: start the logger now
+    return;
+  }
   if (cmd == "set sdlog off") { sdLogEvent("SD_LOG_OFF"); sdLoggingEnabled = false; Serial.println("SD log OFF"); return; }
 
   // set wifi <ssid> <password> | set wifi "<ssid with spaces>" <password> | set wifi off. Arguments keep their case.
@@ -2051,7 +2140,7 @@ void handleCommand(String cmd) {
     int us = (int)v;
     purgeActive = false;
     setStartTargetUs(us); applyOutputs();
-    sdLogEvent(String("STARTER ") + us);
+    char ev[24]; snprintf(ev, sizeof(ev), "STARTER %d", us); sdLogEvent(ev);
     Serial.print("STARTER="); Serial.println(us); return;
   }
   if (cmd.startsWith("pump ")) {
@@ -2079,6 +2168,7 @@ void handleCommand(String cmd) {
     // KHÓA AN TOÀN: Không cho bật Bơm nếu cả 2 van nhiên liệu đang đóng
     if (us > ESC_SAFE_US && !valve1Cmd && !valve2Cmd) {
       Serial.println("ERR:E01");
+      sdLogEvent("ERR:E01|PUMP_NO_VALVE");
       sendWebStatus();
       return;
     }
@@ -2093,7 +2183,7 @@ void handleCommand(String cmd) {
       if (wasValveOpen) Serial.println("EV:A01");
     }
     applyOutputs();
-    sdLogEvent(String("PUMP ") + us);
+    char ev[24]; snprintf(ev, sizeof(ev), "PUMP %d", us); sdLogEvent(ev);
     Serial.print("PUMP="); Serial.println(us); return;
   }
   if (cmd == "ign on")  {
@@ -2140,10 +2230,10 @@ void handleCommand(String cmd) {
   }
 
   if (cmd == "estop" || cmd == "coolstop") {
-    emergencyStop(); return;   // emergencyStop() prints the single EV:A03|.. / EV:A04 line
+    emergencyStop("CMD"); return;   // prints the single EV:A03|.. / EV:A04 line
   }
   if (cmd == "alloff" || cmd == "stop" || cmd == "off" || cmd == "shutdown") {
-    allOff(); Serial.println("EV:A05"); return;
+    allOff("CMD"); Serial.println("EV:A05"); return;
   }
   if (cmd == "ack") {
     if (fuelOn()) { refuse("ENGINE_LIVE", "ack"); return; }
@@ -2221,9 +2311,8 @@ void setup() {
 
   gpio_install_isr_service(0); // Cài đặt ISR service trước để tránh lỗi khi gọi attachInterrupt nhiều lần
 
-  mountSd();
   loadConfigFromNvs(); // NVS is the only config source at boot (/ECUCFG.TXT only via "loadcfg")
-  initSdLogging();
+  initSdLogging();     // mounts the card
   rpmApplyConfig();    // also without a stored config; then CHANGE always (the edge setting is the module's)
   attachInterrupt(digitalPinToInterrupt(PIN_RPM), rpmIsr, CHANGE);
 
@@ -2236,15 +2325,19 @@ void setup() {
   ignCmd = false; valve1Cmd = false; valve2Cmd = false;
   applyOutputs();
 
+  {   // BUILD id: MD5 of the running image, read once (outputs are safe; the core caches it for the OTA check)
+    String md5 = ESP.getSketchMD5();
+    if (md5.length() >= 8) { memcpy(buildId, md5.c_str(), 8); buildId[8] = '\0'; }
+  }
   Serial.println("ECU Manual V1 booted (Serial-only, fully manual) - VERSION " ECU_FW_VERSION);
-  Serial.print("Boot "); printEgtFields(); Serial.println();
+  tline.n = 0; tline.add("Boot "); addEgtFields(false); tline.add("\r\n"); tline.send();
 
   if (strlen(wifiSsid) > 0) {
     connectWifi();
   }
 
-  char boot[64];
-  snprintf(boot, sizeof(boot), "EV:BOOT|RST=%s|VER=%s|PROTO=2", resetReasonName(), ECU_FW_VERSION);
+  char boot[80];
+  snprintf(boot, sizeof(boot), "EV:BOOT|RST=%s|VER=%s|PROTO=2|BUILD=%s", resetReasonName(), ECU_FW_VERSION, buildId);
   Serial.println(boot);
   sdLogEvent(boot);
 
@@ -2279,7 +2372,7 @@ void updateButton() {
     btnStable = raw;
     if (btnStable == LOW) {
       btnPressMs = now; btnHoldDone = false;
-      emergencyStop();
+      emergencyStop("BUTTON");
       Serial.println("-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot).");
       sendWebStatus();
     }
@@ -2287,7 +2380,7 @@ void updateButton() {
 
   if (btnStable == LOW && !btnHoldDone && now - btnPressMs >= BTN_HOLD_MS) {
     btnHoldDone = true;
-    allOff();
+    allOff("BUTTON");
     Serial.println("EV:A05");
     sendWebStatus();
   }
@@ -2343,6 +2436,7 @@ void loop() {
     }
   }
 
+  updateWifiConnect();
   if (WiFi.status() == WL_CONNECTED) {
     if (wifiConnecting) {
       wifiConnecting = false;
@@ -2370,7 +2464,6 @@ void loop() {
   updateRamps(); // Tính toán xung PWM mượt theo S-Curve & Exponential
   applyOutputs(); 
   updateSdTelemetry();
-  flushSdEventQueue(); 
   updateConfigSave();   // deferred NVS write, only while the engine is not live
 
   // --- Heartbeat LED ---
