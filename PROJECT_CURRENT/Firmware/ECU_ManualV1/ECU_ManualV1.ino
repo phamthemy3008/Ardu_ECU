@@ -85,7 +85,6 @@ void sendWebConfig();
 #define PIN_RC_1       34  // RC Input 1
 #define PIN_RC_2       35  // RC Input 2
 
-enum RpmNoiseLevel : uint8_t { RPM_CLEAN, RPM_WARN, RPM_NOISY, RPM_REST_NOISE, RPM_NO_SIGNAL };
 static const bool IGN_ACTIVE_HIGH   = true;
 static const bool VALVE_ACTIVE_HIGH = true;
 
@@ -109,8 +108,6 @@ double escStartPeriodUs = 20000.0;
 
 // Forward declarations
 void handleCommand(String cmd);
-void IRAM_ATTR rpmISR();
-void attachRpmInterrupt();
 
 double escAttach(uint8_t pin, int legacyChannel) {
   double actualHz;
@@ -139,178 +136,49 @@ void escWriteUs(uint8_t pin, int legacyChannel, int us, double periodUs) {
 #endif
 }
 
-// ---------------- RPM measurement ----------------
-static const uint32_t RPM_SAMPLE_MS         = 100;
-static const uint32_t RPM_SIGNAL_TIMEOUT_MS = 1000;
+// ---------------- RPM measurement (RpmV2.h) ----------------
+// CHANGE-edge run-length debouncer in the ISR, validated period in the loop, E06 over-speed / E07 RPM loss latches.
+// The ISR and the loop share one spinlock; the storm guard masks the GPIO interrupt from the loop task only.
+static portMUX_TYPE rpmMux = portMUX_INITIALIZER_UNLOCKED;
+#define RPMV2_ENTER_CRITICAL() portENTER_CRITICAL(&rpmMux)
+#define RPMV2_EXIT_CRITICAL()  portEXIT_CRITICAL(&rpmMux)
+#define RPMV2_IRQ_DISABLE()    gpio_intr_disable((gpio_num_t)PIN_RPM)
+#define RPMV2_IRQ_ENABLE()     gpio_intr_enable((gpio_num_t)PIN_RPM)
+#include "RpmV2.h"
+static RpmV2 rpmV2;
+static_assert(PIN_RPM >= 32 && PIN_RPM <= 39, "rpmIsr reads GPIO_IN1_REG");
 
-volatile uint32_t rpmMinPulseUs = 450; // Chặn xung rác > 133,000 RPM giả (khuyến nghị chẩn đoán AI)
+// Level from the input register, time from esp_timer (micros()/digitalRead are not in IRAM). No float, no flash data.
+void IRAM_ATTR rpmIsr() {
+  const bool level = (REG_READ(GPIO_IN1_REG) >> (PIN_RPM - 32)) & 1u;
+  const uint32_t t = (uint32_t)esp_timer_get_time();
+  portENTER_CRITICAL_ISR(&rpmMux);
+  rpmV2.onEdge(level, t);
+  portEXIT_CRITICAL_ISR(&rpmMux);
+}
+
+// Requested debounce floor 20..250 us; the module clamps it to 30 % of the period at 1.15 x maxrpm (CONFIG_DATA shows
+// the effective value). Stored values outside the range (old default 450) are clamped on load.
+static const uint32_t RPM_FILTER_MIN_US = 20, RPM_FILTER_MAX_US = 250, RPM_FILTER_DEF_US = 40;
+uint32_t rpmMinPulseUs = RPM_FILTER_DEF_US;
 int rpmEdgeMode = RISING;
-
-volatile uint32_t isrLastRawEdgeUs = 0;
-volatile uint32_t isrLastAcceptedPulseUs = 0;
-volatile uint32_t isrLastPeriodUs = 0;
-volatile uint32_t isrRawEdges = 0;
-volatile uint32_t isrAcceptedPulses = 0;
-volatile uint32_t isrRejectedEdges = 0;
-volatile uint32_t isrAcceptedIntervals = 0;
-volatile uint32_t isrMinDtUs = 0xFFFFFFFFUL;
-volatile uint32_t isrMaxDtUs = 0;
-volatile uint64_t isrSumDtUs = 0;
-volatile uint64_t isrSumDtSqUs = 0;
-volatile uint32_t isrHist[7] = {0, 0, 0, 0, 0, 0, 0};
-volatile uint8_t  isrHistIdx = 0;
-
-struct RpmState {
-  float rpm = 0.0f, rpmStage1 = 0.0f, rpmWindow = 0.0f, rpmPeriod = 0.0f, rpmFiltered = 0.0f, rawRawRpm = 0.0f;
-  float prevRawRpmCandidate = 0.0f;  // Rate Limiter: lưu RPM thô chu kỳ trước
-  float avgIntervalUs = 0.0f, jitterPct = 0.0f, rejectPct = 0.0f, rpmDiffPct = 0.0f;
-  bool signalRecent = false, restGuardActive = false, restPulseNoise = false;
-  uint32_t acceptedWindow = 0, rawEdges = 0, rejectedEdges = 0, validIntervals = 0;
-  uint32_t lastPeriodUs = 0, minIntervalUs = 0, maxIntervalUs = 0, filterUs = 0;
-  uint32_t lastComputedMs = 0, lastComputedUs = 0;
-  int pinLevel = 0;
-  RpmNoiseLevel noise = RPM_NO_SIGNAL;
-} rpmData;
-
 uint8_t  pulsesPerRev = 1;
 bool     rpmDetailMode = false;
-bool     rpmCalMode = false;
 
-// ---------------- Adaptive PWM→RPM Learning ----------------
-// Tự học mối quan hệ giữa xung PWM gửi cho Starter và RPM thực tế.
-// Khi tín hiệu sạch (CLEAN/WARN): ghi nhớ cặp (startUs, RPM).
-// Khi nhiễu cao: dùng dữ liệu đã học để reject RPM bất hợp lý.
-static const int PWM_BIN_WIDTH = 50;       // Mỗi bin rộng 50µs
-static const int PWM_BIN_COUNT = 20;       // 20 bins: 1000-1050, 1050-1100, ..., 1950-2000
-static const uint16_t PWM_BIN_MIN_TRUST = 10;  // Cần tối thiểu 10 sample mới tin
-
-struct PwmRpmBin {
-  float rpmEstimate = 0.0f;   // RPM trung bình đã học
-  uint16_t sampleCount = 0;   // Số lần sample (tối đa 10000)
-};
-
-PwmRpmBin starterRpmMap[PWM_BIN_COUNT];
-uint8_t   starterLearnedBins = 0;  // Đếm số bin đã học đủ (hiển thị trên Web)
-
-int pwmToBinIndex(int us) {
-  int idx = (us - ESC_MIN_US) / PWM_BIN_WIDTH;
-  if (idx < 0) return 0;
-  if (idx >= PWM_BIN_COUNT) return PWM_BIN_COUNT - 1;
-  return idx;
-}
-
-void learnStarterRpm(int starterPwmUs, float measuredRpm) {
-  int idx = pwmToBinIndex(starterPwmUs);
-
-  // === RÀNG BUỘC ĐƠN ĐIỆU (Monotonicity): Không học nếu vi phạm vật lý ===
-  // PWM cao hơn PHẢI cho RPM cao hơn. Nếu RPM đo được thấp hơn 80% của bin PWM thấp hơn → nhiễu.
-  float rpmFloor = getMonotonicFloor(idx);
-  if (rpmFloor > 0.0f && measuredRpm < rpmFloor * 0.80f) {
-    return; // Từ chối học giá trị vi phạm đơn điệu
-  }
-
-  PwmRpmBin &bin = starterRpmMap[idx];
-  if (bin.sampleCount == 0) {
-    bin.rpmEstimate = measuredRpm;
-  } else {
-    // EMA chậm (alpha=0.03): học ổn định, không bị nhiễu nhẹ kéo lệch
-    bin.rpmEstimate = 0.03f * measuredRpm + 0.97f * bin.rpmEstimate;
-  }
-  bool wasTrusted = (bin.sampleCount >= PWM_BIN_MIN_TRUST);
-  if (bin.sampleCount < 10000) bin.sampleCount++;
-  // Chỉ cập nhật counter khi bin vừa vượt ngưỡng tin cậy (tránh loop 20 bin mỗi lần)
-  if (!wasTrusted && bin.sampleCount >= PWM_BIN_MIN_TRUST) starterLearnedBins++;
-}
-
-// Lấy RPM sàn từ định luật đơn điệu: RPM tối thiểu ở bin hiện tại = max RPM của tất cả bin thấp hơn
-float getMonotonicFloor(int binIdx) {
-  float floor = 0.0f;
-  for (int i = 0; i < binIdx; i++) {
-    if (starterRpmMap[i].sampleCount >= PWM_BIN_MIN_TRUST) {
-      if (starterRpmMap[i].rpmEstimate > floor) floor = starterRpmMap[i].rpmEstimate;
-    }
-  }
-  return floor;
-}
-
-// Lấy RPM kỳ vọng cho một mức PWM, có nội suy từ bin lân cận
-float getExpectedStarterRpm(int starterPwmUs) {
-  int idx = pwmToBinIndex(starterPwmUs);
-  PwmRpmBin &bin = starterRpmMap[idx];
-  if (bin.sampleCount >= PWM_BIN_MIN_TRUST) return bin.rpmEstimate;
-
-  // Nội suy từ bin lân cận gần nhất
-  // Tìm bin bên trái có dữ liệu
-  int leftIdx = -1;
-  for (int i = idx - 1; i >= 0; i--) {
-    if (starterRpmMap[i].sampleCount >= PWM_BIN_MIN_TRUST) { leftIdx = i; break; }
-  }
-  // Tìm bin bên phải có dữ liệu
-  int rightIdx = -1;
-  for (int i = idx + 1; i < PWM_BIN_COUNT; i++) {
-    if (starterRpmMap[i].sampleCount >= PWM_BIN_MIN_TRUST) { rightIdx = i; break; }
-  }
-
-  if (leftIdx >= 0 && rightIdx >= 0) {
-    // Nội suy tuyến tính giữa 2 bin
-    float t = (float)(idx - leftIdx) / (float)(rightIdx - leftIdx);
-    return starterRpmMap[leftIdx].rpmEstimate + t * (starterRpmMap[rightIdx].rpmEstimate - starterRpmMap[leftIdx].rpmEstimate);
-  } else if (leftIdx >= 0) {
-    // Nếu chỉ có dữ liệu bên trái, extrapolate tuyến tính dựa trên hệ số mặc định (30 RPM / us)
-    float baseRpm = starterRpmMap[leftIdx].rpmEstimate;
-    int baseUs = ESC_MIN_US + leftIdx * PWM_BIN_WIDTH;
-    return baseRpm + (starterPwmUs - baseUs) * 30.0f;
-  } else if (rightIdx >= 0) {
-    float baseRpm = starterRpmMap[rightIdx].rpmEstimate;
-    int baseUs = ESC_MIN_US + rightIdx * PWM_BIN_WIDTH;
-    float ext = baseRpm - (baseUs - starterPwmUs) * 30.0f;
-    return (ext > 0.0f) ? ext : 0.0f;
-  }
-  
-  // Chưa có dữ liệu nào: Sử dụng mô hình lý thuyết (Linear map: 1000us = 0 -> 2000us = ~30000)
-  float theoreticRpm = (starterPwmUs - 1000) * 30.0f;
-  return (theoreticRpm > 0.0f) ? theoreticRpm : 0.0f;
-}
-
-void resetLearnedRpmMap() {
-  for (int i = 0; i < PWM_BIN_COUNT; i++) {
-    starterRpmMap[i].rpmEstimate = 0.0f;
-    starterRpmMap[i].sampleCount = 0;
-  }
-  starterLearnedBins = 0;
-}
-
-void printLearnedRpmMap() {
-  Serial.println("===== ADAPTIVE PWM->RPM MAP =====");
-  Serial.print("Bins learned: "); Serial.print(starterLearnedBins); Serial.print("/"); Serial.println(PWM_BIN_COUNT);
-  for (int i = 0; i < PWM_BIN_COUNT; i++) {
-    int lo = ESC_MIN_US + i * PWM_BIN_WIDTH;
-    int hi = lo + PWM_BIN_WIDTH;
-    Serial.print("  ["); Serial.print(lo); Serial.print("-"); Serial.print(hi); Serial.print("us] ");
-    if (starterRpmMap[i].sampleCount >= PWM_BIN_MIN_TRUST) {
-      Serial.print("RPM="); Serial.print(starterRpmMap[i].rpmEstimate, 0);
-      Serial.print(" (n="); Serial.print(starterRpmMap[i].sampleCount); Serial.print(")");
-    } else if (starterRpmMap[i].sampleCount > 0) {
-      Serial.print("learning... ("); Serial.print(starterRpmMap[i].sampleCount); Serial.print("/"); Serial.print(PWM_BIN_MIN_TRUST); Serial.print(")");
-    } else {
-      Serial.print("--");
-    }
-    Serial.println();
-  }
-  Serial.println("=================================");
-}
-
-const char* rpmNoiseName(RpmNoiseLevel n) {
-  switch (n) {
-    case RPM_CLEAN: return "CLEAN";
-    case RPM_WARN: return "WARN";
-    case RPM_NOISY: return "NOISY";
-    case RPM_REST_NOISE: return "REST_NOISE";
-    case RPM_NO_SIGNAL: return "NO_SIGNAL";
-    default: return "UNKNOWN";
-  }
-}
 const char* rpmEdgeName() { return (rpmEdgeMode == FALLING) ? "FALLING" : "RISING"; }
+static long rpmL(float v) { return v > 0.0f ? (long)(v + 0.5f) : 0L; }
+
+// Config -> module. A ppr/edge change resets the measurement and the module latches: only reachable while the engine
+// is not live (set ppr/rpmedge and loadcfg are refused live). Limit/filter changes keep the measurement.
+void rpmApplyConfig() {
+  const bool wasClamped = rpmV2.minPulseClamped();
+  const uint32_t wasUs = rpmV2.minPulseUs(), wasReq = rpmV2.requestedMinPulseUs();
+  rpmV2.configure(pulsesPerRev, rpmMinPulseUs, maxRpmLimit, rpmEdgeMode != FALLING);
+  if (rpmV2.minPulseClamped() && (!wasClamped || wasUs != rpmV2.minPulseUs() || wasReq != rpmV2.requestedMinPulseUs())) {
+    Serial.printf("RPM FILTER: requested %lu us clamped to %lu us (limit/ppr)\n",
+                  (unsigned long)rpmV2.requestedMinPulseUs(), (unsigned long)rpmV2.minPulseUs());
+  }
+}
 
 // ---------------- Output state & Ramp Control ----------------
 int pumpUs = ESC_SAFE_US, startUs = ESC_SAFE_US;
@@ -497,37 +365,6 @@ void updateRamps() {
   }
 }
 
-bool allOutputsOff() {
-  return startUs <= ESC_SAFE_US && pumpUs <= ESC_SAFE_US && !ignCmd && !valve1Cmd && !valve2Cmd;
-}
-
-bool rpmAtRestGuardCondition() {
-  if (rpmCalMode) return false;
-  if (!allOutputsOff()) return false;
-  // Chỉ kích hoạt Rest Guard khi tất cả output OFF VÀ động cơ đã dừng hẳn (< 500 RPM)
-  // Giúp động cơ tự quay/coasting không bị ngắt RPM về 0 đột ngột khi vừa tắt Đề
-  if (rpmData.rpmFiltered > 500.0f || rpmData.rpm > 500.0f) return false;
-  return true;
-}
-
-RpmNoiseLevel classifyRpmNoise(bool recent, uint32_t raw, uint32_t accepted, uint32_t rejected,
-                               float rejectPct, float jitterPct, float rpmDiffPct, uint32_t intervals) {
-  if (!recent && raw == 0) return RPM_NO_SIGNAL;
-  if (raw > 1 && accepted == 0) return RPM_NOISY;
-  
-  // Nếu tín hiệu lọt qua mask RẤT ỔN ĐỊNH (jitter thấp), chứng tỏ Mask đã lọc thành công nhiễu đồng bộ (vd: từ chổi than).
-  // Không phạt xuống NOISY/WARN khi jitter thấp và chu kỳ ổn định.
-  bool maskSuccessful = (intervals >= 3 && jitterPct < 15.0f && rpmDiffPct < 15.0f);
-
-  if (!maskSuccessful && (rejected >= 4 || rejectPct > 35.0f || (intervals >= 5 && jitterPct > 30.0f) || rpmDiffPct > 30.0f)) {
-    return RPM_NOISY;
-  }
-  if (!maskSuccessful && (rejected > 1 || rejectPct > 15.0f || (intervals >= 3 && jitterPct > 15.0f) || rpmDiffPct > 15.0f)) {
-    return RPM_WARN;
-  }
-  return RPM_CLEAN;
-}
-
 // ---------------- Serial RX framing ----------------
 // One command per line ('\n', '\r' ignored), printable ASCII, max 255 chars, optional "#HH" CRC-8 suffix.
 // Checksum mode (plain non-STOP lines dropped) lasts 5 s after the last line with a valid CRC.
@@ -689,61 +526,6 @@ void processSerialRx() {
   rxLastPollMs = millis();
 }
 
-void attachRpmInterrupt() {
-  attachInterrupt(digitalPinToInterrupt(PIN_RPM), rpmISR, rpmEdgeMode);
-}
-
-void IRAM_ATTR rpmISR() {
-  uint32_t nowUs = micros();
-  if (nowUs == 0) nowUs = 1;
-  isrRawEdges++;
-  if (isrLastRawEdgeUs == 0) { isrLastRawEdgeUs = nowUs; return; }
-  uint32_t dtRawUs = nowUs - isrLastRawEdgeUs;
-  isrLastRawEdgeUs = nowUs;
-  uint32_t filterUs = rpmMinPulseUs;
-  if (dtRawUs < filterUs) { isrRejectedEdges++; return; }
-  if (isrLastAcceptedPulseUs != 0) {
-    uint32_t dtAcceptedUs = nowUs - isrLastAcceptedPulseUs;
-    uint32_t maskUs = filterUs;
-    if (isrLastPeriodUs > 0 && isrLastPeriodUs <= 100000UL) {
-      uint32_t dynMaskUs = (isrLastPeriodUs * 48UL) / 100UL; // Mặt nạ động 48% cho phép gia tốc lên tới 2x mà không rớt xung
-      if (dynMaskUs > 50000UL) dynMaskUs = 50000UL;
-      if (dynMaskUs > maskUs) maskUs = dynMaskUs;
-    }
-    if (dtAcceptedUs < maskUs) { isrRejectedEdges++; return; }
-    
-    // Median Filter 7 phần tử — loại bỏ các chùm gai nhiễu liên tiếp (burst noise)
-    if (isrHist[0] == 0) {
-      for (uint8_t i = 0; i < 7; i++) isrHist[i] = dtAcceptedUs;
-    } else {
-      isrHist[isrHistIdx] = dtAcceptedUs;
-      isrHistIdx = (isrHistIdx + 1) % 7;
-    }
-    // Sắp xếp tìm trung vị 7 phần tử tối ưu trong IRAM
-    uint32_t s[7];
-    for (uint8_t i = 0; i < 7; i++) s[i] = isrHist[i];
-    for (uint8_t i = 1; i < 7; i++) {
-      uint32_t key = s[i];
-      int8_t j = i - 1;
-      while (j >= 0 && s[j] > key) {
-        s[j + 1] = s[j];
-        j--;
-      }
-      s[j + 1] = key;
-    }
-    uint32_t medianUs = s[3]; // Phần tử trung vị chính xác (median)
-
-    isrLastPeriodUs = medianUs; // Dùng median thay vì dtAcceptedUs để không bị lock-out mask khi rớt 1 xung
-    isrAcceptedIntervals++;
-    isrSumDtUs += medianUs; // Cộng median thay vì raw để tính trung bình tuyệt đối tĩnh
-    isrSumDtSqUs += (uint64_t)medianUs * (uint64_t)medianUs;
-    if (medianUs < isrMinDtUs) isrMinDtUs = medianUs;
-    if (medianUs > isrMaxDtUs) isrMaxDtUs = medianUs;
-  }
-  isrLastAcceptedPulseUs = nowUs;
-  isrAcceptedPulses++;
-}
-
 // ---------------- EGT (MAX31855, bit-banged; frame check / filter / E02 / E03 in EgtGuard.h) ----------------
 static const uint32_t EGT_READ_PERIOD_MS = 120;   // >= 100 ms: CS low aborts a running conversion
 EgtGuard egtGuard;
@@ -780,214 +562,37 @@ void egtRefresh() {
   egt.cProjected3s = egt.ok ? egtGuard.projected3s() : NAN;
 }
 
-void resetRpmStats() {
-  noInterrupts();
-  isrLastRawEdgeUs = 0; isrLastAcceptedPulseUs = 0; isrLastPeriodUs = 0;
-  isrRawEdges = 0; isrAcceptedPulses = 0; isrRejectedEdges = 0; isrAcceptedIntervals = 0;
-  isrSumDtUs = 0; isrSumDtSqUs = 0; isrMinDtUs = 0xFFFFFFFFUL; isrMaxDtUs = 0;
-  for (uint8_t i = 0; i < 7; i++) isrHist[i] = 0; isrHistIdx = 0;
-  interrupts();
-  rpmData = RpmState();
-  Serial.println("RPM stats reset.");
-}
-
-void updateRpm() {
-  uint32_t nowMs = millis();
-  if (nowMs - rpmData.lastComputedMs < RPM_SAMPLE_MS) return;
-
-  uint32_t accepted, raw, rejected, validN, minDt, maxDt, lastPulseUs, lastPeriodUs, filterUs;
-  uint64_t sumDt, sumDtSq;
-  noInterrupts();
-  accepted = isrAcceptedPulses; raw = isrRawEdges; rejected = isrRejectedEdges;
-  validN = isrAcceptedIntervals; sumDt = isrSumDtUs; sumDtSq = isrSumDtSqUs;
-  minDt = isrMinDtUs; maxDt = isrMaxDtUs; lastPulseUs = isrLastAcceptedPulseUs;
-  lastPeriodUs = isrLastPeriodUs; filterUs = rpmMinPulseUs;
-  isrAcceptedPulses = 0; isrRawEdges = 0; isrRejectedEdges = 0; isrAcceptedIntervals = 0;
-  isrSumDtUs = 0; isrSumDtSqUs = 0; isrMinDtUs = 0xFFFFFFFFUL; isrMaxDtUs = 0;
-  interrupts();
-
-  uint32_t nowUs = micros();
-  if (nowUs == 0) nowUs = 1;
-  uint32_t windowUs = (rpmData.lastComputedUs == 0) ? (RPM_SAMPLE_MS * 1000UL) : (nowUs - rpmData.lastComputedUs);
-  rpmData.lastComputedUs = nowUs;
-  rpmData.lastComputedMs = nowMs;
-
-  rpmData.acceptedWindow = accepted; rpmData.rawEdges = raw; rpmData.rejectedEdges = rejected;
-  rpmData.validIntervals = validN; rpmData.lastPeriodUs = lastPeriodUs;
-  rpmData.minIntervalUs = (minDt == 0xFFFFFFFFUL) ? 0 : minDt;
-  rpmData.maxIntervalUs = maxDt; rpmData.filterUs = filterUs;
-  rpmData.pinLevel = digitalRead(PIN_RPM);
-
-  rpmData.restGuardActive = rpmAtRestGuardCondition();
-  rpmData.signalRecent = lastPulseUs != 0 && ((uint32_t)(nowUs - lastPulseUs) <= RPM_SIGNAL_TIMEOUT_MS * 1000UL);
-  rpmData.restPulseNoise = rpmData.restGuardActive && (raw > 0 || accepted > 0 || rpmData.signalRecent);
-
-  rpmData.rejectPct = (raw > 0) ? ((float)rejected * 100.0f / (float)raw) : 0.0f;
-  rpmData.rawRawRpm = (raw > 0 && windowUs > 0) ?
-                      ((float)raw * 60000000.0f / ((float)windowUs * (float)pulsesPerRev)) : 0.0f;
-  rpmData.rpmWindow = (accepted > 0 && windowUs > 0) ?
-                      ((float)accepted * 60000000.0f / ((float)windowUs * (float)pulsesPerRev)) : 0.0f;
-  rpmData.rpmPeriod = 0.0f;
-  if (rpmData.signalRecent && lastPeriodUs > 0)
-    rpmData.rpmPeriod = 60000000.0f / ((float)lastPeriodUs * (float)pulsesPerRev);
-
-  if (validN > 0) {
-    rpmData.avgIntervalUs = (float)sumDt / (float)validN;
-    double meanUs = (double)sumDt / (double)validN;
-    double meanSqUs = (double)sumDtSq / (double)validN;
-    double variance = meanSqUs - meanUs * meanUs;
-    if (variance < 0.0) variance = 0.0;
-    float stddevUs = sqrtf((float)variance);
-    rpmData.jitterPct = (rpmData.avgIntervalUs > 0.0f) ? (stddevUs * 100.0f / rpmData.avgIntervalUs) : 0.0f;
-  } else if (!rpmData.signalRecent) {
-    rpmData.avgIntervalUs = 0.0f; rpmData.jitterPct = 0.0f;
+// RPM service: called twice per loop pass (loop start and before the EGT read), so the 10 ms fast over-speed check is
+// not held up by the command / telemetry work of the same pass. Trips are consumed here at once, never via telemetry.
+static bool rpmE06Was = false, rpmE07Was = false;       // module latches seen (edge detect: one report per latch)
+static bool rpmSvcHave = false;
+static uint32_t rpmSvcLastUs = 0, rpmSvcGapMaxUs = 0;   // longest gap between two services (rpmdetail, rpmreset clears)
+void rpmService() {
+  const uint32_t nowUs = micros();
+  if (rpmSvcHave && nowUs - rpmSvcLastUs > rpmSvcGapMaxUs) rpmSvcGapMaxUs = nowUs - rpmSvcLastUs;
+  rpmSvcHave = true; rpmSvcLastUs = nowUs;
+  rpmV2.update(millis(), nowUs, tripFuelOn(), startUs > ESC_SAFE_US);
+  const bool e06 = rpmV2.overspeedTrip(), e07 = rpmV2.rpmLostTrip();
+  if (e06 && !rpmE06Was) {
+    char d[40];
+    snprintf(d, sizeof(d), "RPM=%ld|LIMIT=%ld", rpmL(rpmV2.tripRpm()), rpmL(rpmV2.maxRpm()));
+    tripEngine(6, d);
   }
-
-  rpmData.rpmDiffPct = 0.0f;
-  if (rpmData.rpmWindow > 0.0f && rpmData.rpmPeriod > 0.0f) {
-    float base = max(rpmData.rpmWindow, rpmData.rpmPeriod);
-    rpmData.rpmDiffPct = fabsf(rpmData.rpmWindow - rpmData.rpmPeriod) * 100.0f / base;
+  if (e07 && !rpmE07Was) {
+    char d[40];
+    snprintf(d, sizeof(d), "RPM_LOST|LAST=%ld", rpmL(rpmV2.lastValidRpm()));
+    tripEngine(7, d);
   }
-
-  if (rpmData.restPulseNoise) {
-    rpmData.rpm = 0.0f; rpmData.rpmFiltered = 0.0f; rpmData.signalRecent = false; rpmData.noise = RPM_REST_NOISE;
-  } else {
-    rpmData.noise = classifyRpmNoise(rpmData.signalRecent, raw, accepted, rejected,
-                                     rpmData.rejectPct, rpmData.jitterPct, rpmData.rpmDiffPct, validN);
-    
-    // Theo dõi giai đoạn chuyển tiếp khi vừa ngắt Mô-tơ Đề (2 giây đầu sau khi tắt Đề)
-    static uint32_t lastStarterActiveMs = 0;
-    if (startUs > ESC_SAFE_US) {
-      lastStarterActiveMs = nowMs;
-    }
-    bool inStarterTransition = (nowMs - lastStarterActiveMs < 2000);
-
-    // Dynamic Outlier Guard: Ngưỡng trần linh hoạt theo RPM hiện tại thay vì nhảy vọt 160k
-    float maxAllowedRpm;
-    if (rpmData.rpmFiltered < 5000.0f) {
-      maxAllowedRpm = (startUs > ESC_SAFE_US || inStarterTransition) ? 15000.0f : 20000.0f;
-    } else if (rpmData.rpmFiltered < 25000.0f) {
-      maxAllowedRpm = max(30000.0f, rpmData.rpmFiltered * 1.8f);
-    } else {
-      maxAllowedRpm = max(50000.0f, min(160000.0f, rpmData.rpmFiltered * 1.6f));
-    }
-
-    // Tính RPM trung bình vi-mô từ tổng thời gian các xung hợp lệ trong 100ms (Microsecond Average RPM)
-    float rawRpmCandidate = 0.0f;
-    if (validN > 0 && rpmData.avgIntervalUs > 0.0f) {
-      rawRpmCandidate = 60000000.0f / (rpmData.avgIntervalUs * (float)pulsesPerRev);
-    } else if (rpmData.signalRecent && rpmData.rpmPeriod > 0.0f) {
-      rawRpmCandidate = rpmData.rpmPeriod;
-    } else if (accepted > 0) {
-      rawRpmCandidate = rpmData.rpmWindow;
-    }
-
-    if (rawRpmCandidate > maxAllowedRpm) {
-      rawRpmCandidate = (rpmData.rpmWindow > 0.0f && rpmData.rpmWindow <= maxAllowedRpm) ? rpmData.rpmWindow : 0.0f;
-    }
-
-    // --- RATE LIMITER: Giới hạn tốc độ thay đổi RPM (slew rate) ---
-    // Turbine jet không thể tăng/giảm quá nhanh khi quay không tải.
-    // Khi đang đốt dầu (pumpUs > ESC_SAFE_US || egt.c > 80°C), gia tốc spool-up thực tế của turbine có thể lên tới 35,000 RPM/s (3500 RPM/100ms)
-    bool activeCombustion = (pumpUs > ESC_SAFE_US || (egt.ok && egt.c > 80.0f));
-    if (rpmData.prevRawRpmCandidate > 0.0f && rawRpmCandidate > 0.0f) {
-      float maxSlew = (inStarterTransition || (startUs > ESC_SAFE_US && !activeCombustion)) ? 1200.0f : ((rpmData.prevRawRpmCandidate < 30000.0f) ? 3500.0f : 12000.0f);
-      float delta = rawRpmCandidate - rpmData.prevRawRpmCandidate;
-      if (delta > maxSlew) rawRpmCandidate = rpmData.prevRawRpmCandidate + maxSlew;
-      else if (delta < -maxSlew) rawRpmCandidate = rpmData.prevRawRpmCandidate - maxSlew;
-    }
-    rpmData.prevRawRpmCandidate = rawRpmCandidate;
-
-    // --- ADAPTIVE PWM-AWARE FILTER: Lọc dựa trên mô hình vật lý ---
-    // Nếu starter đang chạy hoặc mới ngắt Đề: dùng dữ liệu đã học để loại bỏ RPM bất hợp lý
-    // CHÚ Ý: Khi động cơ đang đốt dầu (activeCombustion), tuabin sinh công kéo tua tăng nhanh hơn motor đề,
-    // KHÔNG được kẹp trần hi theo motor đề để tuabin tự do spool-up lên Idle!
-    if (startUs > ESC_SAFE_US || inStarterTransition) {
-      int currentBinIdx = (startUs > ESC_SAFE_US) ? pwmToBinIndex(startUs) : pwmToBinIndex(1100);
-
-      // PHASE 1 - HỌC: Chỉ học khi chạy Đề thuần túy (CHƯA bơm nhiên liệu và CHƯA nóng buồng đốt)
-      bool stableForLearning = (rpmData.noise <= RPM_WARN) || (rpmData.noise == RPM_NOISY && rpmData.jitterPct < 20.0f && rpmData.validIntervals >= 2);
-      
-      if (startUs > ESC_SAFE_US && !activeCombustion && stableForLearning && rawRpmCandidate > 100.0f) {
-        learnStarterRpm(startUs, rawRpmCandidate);
-      }
-
-      // PHASE 2 - LỌC: Ràng buộc đơn điệu (Monotonicity Floor)
-      float rpmFloor = getMonotonicFloor(currentBinIdx);
-      if (rpmFloor > 0.0f && rawRpmCandidate > 0.0f && rawRpmCandidate < rpmFloor * 0.80f) {
-        float snapTarget = (getExpectedStarterRpm(startUs) > 0.0f) ? getExpectedStarterRpm(startUs) : rpmFloor;
-        rawRpmCandidate = snapTarget;
-        rpmData.prevRawRpmCandidate = snapTarget;
-      }
-
-      // PHASE 3 - LỌC: Tolerance window từ dữ liệu đã học
-      float expectedRpm = getExpectedStarterRpm(startUs);
-      if (expectedRpm > 0.0f) {
-        uint16_t n = starterRpmMap[currentBinIdx].sampleCount;
-        float tolerance = (n < PWM_BIN_MIN_TRUST) ? 0.50f : max(0.25f, 0.50f - (float)(n - PWM_BIN_MIN_TRUST) * 0.001f);
-        float lo = expectedRpm * (1.0f - tolerance);
-        float hi = expectedRpm * (1.0f + tolerance);
-        if (rpmFloor > 0.0f && lo < rpmFloor * 0.80f) lo = rpmFloor * 0.80f;
-        
-        if (!activeCombustion) {
-          // Khi chỉ quay bằng motor đề: Kẹp cả trần trên và sàn dưới, hoặc nếu bị ghim 0 do nhiễu
-          if (rawRpmCandidate < lo || rawRpmCandidate > hi || rawRpmCandidate == 0.0f) {
-            rawRpmCandidate = expectedRpm;
-            rpmData.prevRawRpmCandidate = expectedRpm;
-          }
-        } else {
-          // Khi đang đốt dầu sinh công: Chỉ kẹp sàn dưới chống rớt ảo, CHO PHÉP vượt trần hi để spool-up
-          if (rawRpmCandidate < lo * 0.75f || rawRpmCandidate == 0.0f) {
-            rawRpmCandidate = expectedRpm;
-            rpmData.prevRawRpmCandidate = expectedRpm;
-          }
-        }
-      }
-    }
-
-    // --- CASCADED DUAL-EMA bậc 2: Lọc 2 tầng nối tiếp ---
-    // Hệ số lọc tối ưu: Triệt tiêu gai nhiễu tức thời đồng thời loại bỏ độ trễ pha khi giảm/tăng tua nhanh
-    float alpha1, alpha2, alphaTrigger;
-    if (startUs > ESC_SAFE_US || inStarterTransition) {
-      alpha1 = 0.32f; alpha2 = 0.55f; alphaTrigger = 0.45f; // Đề / chuyển tiếp: Lọc êm, bám tua nhanh trong 150ms
-    } else if (rpmData.noise >= RPM_WARN || rpmData.rpmFiltered < 25000.0f) {
-      alpha1 = 0.40f; alpha2 = 0.65f; alphaTrigger = 0.50f; // Tự quay dải thấp / nhiễu: Lọc vừa
-    } else {
-      alpha1 = 0.60f; alpha2 = 0.80f; alphaTrigger = 0.65f; // Tự quay dải cao & sạch: Lọc tức thời
-    }
-
-    if (rpmData.rpmStage1 == 0.0f && rawRpmCandidate > 0.0f) {
-      rpmData.rpmStage1 = rawRpmCandidate;
-      rpmData.rpm = rawRpmCandidate;
-    } else {
-      rpmData.rpmStage1 = (alpha1 * rawRpmCandidate) + ((1.0f - alpha1) * rpmData.rpmStage1);
-      rpmData.rpm = (alpha2 * rpmData.rpmStage1) + ((1.0f - alpha2) * rpmData.rpm);
-    }
-    if (rawRpmCandidate == 0.0f && rpmData.rpm < 50.0f) {
-      rpmData.rpmStage1 = 0.0f;
-      rpmData.rpm = 0.0f;
-    }
-
-    // --- BIẾN RPM LỌC NHIỄU AN TOÀN CHO TRIGGER (rpmFiltered) ---
-    float rawTriggerTarget = (rpmData.rpm <= maxAllowedRpm) ? rpmData.rpm : 0.0f;
-
-    if (rpmData.rpmFiltered == 0.0f && rawTriggerTarget > 0.0f) {
-      rpmData.rpmFiltered = rawTriggerTarget;
-    } else {
-      rpmData.rpmFiltered = (alphaTrigger * rawTriggerTarget) + ((1.0f - alphaTrigger) * rpmData.rpmFiltered);
-    }
-    if (rawTriggerTarget == 0.0f || rpmData.rpm == 0.0f) {
-      rpmData.rpmFiltered = 0.0f;
-    }
-
-    // --- BẢO VỆ OVERREV (RPM > maxRpmLimit) ---
-    if (pumpUs > ESC_SAFE_US && rpmData.rpmFiltered > maxRpmLimit) {
-      char d[48];
-      snprintf(d, sizeof(d), "RPM=%.0f|LIMIT=%.0f", (double)rpmData.rpmFiltered, (double)maxRpmLimit);
-      tripEngine(6, d);
-    }
+  rpmE06Was = e06; rpmE07Was = e07;
+  if (rpmV2.takeW07()) { Serial.println("EV:W07|RPM_UNVERIFIED"); sdLogEvent("EV:W07|RPM_UNVERIFIED"); }
+  if (rpmV2.takeW08()) {
+    char w[40];
+    snprintf(w, sizeof(w), "EV:W08|RPM_UNTRUSTED|RPM=%ld", rpmL(rpmV2.w08Rpm()));
+    Serial.println(w); sdLogEvent(w);
   }
 }
+
+void rpmResetStats() { rpmV2.resetStats(); rpmSvcGapMaxUs = 0; }
 
 // Every loop: a frame every EGT_READ_PERIOD_MS (E02 is judged on that sample), E03 on every pass.
 void updateEgt() {
@@ -1069,7 +674,6 @@ void connectWifi() {
 
 // Config ranges / defaults. validateConfig() runs after the NVS load, the SD import and every setter.
 static const float    CFG_DEF_PEGT_C = 740.0f, CFG_DEF_EGTMAX_C = 800.0f, CFG_DEF_MAXRPM = 160000.0f;
-static const uint32_t RPM_FILTER_MIN_US = 20, RPM_FILTER_MAX_US = 5000, RPM_FILTER_DEF_US = 450;
 static const int      CFG_DEF_SET_US = 1200, CFG_DEF_STEP_US = 10;
 static const uint32_t LINK_TO_DEF_MS = 3000, LINK_TO_MIN_MS = 1000, LINK_TO_MAX_MS = 10000;
 
@@ -1086,11 +690,10 @@ void validateConfig(const char* src) {
   if (!cfgFloatOk(egtMaxLimit, 300.0f, 1200.0f))    { egtMaxLimit = CFG_DEF_EGTMAX_C; cfgNotice(src, "egtmax", "invalid -> default", CFG_DEF_EGTMAX_C); }
   if (!cfgFloatOk(maxRpmLimit, 5000.0f, 250000.0f)) { maxRpmLimit = CFG_DEF_MAXRPM;   cfgNotice(src, "maxrpm", "invalid -> default", CFG_DEF_MAXRPM); }
   if (pulsesPerRev != 1 && pulsesPerRev != 2)       { pulsesPerRev = 1;               cfgNotice(src, "ppr", "invalid -> default", 1); }
-  uint32_t f = rpmMinPulseUs;
+  uint32_t& f = rpmMinPulseUs;
   if (f == 0)                     { f = RPM_FILTER_DEF_US; cfgNotice(src, "rpmfilter", "invalid -> default", f); }
   else if (f < RPM_FILTER_MIN_US) { f = RPM_FILTER_MIN_US; cfgNotice(src, "rpmfilter", "out of range -> clamped to", f); }
   else if (f > RPM_FILTER_MAX_US) { f = RPM_FILTER_MAX_US; cfgNotice(src, "rpmfilter", "out of range -> clamped to", f); }
-  if (f != rpmMinPulseUs) { noInterrupts(); rpmMinPulseUs = f; interrupts(); }
   if (rpmEdgeMode != RISING && rpmEdgeMode != FALLING) { rpmEdgeMode = RISING; cfgNotice(src, "rpmedge", "invalid -> default RISING"); }
   if (startSetUs < ESC_MIN_US || startSetUs > ESC_MAX_US) { startSetUs = CFG_DEF_SET_US; cfgNotice(src, "startset", "invalid -> default", CFG_DEF_SET_US); }
   if (pumpSetUs < ESC_MIN_US || pumpSetUs > ESC_MAX_US)   { pumpSetUs = CFG_DEF_SET_US;  cfgNotice(src, "pumpset", "invalid -> default", CFG_DEF_SET_US); }
@@ -1102,6 +705,7 @@ void validateConfig(const char* src) {
   if (typo && strncmp(otaUrl, "https://raw.githubusercontent.com/", 34) == 0) {
     memcpy(typo + 1, "Ardu", 4); cfgNotice(src, "otaurl", "repository name Adru_ECU -> Ardu_ECU");
   }
+  rpmApplyConfig();   // the RPM module always runs the validated config
 }
 
 void saveConfigToNvs() {
@@ -1231,10 +835,7 @@ bool loadConfigFromSd() {
         bool okN = parseIntStrict(v, n);
 
         if      (key == "ppr")         pulsesPerRev = (okN && n >= 1 && n <= 2) ? (uint8_t)n : 0;
-        else if (key == "rpmfilter") {
-          uint32_t u = (okN && n > 0) ? (uint32_t)n : 0;
-          noInterrupts(); rpmMinPulseUs = u; interrupts();
-        }
+        else if (key == "rpmfilter")   rpmMinPulseUs = (okN && n > 0) ? (uint32_t)n : 0;
         else if (key == "rpmedge")     { String e = val; e.toLowerCase(); rpmEdgeMode = (e == "falling") ? FALLING : (e == "rising") ? RISING : -1; }
         else if (key == "startset")    startSetUs = okN ? (int)n : -1;
         else if (key == "pumpset")     pumpSetUs = okN ? (int)n : -1;
@@ -1593,15 +1194,20 @@ String sdCsvLine(const char* type, const String& eventText) {
   line += type; line += ",";
   line += sdFloat(egt.ok ? egt.c : NAN, 1); line += ",";
   line += sdFloat(egt.ok ? egt.gradientCps : NAN, 1); line += ",";
-  line += sdFloat(rpmData.rpm, 0); line += ",";
-  line += sdFloat(rpmData.rpmFiltered, 0); line += ",";
-  line += sdFloat(rpmData.rawRawRpm, 0); line += ",";
+  const bool rpmShown = rpmV2.state() == RpmV2::VALID || rpmV2.state() == RpmV2::STALE;   // else rpm/fRpm empty
+  if (rpmShown) line += String(rpmL(rpmV2.rpm()));
+  line += ",";
+  if (rpmShown) line += String(rpmL(rpmV2.rpmSmoothed()));
+  line += ",";
+  line += String(rpmL(rpmV2.rpmRaw())); line += ",";
   line += String(pumpUs); line += ",";
   line += String(startUs); line += ",";
   line += (ignCmd ? "1" : "0"); line += ",";
   line += (valve1Cmd ? "1" : "0"); line += ",";
   line += (valve2Cmd ? "1" : "0"); line += ",";
-  line += sdCsvQuote(eventText);
+  line += sdCsvQuote(eventText); line += ",";
+  line += rpmV2.sigName(); line += ",";
+  if (tripCode) { line += "E0"; line += (int)tripCode; } else line += "NONE";
   return line;
 }
 
@@ -1689,7 +1295,7 @@ void initSdLogging() {
     }
 
     if (!slotsFull) {
-      sdAppendLine("ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event");
+      sdAppendLine("ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip");
     }
     sdLogEvent(slotsFull ? "BOOT SD_LOG_READY (slots full)" : "BOOT SD_LOG_READY");
 
@@ -1776,8 +1382,23 @@ void allOff() {
 }
 
 // Automatic trip: cut fuel (estop semantics + purge), latch the first cause, report once.
+// A different cause while a trip is latched (fuel is already off): one EV:TRIP2|E0n line + SD row per code and latch
+// episode, no side effects, TRIP= unchanged.
+static uint8_t trip2Logged = 0;   // bit n: E0n already reported as EV:TRIP2 in this latch episode
 void tripEngine(uint8_t code, const char* detail) {
-  if (tripCode == 0) tripCode = code;
+  if (tripCode != 0 && code != tripCode) {
+    const uint8_t bit = (uint8_t)(1u << (code & 7u));
+    if (!(trip2Logged & bit)) {
+      trip2Logged |= bit;
+      char ev[16], row[112];
+      snprintf(ev, sizeof(ev), "EV:TRIP2|E%02u", (unsigned)code);
+      snprintf(row, sizeof(row), "%s|%s", ev, detail);
+      Serial.println(ev);
+      sdLogEvent(row);
+    }
+    return;
+  }
+  if (tripCode == 0) { tripCode = code; trip2Logged = 0; }
   emergencyStop();
   char line[96];
   snprintf(line, sizeof(line), "ERR:E%02u|%s", (unsigned)code, detail);
@@ -1833,6 +1454,13 @@ bool refuseEnergise(const char* kw) {
   if (tripCode != 0) { refuse("TRIP_LATCHED", kw); return true; }
   if (estopHoldNow()) { refuse("ESTOP_HOLD", kw); return true; }
   return false;
+}
+// A5: fuel + ignition never start into a stationary engine. Rotation = the starter output drives the shaft or a
+// trusted VALID RPM > 1000 (an untrusted or ambiguous signal is no proof).
+bool refuseNoRotation(const char* kw) {
+  if (startUs > ESC_SAFE_US || rpmV2.rotationProven()) return false;
+  refuse("NO_ROTATION", kw);
+  return true;
 }
 // Fuel commands also need a valid EGT reading.
 bool refuseEgtInvalid(const char* kw) {
@@ -2023,10 +1651,9 @@ void printHelp() {
   Serial.println("===== ECU Manual V1 - commands =====");
   Serial.println("help | status | showcfg");
   Serial.println("rpmdetail | rpmdetail on/off | rpmreset");
-  Serial.println("set rpmfilter <20..5000>   -> RPM glitch filter (us)");
-  Serial.println("set rpmedge rising|falling -> RPM interrupt edge");
+  Serial.println("set rpmfilter <20..250>    -> RPM minimum pulse width (us), clamped by maxrpm/ppr");
+  Serial.println("set rpmedge rising|falling -> RPM active edge");
   Serial.println("set ppr 1|2                -> pulses per revolution");
-  Serial.println("set rpmcal on/off          -> disable/restore rest-guard for hand-spin calibration");
   Serial.println("starter <1000..2000> | starter off  -> hold starter ESC PWM");
   Serial.println("pump <1000..2000>    | pump off     -> hold pump ESC PWM");
   Serial.println("ign on | ign off            -> igniter/glow");
@@ -2047,23 +1674,27 @@ void printEgtFields() {
   Serial.print(" | dEGT="); Serial.print(isnan(egt.gradientCps) ? 0.0f : egt.gradientCps, 1);
 }
 
+// RPM= validated (STALE: held, LOST/NONE: 0) | FRPM= smoothed | RRPM= raw edge rate | SIG= | RNOISE=
+void printRpmFields() {
+  Serial.print(" | RPM="); Serial.print(rpmL(rpmV2.rpm()));
+  Serial.print(" | FRPM="); Serial.print(rpmL(rpmV2.rpmSmoothed()));
+  Serial.print(" | RRPM="); Serial.print(rpmL(rpmV2.rpmRaw()));
+  Serial.print(" | SIG="); Serial.print(rpmV2.sigName());
+  Serial.print(" | RNOISE="); Serial.print(rpmV2.noiseName());
+}
+
 void sendWebStatus() {
   Serial.print("WEB_DATA|");
   printEgtFields();
   Serial.print(" | PEGT="); if (egt.ok) { Serial.print(egt.cProjected3s, 1); } else { Serial.print("-"); }
-  Serial.print(" | RPM="); Serial.print(rpmData.rpm, 0);
-  Serial.print(" | FRPM="); Serial.print(rpmData.rpmFiltered, 0);
-  Serial.print(" | RRPM="); Serial.print(rpmData.rawRawRpm, 0);
-  Serial.print(" | SIG="); Serial.print(rpmData.signalRecent ? "OK" : (rpmData.noise == RPM_REST_NOISE ? "REST" : "LOST"));
-  Serial.print(" | RNOISE="); Serial.print(rpmNoiseName(rpmData.noise));
+  printRpmFields();
   Serial.print(" | PUMP="); Serial.print(pumpUs); Serial.print("us");
   Serial.print(" | START="); Serial.print(startUs); Serial.print("us");
   Serial.print(" | IGN="); Serial.print(ignCmd ? 1 : 0);
   Serial.print(" | V1="); Serial.print(valve1Cmd ? 1 : 0);
   Serial.print(" | V2="); Serial.print(valve2Cmd ? 1 : 0);
   Serial.print(" | SD="); Serial.print(sdOk ? "OK" : "-");
-  if (rpmCalMode) Serial.print(" | RPMCAL");
-  Serial.print(" | ALEARN="); Serial.print(starterLearnedBins); Serial.print("/"); Serial.print(PWM_BIN_COUNT);
+  Serial.print(" | ALEARN=0/0");   // learning table removed; key kept for old dashboards
   Serial.print(" | PRAMP="); Serial.print(pumpRampEnabled ? 1 : 0);
   Serial.print(" | SRAMP="); Serial.print(starterRampEnabled ? 1 : 0);
   if (otaUpdatePending) {
@@ -2091,7 +1722,8 @@ void sendWebStatus() {
   Serial.print(" | LINK="); Serial.print(linkStateName());
   Serial.print(" | PURGE="); Serial.print(purgeActive ? 1 : 0);
   Serial.print(" | LIVE="); Serial.print(engineLive() ? 1 : 0);
-  Serial.print(" | RQ=0 | REDGE=0");
+  Serial.print(" | RQ="); Serial.print((unsigned)rpmV2.quality());
+  Serial.print(" | REDGE="); Serial.print((unsigned long)rpmV2.edgesPerSec());
   Serial.print(" | LOOP="); Serial.print(loopMaxMs);
   Serial.println();
 }
@@ -2115,52 +1747,56 @@ void sendWebConfig() {
            "CONFIG_DATA|START_SET=%d | PUMP_SET=%d | START_STEP=%d | PUMP_STEP=%d | PEGT_MAX=%.1f | EGT_MAX=%.1f | MAX_RPM=%.0f"
            " | WIFI_SSID=%s | OTA_URL=%s | PPR=%u | RPM_FILTER=%lu | RPM_EDGE=%s | LINK_TO=%lu | PROTO=2\r\n",
            startSetUs, pumpSetUs, startStepUs, pumpStepUs, (double)pegtLimit, (double)egtMaxLimit, (double)maxRpmLimit,
-           ssid, url, (unsigned)pulsesPerRev, (unsigned long)rpmMinPulseUs, rpmEdgeName(), (unsigned long)linkTimeoutMs);
+           ssid, url, (unsigned)rpmV2.ppr(), (unsigned long)rpmV2.minPulseUs(), rpmEdgeName(), (unsigned long)linkTimeoutMs);
   Serial.print(line);
 }
 void printStatus() {
   printEgtFields();
-  Serial.print(" | RPM="); Serial.print(rpmData.rpm, 0);
-  Serial.print(" | FRPM="); Serial.print(rpmData.rpmFiltered, 0);
-  Serial.print(" | RRPM="); Serial.print(rpmData.rawRawRpm, 0);
-  Serial.print(" | SIG="); Serial.print(rpmData.signalRecent ? "OK" : (rpmData.noise == RPM_REST_NOISE ? "REST" : "LOST"));
-  Serial.print(" | RNOISE="); Serial.print(rpmNoiseName(rpmData.noise));
+  printRpmFields();
   Serial.print(" | PUMP="); Serial.print(pumpUs); Serial.print("us");
   Serial.print(" | START="); Serial.print(startUs); Serial.print("us");
   Serial.print(" | IGN="); Serial.print(ignCmd ? 1 : 0);
   Serial.print(" | V1="); Serial.print(valve1Cmd ? 1 : 0);
   Serial.print(" | V2="); Serial.print(valve2Cmd ? 1 : 0);
   Serial.print(" | SD="); Serial.print(sdOk ? "OK" : "-");
-  if (rpmCalMode) Serial.print(" | RPMCAL");
   Serial.println();
 }
 
+static const char* rpmStateName() {
+  switch (rpmV2.state()) {
+    case RpmV2::VALID: return "VALID";
+    case RpmV2::STALE: return "STALE";
+    case RpmV2::LOST_NOISY: return "LOST_NOISY";
+    default: return "NO_SIGNAL";
+  }
+}
+
+// Diagnostic line (one write): validity, both pulse trains, rates, floors, counters since rpmreset / rpmdetail on.
 void printRpmDetail() {
-  Serial.print("RPM_DETAIL= RPM="); Serial.print(rpmData.rpm, 0);
-  Serial.print(" fRPM="); Serial.print(rpmData.rpmFiltered, 0);
-  Serial.print(" RPMw="); Serial.print(rpmData.rpmWindow, 0);
-  Serial.print(" RPMp="); Serial.print(rpmData.rpmPeriod, 0);
-  Serial.print(" | pin="); Serial.print(rpmData.pinLevel);
-  Serial.print(" acc="); Serial.print(rpmData.acceptedWindow);
-  Serial.print(" raw="); Serial.print(rpmData.rawEdges);
-  Serial.print(" rej="); Serial.print(rpmData.rejectedEdges);
-  Serial.print(" rej%="); Serial.print(rpmData.rejectPct, 1);
-  Serial.print(" | per="); Serial.print(rpmData.lastPeriodUs); Serial.print("us");
-  Serial.print(" min="); Serial.print(rpmData.minIntervalUs); Serial.print("us");
-  Serial.print(" max="); Serial.print(rpmData.maxIntervalUs); Serial.print("us");
-  Serial.print(" avg="); Serial.print(rpmData.avgIntervalUs, 1); Serial.print("us");
-  Serial.print(" | JIT="); Serial.print(rpmData.jitterPct, 1); Serial.print("%");
-  Serial.print(" DIFF="); Serial.print(rpmData.rpmDiffPct, 1); Serial.print("%");
-  Serial.print(" | filt="); Serial.print(rpmData.filterUs); Serial.print("us");
-  Serial.print(" edge="); Serial.print(rpmEdgeName());
-  Serial.print(" RNOISE="); Serial.print(rpmNoiseName(rpmData.noise));
-  Serial.println();
+  char b[560];
+  snprintf(b, sizeof(b),
+           "RPM_DETAIL= state=%s SIG=%s RNOISE=%s shape=%s RPM=%ld FRPM=%ld RRPM=%ld | trainA=%ld trainB=%ld e06=%ld fast=%ld"
+           " | trusted=%d ambig=%d rotation=%d qualified=%d lastValid=%ld w07=%d | Q=%u%% edges/s=%lu pulses/s=%lu short/s=%lu"
+           " per=%luus relFloor=%luus | filter=%luus (req %luus%s) ppr=%u edge=%s | edges=%lu pulses=%lu short=%lu"
+           " storm=%lu irqMasked=%d svcGapMax=%luus\r\n",
+           rpmStateName(), rpmV2.sigName(), rpmV2.noiseName(), rpmV2.shapeName(), rpmL(rpmV2.rpm()),
+           rpmL(rpmV2.rpmSmoothed()), rpmL(rpmV2.rpmRaw()), rpmL(rpmV2.rpmCfgFloor()), rpmL(rpmV2.rpmRelFloor()),
+           rpmL(rpmV2.e06Rpm()), rpmL(rpmV2.fastRpm()), (int)rpmV2.trusted(), (int)rpmV2.ambiguous(),
+           (int)rpmV2.rotationProven(), (int)rpmV2.engineQualified(), rpmL(rpmV2.lastValidRpm()), (int)rpmV2.w07Active(),
+           (unsigned)rpmV2.quality(), (unsigned long)rpmV2.edgesPerSec(), (unsigned long)rpmV2.pulsesPerSec(),
+           (unsigned long)rpmV2.shortRunsPerSec(), (unsigned long)rpmV2.medianPeriodUs(), (unsigned long)rpmV2.floorUs(),
+           (unsigned long)rpmV2.minPulseUs(), (unsigned long)rpmV2.requestedMinPulseUs(),
+           rpmV2.minPulseClamped() ? ", clamped by limit/ppr" : "", (unsigned)rpmV2.ppr(), rpmV2.risingEdge() ? "RISING" : "FALLING",
+           (unsigned long)rpmV2.edgeCount(), (unsigned long)rpmV2.pulseCount(), (unsigned long)rpmV2.shortRunCount(),
+           (unsigned long)rpmV2.stormCount(), (int)rpmV2.irqMasked(), (unsigned long)rpmSvcGapMaxUs);
+  Serial.print(b);
 }
 
 void showCfg() {
   Serial.println("===== SETUP =====");
   Serial.print("ppr="); Serial.println((int)pulsesPerRev);
-  Serial.print("rpmfilter="); Serial.print((uint32_t)rpmMinPulseUs); Serial.println(" us");
+  Serial.print("rpmfilter="); Serial.print((unsigned long)rpmMinPulseUs); Serial.print(" us (effective ");
+  Serial.print((unsigned long)rpmV2.minPulseUs()); Serial.println(rpmV2.minPulseClamped() ? " us, clamped by maxrpm/ppr)" : " us)");
   Serial.print("rpmedge="); Serial.println(rpmEdgeName());
   Serial.print("ESC period pump/start="); Serial.print(escPumpPeriodUs, 1); Serial.print("/"); Serial.print(escStartPeriodUs, 1); Serial.println(" us");
   Serial.print("SD="); Serial.println(sdOk ? "OK" : "FAIL/NONE");
@@ -2183,34 +1819,33 @@ void handleCommand(String cmd) {
   if (cmd == "status") { printStatus(); return; }
   if (cmd == "showcfg" || cmd == "cfg") { showCfg(); return; }
   if (cmd == "getcfg") { sendWebConfig(); return; }
-  if (cmd == "rpmdetail") { updateRpm(); printRpmDetail(); return; }
-  if (cmd == "rpmdetail on") { if (refuseLive("rpmdetail on")) return; rpmDetailMode = true; resetRpmStats(); Serial.println("RPM detail ON."); return; }
+  if (cmd == "rpmdetail") { printRpmDetail(); return; }
+  if (cmd == "rpmdetail on") { if (refuseLive("rpmdetail on")) return; rpmDetailMode = true; rpmResetStats(); Serial.println("RPM detail ON."); return; }
   if (cmd == "rpmdetail off") { rpmDetailMode = false; Serial.println("RPM detail OFF."); return; }
-  if (cmd == "rpmreset") { if (refuseLive("rpmreset")) return; resetRpmStats(); return; }
-  if (cmd == "rpmlearn reset") { resetLearnedRpmMap(); Serial.println("RPM learning table reset."); return; }
-  if (cmd == "rpmlearn") { printLearnedRpmMap(); return; }
+  if (cmd == "rpmreset") { if (refuseLive("rpmreset")) return; rpmResetStats(); Serial.println("RPM stats reset."); return; }
 
-  // RPM sensor setup: refused while live (resets the RPM statistics)
+  // RPM sensor setup: refused while live. configChanged() -> validateConfig() -> rpmApplyConfig(): a ppr/edge change
+  // resets the measurement, a filter change keeps it.
   if (cmdArg(cmd, "set rpmfilter", a)) {
     if (refuseLive("set rpmfilter")) return;
     long f;
     if (!argIntInRange(a, RPM_FILTER_MIN_US, RPM_FILTER_MAX_US, f)) { refuse("RANGE", "set rpmfilter"); return; }
-    noInterrupts(); rpmMinPulseUs = (uint32_t)f; interrupts();
-    resetRpmStats(); configChanged("set"); Serial.print("rpmFilterUs="); Serial.println(f); sendWebConfig(); return;
+    rpmMinPulseUs = (uint32_t)f;
+    configChanged("set"); Serial.print("rpmFilterUs="); Serial.println(f); sendWebConfig(); return;
   }
   if (cmdArg(cmd, "set rpmedge", a)) {
     if (refuseLive("set rpmedge")) return;
     if (a == "rising") rpmEdgeMode = RISING;
     else if (a == "falling") rpmEdgeMode = FALLING;
     else { Serial.println("ERROR: set rpmedge rising|falling"); return; }
-    resetRpmStats(); attachRpmInterrupt(); configChanged("set");
+    configChanged("set");
     Serial.print("rpmEdge="); Serial.println(rpmEdgeName()); sendWebConfig(); return;
   }
   if (cmdArg(cmd, "set ppr", a)) {
     if (refuseLive("set ppr")) return;
     long p;
     if (!argIntInRange(a, 1, 2, p)) { refuse("RANGE", "set ppr"); return; }
-    pulsesPerRev = (uint8_t)p; resetRpmStats(); configChanged("set"); Serial.println("OK"); sendWebConfig(); return;
+    pulsesPerRev = (uint8_t)p; configChanged("set"); Serial.println("OK"); sendWebConfig(); return;
   }
   // Limit / step setters: allowed while live (RAM at once, NVS write deferred until the engine is not live)
   if (cmdArg(cmd, "set startset", a)) {
@@ -2266,8 +1901,7 @@ void handleCommand(String cmd) {
     configChanged("set");
     Serial.print("maxRpmLimit="); Serial.println(maxRpmLimit, 0); sendWebConfig(); return;
   }
-  if (cmd == "set rpmcal on") { rpmCalMode = true; resetRpmStats(); Serial.println("RPM CAL ON."); return; }
-  if (cmd == "set rpmcal off") { rpmCalMode = false; resetRpmStats(); Serial.println("RPM CAL OFF."); return; }
+  if (cmd == "set rpmcal on" || cmd == "set rpmcal off") { Serial.println("RPM CAL: no-op (RPM v2)"); return; }
 
   if ((cmd == "set pumpramp on" || cmd == "set pumpramp off" || cmd == "set starterramp on" || cmd == "set starterramp off") &&
       refuseDuringCal(cmd.c_str())) return;
@@ -2448,6 +2082,8 @@ void handleCommand(String cmd) {
       sendWebStatus();
       return;
     }
+    // A5: starting the pump with the igniter on needs rotation (a running pump may always be changed)
+    if (us > ESC_SAFE_US && pumpTargetUs <= ESC_SAFE_US && ignCmd && refuseNoRotation("pump")) { sendWebStatus(); return; }
 
     setPumpTargetUs(us);
     if (pumpTargetUs <= ESC_SAFE_US) {
@@ -2460,7 +2096,12 @@ void handleCommand(String cmd) {
     sdLogEvent(String("PUMP ") + us);
     Serial.print("PUMP="); Serial.println(us); return;
   }
-  if (cmd == "ign on")  { if (refuseDuringCal("ign on") || refuseEnergise("ign on")) { sendWebStatus(); return; } ignCmd = true;  applyOutputs(); sdLogEvent("IGN ON");  Serial.println("IGN ON");  return; }
+  if (cmd == "ign on")  {
+    if (refuseDuringCal("ign on") || refuseEnergise("ign on")) { sendWebStatus(); return; }
+    // A5: igniter on while fuel flows (pump target > 1000 and a valve open) needs rotation
+    if (pumpTargetUs > ESC_SAFE_US && (valve1Cmd || valve2Cmd) && refuseNoRotation("ign on")) { sendWebStatus(); return; }
+    ignCmd = true;  applyOutputs(); sdLogEvent("IGN ON");  Serial.println("IGN ON");  return;
+  }
   if (cmd == "ign off") { ignCmd = false; applyOutputs(); sdLogEvent("IGN OFF"); Serial.println("IGN OFF"); return; }
   if (cmd == "valve1 on")  { if (refuseDuringCal("valve1 on") || refuseEnergise("valve1 on") || refuseEgtInvalid("valve1 on")) { sendWebStatus(); return; } valve1Cmd = true;  applyOutputs(); sdLogEvent("VALVE1 ON");  Serial.println("VALVE1 ON");  return; }
   if (cmd == "valve1 off") { 
@@ -2509,7 +2150,8 @@ void handleCommand(String cmd) {
     char ev[16];
     if (tripCode) snprintf(ev, sizeof(ev), "EV:ACK|E%02u", (unsigned)tripCode);
     else snprintf(ev, sizeof(ev), "EV:ACK|NONE");
-    tripCode = 0;
+    tripCode = 0; trip2Logged = 0;
+    rpmV2.clearTrips();
     Serial.println(ev);
     sdLogEvent(ev);
     sendWebStatus();
@@ -2525,9 +2167,7 @@ void handleCommand(String cmd) {
   if (cmd == "loadcfg") { 
     if (refuseLive("loadcfg")) return;
     if (loadConfigFromSd()) { 
-      saveConfigToNvs();   // explicit import: SD -> RAM + NVS (never sets an output)
-      resetRpmStats(); 
-      attachRpmInterrupt(); 
+      saveConfigToNvs();   // explicit import: SD -> RAM + NVS (never sets an output); RPM module updated by validateConfig
       Serial.println("Config reloaded."); 
       sendWebConfig();     // Gửi CONFIG_DATA để cập nhật Text Box
       sendWebStatus();     // Gửi WEB_DATA để UI đồng bộ thanh trượt
@@ -2570,6 +2210,7 @@ void setup() {
 #endif
 
   Serial.setRxBufferSize(1024);   // before begin(): lines sent during a blocking call are kept (then treated as stale)
+  Serial.setTxBufferSize(4096);   // before begin(): replies are queued, not waited for (RPM service <= 10 ms apart)
   Serial.begin(115200);
   WiFi.persistent(false);         // the Wi-Fi driver never stores SSID/password in its own flash area
   setupDelay(400);
@@ -2583,7 +2224,8 @@ void setup() {
   mountSd();
   loadConfigFromNvs(); // NVS is the only config source at boot (/ECUCFG.TXT only via "loadcfg")
   initSdLogging();
-  attachRpmInterrupt();
+  rpmApplyConfig();    // also without a stored config; then CHANGE always (the edge setting is the module's)
+  attachInterrupt(digitalPinToInterrupt(PIN_RPM), rpmIsr, CHANGE);
 
   // ESCs see 1000 us since the first lines of setup(); keep the arming time
   setupDelay(4000);
@@ -2670,6 +2312,7 @@ void loop() {
     }
     estopHoldNow();
   }
+  rpmService();
   processSerialRx();
   updateLink();
   updateButton();
@@ -2721,7 +2364,7 @@ void loop() {
 
   updateEscCal();
 
-  updateRpm();
+  rpmService();
   updateEgt();
   updatePurge();
   updateRamps(); // Tính toán xung PWM mượt theo S-Curve & Exponential
