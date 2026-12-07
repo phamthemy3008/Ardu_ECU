@@ -1,24 +1,156 @@
 {
- "X1": {"mode":"fix","stages":[[
-   {"key":"fw-rpm","owns":"PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h and tests/host/rpm/**","order":"SCR/fix/orders/order-fw-rpm.md"},
-   {"key":"fw-egt","owns":"PROJECT_CURRENT/Firmware/ECU_ManualV1/EgtGuard.h and tests/host/egt/**","order":"SCR/fix/orders/order-fw-egt.md"}]],
-  "note":"The tree is clean at checkpoint commit c293472 (everything before this fix-up round is committed): `git -C /home/user/Ardu_ECU diff c293472 -- <path>` shows exactly what this round changed."},
- "X2a": {"mode":"fix","stages":[[
-   {"key":"fw-main-a","owns":"PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino, tests/host/sim/** and tests/host/run.sh","order":"SCR/fix/orders/order-fw-main-a.md"}]],
-  "note":"FILL IN: commit before this round = c293472; the module engineers (fw-rpm, fw-egt) have finished - their notes and results: fix/notes/X-fw-rpm.md, X-fw-egt.md, fix-fw-rpm.result.json, fix-fw-egt.result.json; lead verification of their work: <result of tests/host/run.sh>."},
- "WEBa": {"mode":"fix","stages":[[
-   {"key":"web-a","owns":"PROJECT_CURRENT/Tools/index.html (+ vendor/) and the dashboard harness SCR/fix/web/harness/**","order":"SCR/fix/orders/order-web-a.md"}]],
-  "note":"Commit before this round = c293472 (`git -C /home/user/Ardu_ECU diff c293472 -- PROJECT_CURRENT/Tools/index.html` shows what this round changed). Firmware engineers are editing the firmware files and tests/host/** at the same time: do not run tests/host/run.sh and do not compile the firmware."},
- "X2b": {"mode":"fix","stages":[[
-   {"key":"fw-main-b","owns":"PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino, tests/host/sim/** and tests/host/run.sh","order":"SCR/fix/orders/order-fw-main-b.md"}]],
-  "note":"FILL IN: commit before this part = <checkpoint commit made after part 1>; whole round since c293472."},
- "WEBb": {"mode":"fix","stages":[[
-   {"key":"web-b","owns":"PROJECT_CURRENT/Tools/index.html (+ vendor/) and the dashboard harness SCR/fix/web/harness/**","order":"SCR/fix/orders/order-web-b.md"}]],
-  "note":"FILL IN: commit before this part = <checkpoint commit of web-a>."},
- "VERIFY_FW": {"mode":"verify","stages":[[
-   {"key":"fw-rpm","owns":"RpmV2.h, tests/host/rpm/**","order":"SCR/fix/orders/order-fw-rpm.md","resultFile":"SCR/fix/notes/fix-fw-rpm.result.json"},
-   {"key":"fw-egt","owns":"EgtGuard.h, tests/host/egt/**","order":"SCR/fix/orders/order-fw-egt.md","resultFile":"SCR/fix/notes/fix-fw-egt.result.json"},
-   {"key":"fw-main-a","owns":"ECU_ManualV1.ino, tests/host/sim/**","order":"SCR/fix/orders/order-fw-main-a.md","resultFile":"SCR/fix/notes/fix-fw-main-a.result.json"},
-   {"key":"fw-main-b","owns":"ECU_ManualV1.ino, tests/host/sim/**","order":"SCR/fix/orders/order-fw-main-b.md","resultFile":"SCR/fix/notes/fix-fw-main-b.result.json"}]],
-  "note":"FILL IN: commit before this fix-up round = c293472; all four firmware work orders are finished; the repository is read-only for you."}
+ "X1": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "fw-rpm",
+     "owns": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h and tests/host/rpm/**",
+     "order": "SCR/fix/orders/order-fw-rpm.md"
+    },
+    {
+     "key": "fw-egt",
+     "owns": "PROJECT_CURRENT/Firmware/ECU_ManualV1/EgtGuard.h and tests/host/egt/**",
+     "order": "SCR/fix/orders/order-fw-egt.md"
+    }
+   ]
+  ],
+  "note": "The tree is clean at checkpoint commit c293472 (everything before this fix-up round is committed): `git diff c293472 -- <path>` in the repository shows exactly what this round changed."
+ },
+ "X2a": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "fw-main-a",
+     "owns": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino, tests/host/sim/** and tests/host/run.sh",
+     "order": "SCR/fix/orders/order-fw-main-a.md"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this round = c293472; the module engineers (fw-rpm, fw-egt) have finished - their notes and results: fix/notes/X-fw-rpm.md, X-fw-egt.md, fix-fw-rpm.result.json, fix-fw-egt.result.json; lead verification of their work: <result of tests/host/run.sh>."
+ },
+ "WEBa": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "web-a",
+     "owns": "PROJECT_CURRENT/Tools/index.html (+ vendor/) and the dashboard harness review-handoff/web/harness/** (tracked in the repository)",
+     "order": "SCR/fix/orders/order-web-a.md"
+    }
+   ]
+  ],
+  "note": "Commit before this round = c293472 (`git diff c293472 -- PROJECT_CURRENT/Tools/index.html review-handoff/web/harness` in the repository shows what this round changed). Firmware engineers are editing the firmware files and tests/host/** at the same time: do not run tests/host/run.sh and do not compile the firmware."
+ },
+ "X2b": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "fw-main-b",
+     "owns": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino, tests/host/sim/** and tests/host/run.sh",
+     "order": "SCR/fix/orders/order-fw-main-b.md"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this part = <checkpoint commit made after part 1>; whole round since c293472."
+ },
+ "WEBb": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "web-b",
+     "owns": "PROJECT_CURRENT/Tools/index.html (+ vendor/) and the dashboard harness review-handoff/web/harness/** (tracked in the repository)",
+     "order": "SCR/fix/orders/order-web-b.md"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this part = <checkpoint commit of web-a>."
+ },
+ "VERIFY_FW": {
+  "mode": "verify",
+  "stages": [
+   [
+    {
+     "key": "fw-rpm",
+     "owns": "RpmV2.h, tests/host/rpm/**",
+     "order": "SCR/fix/orders/order-fw-rpm.md",
+     "resultFile": "SCR/fix/notes/fix-fw-rpm.result.json"
+    },
+    {
+     "key": "fw-egt",
+     "owns": "EgtGuard.h, tests/host/egt/**",
+     "order": "SCR/fix/orders/order-fw-egt.md",
+     "resultFile": "SCR/fix/notes/fix-fw-egt.result.json"
+    },
+    {
+     "key": "fw-main-a",
+     "owns": "ECU_ManualV1.ino, tests/host/sim/**",
+     "order": "SCR/fix/orders/order-fw-main-a.md",
+     "resultFile": "SCR/fix/notes/fix-fw-main-a.result.json"
+    },
+    {
+     "key": "fw-main-b",
+     "owns": "ECU_ManualV1.ino, tests/host/sim/**",
+     "order": "SCR/fix/orders/order-fw-main-b.md",
+     "resultFile": "SCR/fix/notes/fix-fw-main-b.result.json"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this fix-up round = c293472; all four firmware work orders are finished; the repository is read-only for you."
+ },
+ "VERIFY_WEB": {
+  "mode": "verify",
+  "stages": [
+   [
+    {
+     "key": "web-a",
+     "owns": "PROJECT_CURRENT/Tools/index.html, review-handoff/web/harness/**",
+     "order": "SCR/fix/orders/order-web-a.md",
+     "resultFile": "SCR/fix/notes/fix-web-a.result.json"
+    },
+    {
+     "key": "web-b",
+     "owns": "PROJECT_CURRENT/Tools/index.html, review-handoff/web/harness/**",
+     "order": "SCR/fix/orders/order-web-b.md",
+     "resultFile": "SCR/fix/notes/fix-web-b.result.json"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this fix-up round = c293472; both dashboard work orders are finished; the repository is read-only for you."
+ },
+ "SERVER": {
+  "mode": "fix",
+  "stages": [
+   [
+    {
+     "key": "server",
+     "owns": "server.js (assistant prompt; firmware download route only if the work order's item 2 requires it), .env.example (OTA URL comment), review-handoff/server/**",
+     "order": "SCR/fix/orders/order-server.md",
+     "effort": "high"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this part = <checkpoint commit after the firmware and dashboard parts>; firmware and dashboard notes are complete."
+ },
+ "VERIFY_SERVER": {
+  "mode": "verify",
+  "stages": [
+   [
+    {
+     "key": "server",
+     "owns": "server.js, .env.example, review-handoff/server/**",
+     "order": "SCR/fix/orders/order-server.md",
+     "resultFile": "SCR/fix/notes/fix-server.result.json",
+     "effort": "high"
+    }
+   ]
+  ],
+  "note": "FILL IN: commit before this part = <checkpoint commit before the server work order>; the repository is read-only for you."
+ },
+ "DOCS": {
+  "note": "FILL IN (arguments of tools/wf_docs.js): code is final at commit <sha>; firmware, dashboard and server notes are complete."
+ }
 }

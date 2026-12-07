@@ -1,7 +1,7 @@
 # WORK ORDER web-b  (dashboard, part 2 of 2: OTA / WiFi, assistant payload, export, command line, layout)
 
 YOU OWN (may edit): `PROJECT_CURRENT/Tools/index.html` (+ `PROJECT_CURRENT/Tools/vendor/` only if unavoidable) and the
-dashboard harness `SCR/fix/web/harness/**`.
+dashboard harness `review-handoff/web/harness/**` in the repository (`SCR/fix/web/harness` is a link to it).
 YOU MUST NOT EDIT: firmware, server, docs.
 Part 1 (connection, stop paths, operator warnings) was finished just before you: read `fix/notes/X-web-a.md` first
 and do not change its code paths except where one of your items requires it (say so in your notes).

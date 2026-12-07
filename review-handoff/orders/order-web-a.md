@@ -1,7 +1,8 @@
 # WORK ORDER web-a  (dashboard, part 1 of 2: connection, stop paths, operator warnings)
 
 YOU OWN (may edit): `PROJECT_CURRENT/Tools/index.html` (+ `PROJECT_CURRENT/Tools/vendor/` only if unavoidable) and the
-dashboard harness `SCR/fix/web/harness/**` (scenarios, fake port, fake ECU).
+dashboard harness `review-handoff/web/harness/**` in the repository (scenarios, fake port, fake ECU;
+`SCR/fix/web/harness` is a link to that folder).
 YOU MUST NOT EDIT: firmware, server, docs. A second engineer (part 2: OTA / WiFi texts, AI payload, CSV export,
 command line, layout) works on the same file AFTER you - leave those areas alone.
 The firmware is being changed in parallel; the contract is fixed: SPEC addendum A14 (`fix/SPEC.md` section 8) and the
