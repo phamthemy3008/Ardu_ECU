@@ -1,6 +1,7 @@
 // Policy tests for PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h (see run.sh): ambiguous pulse trains, over-speed on the
 // higher candidate, duty extremes, phantom tones and trust, pulse loss and re-lock, fast E07, storm guard, fuel gating,
-// rule boundaries and clock wraps. Synthetic edge lists (edges.h) unless noted. Every row is PASS/FAIL unless INFO.
+// rule boundaries, clock wraps, the pair candidate, contact bounce, neutral holds and runtime configure(). Synthetic edge
+// lists (edges.h) unless noted. Every row is PASS/FAIL unless INFO.
 #include "edges.h"
 
 #include <atomic>
@@ -81,11 +82,18 @@ static void tFx(TestOut& o) {
       const int wrong = R.count([&](const ERow& w) { return wrongVal(w, rpm); });
       const int valid = R.count([](const ERow& w) { return w.st == RpmV2::VALID; }, 0.3);
       const bool need = rpm < 100000;                     // 2 x seg within 10 % of the period: must stay VALID
-      const bool g = wrong == 0 && (!need || valid == R.n(0.3)) && R.e06 < 0;
+      // 150k, 80 us, one crossing: both fragments are wider than the relative floor (80/40 us, second one at 40 % / 70 %
+      // of the period), i.e. two pulses per revolution at unequal spacing: ambiguous, E06 on the pair candidate (2 x,
+      // about half the limit). Otherwise no E06.
+      const bool two = rpm > 100000 && seg > 60 && where != 2;
+      const int amb = R.count([](const ERow& w) { return w.amb; }, 0.3);
+      const bool g = wrong == 0 && (!need || valid == R.n(0.3)) &&
+                     (two ? (amb == R.n(0.3) && R.e06 >= 0 && within(R.e06Rpm, 2 * rpm, 0.05)) : R.e06 < 0);
       ok = ok && g;
-      if (!g) d += fmt("[%.0f %s %.0f: VALID %d/%d wrong %d E06 %.2f] ", rpm, where == 0 ? "rise" : where == 1 ? "fall" : "both", seg, valid, R.n(0.3), wrong, R.e06);
+      if (!g) d += fmt("[%.0f %s %.0f: VALID %d/%d AMBIG %d wrong %d E06 %.2f RPM=%.0f] ", rpm, where == 0 ? "rise" : where == 1 ? "fall" : "both",
+                       seg, valid, R.n(0.3), amb, wrong, R.e06, R.e06Rpm);
     }
-    check(o, "P01d", "fx S4 chatter (rise/fall/both, 45/80 us) at 5k/42k: VALID correct; 150k: never a wrong VALID", ok, d);
+    check(o, "P01d", "fx S4 chatter (rise/fall/both, 45/80 us) at 5k/42k: VALID correct; 150k: never a wrong VALID, no E06 (80 us at one crossing = two pulses: AMBIG, E06 on 2 x)", ok, d);
   }
   {
     std::string d; bool ok = true;
@@ -790,10 +798,604 @@ static void tToneRun(TestOut& o) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
+// P12 two pulses per revolution at unequal spacing (pair candidate): spacing grids, narrow second pulse, analog AMR
+// waveform and phase sweep, ramps through the limit with fuel on; the pair candidate never comes from noise or tones,
+// leaves the accepted behaviour of the ppr-1 hump and of a lost every-2nd pulse unchanged, and drives the fast path.
+static Fn rampTo220(double t0) {               // 60k until t0, then 30k RPM/s to 220k
+  return [t0](double tUs) { const double s = tUs / 1e6; return s < t0 ? 60000.0 : std::min(220000.0, 60000.0 + 30000.0 * (s - t0)); };
+}
+static double minRunFrac(const std::vector<PulseSpec>& ps) {   // shortest active or inactive run (fraction of a revolution)
+  double m = 1.0;
+  for (size_t i = 0; i < ps.size(); i++) {
+    const double next = i + 1 < ps.size() ? ps[i + 1].phase : 1.0 + ps[0].phase;
+    m = std::min(m, std::min(ps[i].width, next - ps[i].phase - ps[i].width));
+  }
+  return m;
+}
+static void tPairSpacing(TestOut& o) {
+  // P12a: A and B of equal width w, B at sp of the revolution (0.25..0.50), ramp 60k -> 220k, limit 152k.
+  // ppr 1: E06 at <= 1.05 x limit (an ambiguous train at about half). ppr 2: E06 at <= 1.05 x limit whenever every run
+  // stays >= 1.1 x floor up to 1.05 x limit (else the pulses vanish below the floor before the limit = one pulse per
+  // revolution, 0.5 x by definition); never a VALID row below 0.75 x truth while both pulses are above the floor.
+  const double L = 152000;
+  std::string d; bool ok = true; int n = 0, skipped = 0, amb = 0;
+  for (int ppr : {1, 2}) for (int flt : {20, 40}) for (double sp : {0.50, 0.47, 0.46, 0.455, 0.45, 0.44, 0.40, 0.35, 0.30, 0.25})
+    for (double w : {0.22, 0.10}) {
+      RpmV2 r; r.configure((uint8_t)ppr, (uint32_t)flt, (float)L, true);
+      const Fn rp = rampTo220(2.0);
+      const std::vector<PulseSpec> ps = {{0, w}, {sp, w}};
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.3; return k; };
+      ERun R = runEdges(r, fromIntervals(shaftIntervals(rp, 0, 9e6, ps, 0.001, 3)), 9e6, c);
+      const double two = 60e6 * minRunFrac(ps) / (1.1 * flt);     // both pulses above the floor below this speed
+      const int low = R.count([&](const ERow& x) { const double tr = rp(x.t * 1e6); return tr < two && x.st == RpmV2::VALID && x.rpm < 0.75 * tr; });
+      const double at = R.e06 >= 0 ? rp(R.e06 * 1e6) : 0;
+      const bool need = ppr == 1 || two >= 1.05 * L;
+      if (!need) skipped++;
+      amb += R.count([](const ERow& x) { return x.amb; }) > 0;
+      const bool g = low == 0 && (!need || (at > 0 && at <= 1.05 * L));
+      n++; ok = ok && g;
+      if (!g) d += fmt("[ppr %d f%d sp %.3f w %.2f: low VALID %d E06 at %.0f] ", ppr, flt, sp, w, low, at);
+    }
+  check(o, "P12a", "two pulses, B at 25..50 % of the revolution (w 10/22 %), ppr 1/2, floor 20/40, ramp to 220k: E06 at <= 1.05 x limit, never VALID below 0.75 x",
+        ok, d + fmt("%d cases (%d with an ambiguous train; E06 not required in %d: pulses vanish below the floor before the limit)", n, amb, skipped));
+}
+static void tPairNarrow(TestOut& o) {
+  // P12b: ppr 2, A 25 %, narrow B (5/8 %) at 35..65 % of the revolution, floor 20/40, ramp 60k -> 220k, limit 152k:
+  // E06 at <= 1.05 x limit, never VALID and never an E06 value below 0.75 x truth.
+  const double L = 152000;
+  std::string d; bool ok = true; int n = 0;
+  for (int flt : {20, 40}) for (double pB : {0.35, 0.40, 0.44, 0.46, 0.48, 0.50, 0.52, 0.56, 0.60, 0.65}) for (double wB : {0.05, 0.08}) {
+    RpmV2 r; r.configure(2, (uint32_t)flt, (float)L, true);
+    const Fn rp = rampTo220(2.0);
+    ECfg c; c.loopJitterMs = 1.5; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.3; return k; };
+    ERun R = runEdges(r, fromIntervals(shaftIntervals(rp, 0, 8e6, {{0, 0.25}, {pB, wB}}, 0.001, 3)), 8e6, c);
+    const int low = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 0.75 * rp(x.t * 1e6); }, 0.5);
+    const int lowE = R.count([&](const ERow& x) { return x.e06 > 0 && x.e06 < 0.75 * rp(x.t * 1e6); }, 0.5);
+    const double at = R.e06 >= 0 ? rp(R.e06 * 1e6) : 0;
+    const bool g = low == 0 && lowE == 0 && at > 0 && at <= 1.05 * L;
+    n++; ok = ok && g;
+    if (!g) d += fmt("[f%d pB %.2f wB %.2f: low VALID %d low E06 value %d E06 at %.0f] ", flt, pB, wB, low, lowE, at);
+  }
+  check(o, "P12b", "ppr 2, A 25 %, narrow B 5/8 % at 35..65 %, floor 20/40, ramp to 220k: E06 at <= 1.05 x limit, no VALID and no E06 value below 0.75 x",
+        ok, d + fmt("%d cases", n));
+}
+// P12c: ppr 2 analog pickup v = b1 sin(th) + sin(2 th + phi) through the comparator; start with the starter, idle 42k,
+// ramp 30k RPM/s through the limit (152k, floor 40). Waveforms that give one pulse per revolution are not a ppr-2 signal
+// (P7) and are only counted.
+static void pairAnalog(TestOut& o, const char* id, std::initializer_list<double> b1s) {
+  const double L = 152000;
+  std::string d; bool ok = true; int n = 0, one = 0;
+  const Fn rp = [](double tUs) {
+    const double t = tUs / 1e6;
+    if (t < 2) return 1000.0 + 9500.0 * t;
+    if (t < 3) return 20000 + 22000 * (t - 2);
+    if (t < 5) return 42000.0;
+    return std::min(220000.0, 42000.0 + 30000.0 * (t - 5));
+  };
+  for (double b1 : b1s) for (double phi : {0.0, 30.0, 60.0, 90.0, 120.0, 150.0}) {
+    RpmV2 r; r.configure(2, 40, (float)L, true);
+    double th = 0, last = 0;
+    auto v = [&](double t) { th += rp(t) / 60e6 * (t - last); last = t; return b1 * std::sin(2 * M_PI * th) + std::sin(4 * M_PI * th + phi * M_PI / 180); };
+    const std::vector<Edge> e = analogEdges(v, 0, 9.3e6, 0, 0.01);
+    int rises = 0; for (const Edge& x : e) if (x.lvl && x.t >= 4.0e6 && x.t < 4.0e6 + 2 * 60e6 / 42000.0) rises++;
+    if (rises < 3) { one++; continue; }
+    ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 2.0; k.drive = t < 3.0; return k; };
+    ERun R = runEdges(r, e, 9.3e6, c);
+    const int low = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 0.75 * rp(x.t * 1e6); }, 2.0);
+    const double at = R.e06 >= 0 ? rp(R.e06 * 1e6) : 0;
+    const bool g = low == 0 && at > 0 && at <= 1.05 * L;
+    n++; ok = ok && g;
+    if (!g) d += fmt("[b1 %.1f phi %.0f: low VALID %d E06 at %.0f] ", b1, phi, low, at);
+  }
+  check(o, id, "ppr 2 analog pickup b1 sin th + sin(2 th + phi), start, idle, ramp through 152k: E06 at <= 1.05 x limit, never VALID below 0.75 x",
+        ok && n > 0, d + fmt("%d cases (%d waveforms with one pulse per revolution not counted)", n, one));
+}
+static void tPairAnalog1(TestOut& o) { pairAnalog(o, "P12c1", {0.6, 0.7}); }
+static void tPairAnalog2(TestOut& o) { pairAnalog(o, "P12c2", {0.8, 0.9}); }
+static void tPairAnalog3(TestOut& o) { pairAnalog(o, "P12c3", {1.0, 1.2}); }
+static void tPairPhase(TestOut& o) {
+  // P12d: ppr 2, A at 0 (7..30 %), B at 15..40 % / 60..85 % of the revolution (7..16 %), every run above the floor at
+  // 200k, ramp 60k -> 200k, limit 152k: never CHATTER, never VALID below 0.75 x, E06 at <= 1.05 x limit.
+  const double L = 152000;
+  int bad = 0, n = 0; std::string d;
+  for (double pB : {0.15, 0.18, 0.20, 0.22, 0.25, 0.28, 0.30, 0.32, 0.34, 0.35, 0.40, 0.60, 0.65, 0.66, 0.68, 0.70, 0.72, 0.75, 0.78, 0.80, 0.82, 0.85})
+    for (double wA : {0.07, 0.10, 0.125, 0.20, 0.30}) for (double wB : {0.07, 0.09, 0.12, 0.16}) for (double flt : {20.0, 40.0}) {
+      const double Tl = 60e6 / 200000.0, m = flt + 5;
+      if (wA * Tl < m || wB * Tl < m || (pB - wA) * Tl < m || (1 - pB - wB) * Tl < m) continue;
+      RpmV2 r; r.configure(2, (uint32_t)flt, (float)L, true);
+      const Fn rp = [](double tUs) { const double t = tUs / 1e6; return t < 2 ? 60000.0 : std::min(200000.0, 60000.0 + 30000.0 * (t - 2)); };
+      ECfg c; c.loopJitterMs = 1.5; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.3; return k; };
+      ERun R = runEdges(r, fromIntervals(shaftIntervals(rp, 0, 7e6, {{0, wA}, {pB, wB}}, 0.001, 3)), 7e6, c);
+      const int ch = R.count([](const ERow& x) { return x.sh == RpmV2::SH_CHATTER; }, 0.5);
+      const int low = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 0.75 * rp(x.t * 1e6); }, 0.5);
+      const double at = R.e06 >= 0 ? rp(R.e06 * 1e6) : 0;
+      n++;
+      if (ch || low || at <= 0 || at > 1.05 * L) {
+        bad++;
+        if (bad <= 5) d += fmt("[pB %.2f wA %.3f wB %.2f f%.0f: CHATTER %d low VALID %d E06 at %.0f] ", pB, wA, wB, flt, ch, low, at);
+      }
+    }
+  check(o, "P12d", "ppr 2, B at 15..40 % / 60..85 % of the revolution (A 7..30 %, B 7..16 %), floor 20/40, ramp to 200k: never CHATTER, never VALID below 0.75 x, E06 at <= 1.05 x limit",
+        bad == 0 && n > 150, d + fmt("%d cases", n));
+}
+static std::vector<std::pair<double, double>> poissonPulses(double rate, double wUs, double T, unsigned seed) {
+  std::mt19937_64 g(seed); std::exponential_distribution<double> e(rate / 1e6); std::uniform_real_distribution<double> u(0.3, 1.7);
+  std::vector<std::pair<double, double>> v; double t = 0;
+  while ((t += e(g)) < T) v.push_back({t, t + wUs * u(g)});
+  return v;
+}
+static void tPairHazards(TestOut& o) {
+  {
+    // P12e: no shaft, fuel on, limit 20k: sparse random pulses (200..20000/s), tones and tone mixtures never give the
+    // pair candidate; random pulses never give E06
+    std::string d; bool ok = true; int n = 0;
+    for (int ppr : {1, 2}) for (uint32_t flt : {20u, 40u}) {
+      auto run = [&](const std::string& name, const std::vector<std::pair<double, double>>& iv, bool random) {
+        RpmV2 r; r.configure((uint8_t)ppr, flt, 20000.0f, true);
+        ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double) { ECtl k; k.fuel = true; return k; };
+        ERun R = runEdges(r, fromIntervals(iv), 10e6, c);
+        const int pr = R.count([](const ERow& x) { return x.sh == RpmV2::SH_PAIR; });
+        const bool g = pr == 0 && (!random || (R.e06 < 0 && R.count([](const ERow& x) { return x.st == RpmV2::VALID; }) == 0));
+        n++; ok = ok && g;
+        if (!g) d += fmt("[ppr %d f%u %s: PAIR %d E06 %.2f] ", ppr, flt, name.c_str(), pr, R.e06);
+      };
+      for (double rate : {200.0, 1000.0, 3000.0, 8000.0, 20000.0}) for (double w : {30.0, 150.0})
+        run(fmt("random %.0f/s w %.0f", rate, w), poissonPulses(rate, w, 10e6, (unsigned)(rate + w)), true);
+      for (double f : {2500.0, 2700.0, 3300.0}) run(fmt("tone %.0f Hz", f), toneIntervals(f, 0.5, 0, 10e6), false);
+      { auto a = toneIntervals(2700, 0.3, 0, 10e6), b = toneIntervals(3100, 0.3, 0, 10e6, 9); a.insert(a.end(), b.begin(), b.end()); run("tones 2700+3100", a, false); }
+      { auto a = toneIntervals(2700, 0.5, 0, 10e6), b = poissonPulses(2000, 40, 10e6, 5); a.insert(a.end(), b.begin(), b.end()); run("tone 2700 + random 2000/s", a, false); }
+    }
+    check(o, "P12e", "no shaft (fuel on, limit 20k): random pulses 200..20000/s, tones 2.5..3.3 kHz, two tones, tone + random: never the pair candidate; random pulses: no VALID, no E06",
+          ok, d + fmt("%d cases", n));
+  }
+  {
+    // accepted behaviour unchanged: ppr-1 hump (two pulses per revolution, ambiguous) trips E06 at about half the limit
+    std::string d; bool ok = true;
+    for (double a2 : {0.56, 0.60, 0.64, 0.70, 1.0, 2.0}) {
+      RpmV2 r; r.configure(1, 40, 152000.0f, true);
+      const Fn rp = [](double t) { const double s = t / 1e6; return s < 2 ? 42000.0 : std::min(200000.0, 42000.0 + 30000.0 * (s - 2)); };
+      double th = 0, last = 0; auto v = [&](double t) { th += rp(t) / 60e6 * (t - last); last = t; return std::sin(2 * M_PI * th) + a2 * std::sin(4 * M_PI * th); };
+      ERun R = runEdges(r, analogEdges(v, 0, 4e6, 0, 0.01), 4e6, fuelCfg());
+      const double at = R.e06 >= 0 ? rp(R.e06 * 1e6) : 0;
+      const bool g = at >= 0.48 * 152000 && at <= 0.55 * 152000 && R.e06Rpm > 152000.0f;
+      ok = ok && g; d += fmt("a2 %.2f: E06 at true %.0f (%.0f); ", a2, at, R.e06Rpm);
+    }
+    check(o, "P12f", "ppr 1 + 2-theta hump (a2 0.56..2.0), ramp from 42k: E06 at 0.48..0.55 x limit on 2 x (ambiguous two-pulse train, unchanged)", ok, d);
+  }
+  {
+    // a lost every-2nd pulse stays ambiguous with the E06 value on 2 x (ppr 1 and 2, qualified at 100k, from 6 s)
+    std::string d; bool ok = true;
+    for (int ppr : {1, 2}) {
+      RpmV2 r; r.configure((uint8_t)ppr, 40, 160000.0f, true);
+      const std::vector<PulseSpec> ps = ppr == 1 ? std::vector<PulseSpec>{{0, 0.5}} : std::vector<PulseSpec>{{0, 0.25}, {0.5, 0.25}};
+      long cnt = 0;
+      std::vector<std::pair<double, double>> v2;
+      for (const auto& p : shaftIntervals(spool(100000), 0, 9e6, ps)) if (p.first < 6e6 || (cnt++ & 1) == 0) v2.push_back(p);
+      ECfg c; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.5; k.drive = t < 1.5; return k; };
+      ERun R = runEdges(r, fromIntervals(v2), 9e6, c);
+      const double end = R.e07 > 0 ? R.e07 : 9.0;
+      const int n = R.n(6.15, end), amb = R.count([](const ERow& x) { return x.amb && within(x.e06, 100000, 0.05); }, 6.15, end);
+      const int half = R.count([](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 75000; }, 6.0);
+      const bool g = R.qual > 0 && n >= 10 && amb == n && half == 0 && R.e07 >= 7.5 && R.e07 <= 8.1;
+      ok = ok && g; d += fmt("ppr %d: AMBIG with E06 value 2 x %d/%d, half-speed VALID %d, E07 %.2f; ", ppr, amb, n, half, R.e07);
+    }
+    check(o, "P12g", "qualified 100k, every 2nd pulse lost (ppr 1/2): AMBIG with the E06 value on 2 x (= truth), never VALID at half speed, E07 after 1.5 s", ok, d);
+  }
+  {
+    // fast path on the pair candidate: 0.90 x limit (ppr 2: true speed; ppr 1: 0.45 x, value 2 x), step to 1.08 x
+    std::string d; bool ok = true;
+    for (int ppr : {1, 2}) for (int flt : {20, 40}) {
+      const double L = 152000, a = ppr == 2 ? 0.90 * L : 0.45 * L, b = ppr == 2 ? 1.08 * L : 0.54 * L;
+      RpmV2 r; r.configure((uint8_t)ppr, (uint32_t)flt, (float)L, true);
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([&](double t) { return t < 2.005e6 ? a : b; }, 0, 3e6, {{0, 0.22}, {0.40, 0.22}}, 0.001, 3)), 3e6, fuelCfg());
+      const double dt = R.e06 - 2.005;
+      const bool g = R.e06 >= 2.005 && dt <= 0.045 && R.e06Rpm > (float)L;
+      ok = ok && g; d += fmt("ppr %d f%d: E06 +%.0f ms (%.0f); ", ppr, flt, dt * 1e3, R.e06Rpm);
+    }
+    check(o, "P12h", "fast path on the pair candidate (B at 40 %): 0.90 x limit -> step to 1.08 x: E06 <= 45 ms (ppr 2 true speed, ppr 1 on 2 x)", ok, d);
+  }
+  {
+    // (INFO) every 3rd pulse lost from the start: never acquired; the pair rule reads 2/3 x (two pulses per 3 periods)
+    std::string d;
+    for (int ppr : {1, 2}) {
+      RpmV2 r; r.configure((uint8_t)ppr, 40, 160000.0f, true);
+      const std::vector<PulseSpec> ps = ppr == 1 ? std::vector<PulseSpec>{{0, 0.5}} : std::vector<PulseSpec>{{0, 0.25}, {0.5, 0.25}};
+      long cnt = 0;
+      std::vector<std::pair<double, double>> v2;
+      for (const auto& p : shaftIntervals(spool(100000), 0, 8e6, ps)) if (cnt++ % 3 != 2) v2.push_back(p);
+      ECfg c; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.5; k.drive = t < 1.5; return k; };
+      ERun R = runEdges(r, fromIntervals(v2), 8e6, c);
+      d += fmt("ppr %d: VALID %d, AMBIG %d of %d rows at 100k, E06 value %.0f; ", ppr, R.count([](const ERow& x) { return x.st == RpmV2::VALID; }, 5.0),
+               R.count([](const ERow& x) { return x.amb; }, 5.0), R.n(5.0), R.rows.back().e06);
+    }
+    info(o, "P12i", "[known limit] every 3rd pulse lost from the start (not a shaft pattern): never VALID; the pair rule reads 2/3 x, E06 at 1.5 x limit", d);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// P13 contact bounce: ppr 1, one bounce of floor + 2 us at the rising or the falling edge (duty 40 %) of a qualified
+// engine up to 140k (structure <= 20 % of the period): VALID, CHATTER, no pair, no trip; ppr 2, a bounce at the
+// rising edge whose structure spans 12..14 % of the period: VALID.
+static Fn bounceRpm(double tgt) {
+  return [tgt](double tUs) {
+    const double t = tUs / 1e6;
+    if (t < 2) return 1000.0 + 9500.0 * t;
+    if (t < 3) return 20000 + 22000 * (t - 2);
+    if (t < 5) return 42000.0;
+    if (t < 8) return 42000 + (tgt - 42000) * (t - 5) / 3;
+    return tgt;
+  };
+}
+static ERun bounceRun(double tgt, int where, double a, double T, double duty = 0.4) {
+  RpmV2 r; r.configure(1, 40, 160000.0f, true);
+  const Fn rp = bounceRpm(tgt);
+  std::vector<std::pair<double, double>> iv; double t = 0; std::mt19937 rng(5); std::normal_distribution<double> g(0, 1);
+  while (t < T) {
+    const double P = 60e6 / rp(t), s = t + g(rng) * 0.001 * P, f = s + duty * P;
+    if (t >= 8.5e6 && where == 0) { iv.push_back({s, s + a}); iv.push_back({s + 2 * a, f}); }
+    else if (t >= 8.5e6 && where == 1) { iv.push_back({s, f}); iv.push_back({f + a, f + 2 * a}); }
+    else iv.push_back({s, f});
+    t += P;
+  }
+  ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double tt) { ECtl k; k.fuel = tt >= 1.5; k.drive = tt < 3.0; return k; };
+  return runEdges(r, fromIntervals(iv), T, c);
+}
+static void tBounce(TestOut& o) {
+  {
+    std::string d; bool ok = true;
+    for (int where : {0, 1}) for (double tgt : {80000.0, 100000.0, 120000.0, 135000.0, 140000.0}) {
+      ERun R = bounceRun(tgt, where, 42.0, 11e6);
+      const int n = R.n(8.7), ch = R.count([](const ERow& x) { return x.sh == RpmV2::SH_CHATTER; }, 8.7);
+      const int good = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && within(x.rpm, tgt, 0.05); }, 8.7);
+      const int pr = R.count([](const ERow& x) { return x.sh == RpmV2::SH_PAIR || x.amb; }, 8.7);
+      const bool g = R.qual > 0 && good == n && ch == n && pr == 0 && R.e06 < 0 && R.e07 < 0;
+      ok = ok && g;
+      if (!g) d += fmt("[%s %.0fk: VALID correct %d CHATTER %d pair/AMBIG %d of %d, E06 %.2f E07 %.2f] ", where ? "fall" : "rise", tgt / 1000, good, ch, pr, n, R.e06, R.e07);
+    }
+    check(o, "P13a", "ppr 1 floor 40, one 42+42 us bounce at the rising / falling edge (duty 40 %), qualified, 80k..140k: VALID within 5 %, CHATTER, never pair/AMBIG, no E06/E07",
+          ok, d + "10 cases (structure 11..20 % of the period)");
+  }
+  {
+    // the near window of the chatter rule ends at 20 % of the period: beyond it the structure is not chatter
+    std::string d; bool ok = true;
+    for (int where : {0, 1}) {
+      ERun R = bounceRun(150000.0, where, 42.0, 11e6);
+      const int n = R.n(8.7), amb = R.count([](const ERow& x) { return x.amb; }, 8.7);
+      const int ch = R.count([](const ERow& x) { return x.sh == RpmV2::SH_CHATTER || x.st == RpmV2::VALID; }, 8.7);
+      const bool g = n > 0 && amb == n && ch == 0 && (R.e06 >= 0 || R.e07 >= 0);
+      ok = ok && g;
+      d += fmt("%s: AMBIG %d/%d, CHATTER or VALID %d, E06 %.2f (%.0f), E07 %.2f; ", where ? "fall" : "rise", amb, n, ch, R.e06, R.e06Rpm, R.e07);
+    }
+    check(o, "P13c", "ppr 1 floor 40, the same bounce at 150k (structure 21 % of the period): never CHATTER or VALID (ambiguous), fuel cut", ok, d);
+  }
+  {
+    // duty 50 %: the relative floor (about 57 us) removes the 43 us bounce runs from train (b), so the near window
+    // decides: a 43+43 us bounce at 150k spans 21.5 % of the period, beyond the 20 % cap (2 x floor + 10 us = 22.5 %)
+    std::string d; bool ok = true;
+    for (int where : {0, 1}) {
+      ERun R = bounceRun(150000.0, where, 43.0, 10e6, 0.5);
+      const int n = R.n(8.7), amb = R.count([](const ERow& x) { return x.amb; }, 8.7);
+      const int ch = R.count([](const ERow& x) { return x.sh == RpmV2::SH_CHATTER || x.st == RpmV2::VALID; }, 8.7);
+      const bool g = n > 0 && amb == n && ch == 0;
+      ok = ok && g; d += fmt("%s: AMBIG %d/%d, CHATTER or VALID %d, E06 %.2f, E07 %.2f; ", where ? "fall" : "rise", amb, n, ch, R.e06, R.e07);
+    }
+    check(o, "P13e", "ppr 1 floor 40, duty 50 %, a 43+43 us bounce at the rising / falling edge at 150k (21.5 % of the period, "
+          "the near window ends at 20 %): never CHATTER or VALID (ambiguous)", ok, d);
+  }
+  {
+    std::string d; bool ok = true;
+    const std::pair<double, double> cases[] = {{30000, 60}, {30000, 65}, {30000, 70}, {42000, 45}, {42000, 50}};
+    for (const auto& cs : cases) {
+      const double rpm = cs.first, seg = cs.second;
+      RpmV2 r; r.configure(2, 40, 152000.0f, true);
+      std::vector<std::pair<double, double>> v2;
+      for (const auto& p : shaftIntervals([&](double) { return rpm; }, 0, 4e6, {{0, 0.2}, {0.5, 0.2}}, 0.001, 3)) {
+        v2.push_back({p.first, p.first + seg}); v2.push_back({p.first + 2 * seg, p.second});
+      }
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.3; return k; };
+      ERun R = runEdges(r, fromIntervals(v2), 4e6, c);
+      const int n = R.n(0.5), good = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && within(x.rpm, rpm, 0.02); }, 0.5);
+      const bool g = good == n && R.count([](const ERow& x) { return x.amb; }, 0.5) == 0 && R.e06 < 0;
+      ok = ok && g; d += fmt("%.0fk %.0f us (%.0f %% of T): VALID %d/%d; ", rpm / 1000, seg, 200.0 * seg / (60e6 / rpm / 2), good, n);
+    }
+    check(o, "P13b", "ppr 2 floor 40, one bounce at the rising edge spanning 12..14 % of the period: VALID correct, never AMBIG", ok, d);
+  }
+  {
+    std::string d;
+    for (double seg : {42.0, 50.0}) for (double rpm : {60000.0, 80000.0}) {
+      RpmV2 r; r.configure(2, 40, 152000.0f, true);
+      std::vector<std::pair<double, double>> v2;
+      for (const auto& p : shaftIntervals([&](double) { return rpm; }, 0, 4e6, {{0, 0.2}, {0.5, 0.2}}, 0.001, 3)) {
+        v2.push_back({p.first, p.first + seg}); v2.push_back({p.first + 2 * seg, p.second});
+      }
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.3; return k; };
+      ERun R = runEdges(r, fromIntervals(v2), 4e6, c);
+      d += fmt("%.0fk %.0f us (%.0f %%): AMBIG %d/%d E06 value %.0f E06 %s; ", rpm / 1000, seg, 200.0 * seg / (60e6 / rpm / 2), R.count([](const ERow& x) { return x.amb; }, 0.5),
+               R.n(0.5), R.rows.back().e06, R.e06 >= 0 ? "Y" : "N");
+    }
+    info(o, "P13d", "[over-read] ppr 2, a bounce at the rising edge spanning 15..30 % of the period: ambiguous pair, E06 value 2 x", d);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// P14 random pulse loss (30 %) during ramps of a qualified engine (ppr 1, floor 40, limit 160k): no false E07, mostly
+// VALID, never VALID below 0.75 x truth; 12 seeds per ramp.
+static void tLossRamp(TestOut& o) {
+  std::string d; bool ok = true;
+  for (double rate : {10000.0, 25000.0, 50000.0, -25000.0, -50000.0}) {
+    int trips = 0, rows = 0, valid = 0, low = 0;
+    for (int s = 0; s < 12; s++) {
+      RpmV2 r; r.configure(1, 40, 160000.0f, true);
+      const Fn rp = [rate](double tUs) {
+        const double t = tUs / 1e6;
+        if (t < 2) return 1000.0 + 9500.0 * t;
+        if (t < 3) return 20000 + 22000 * (t - 2);
+        if (rate < 0) { if (t < 4) return 42000 + 78000 * (t - 3); if (t < 5) return 120000.0; return std::max(42000.0, 120000 + rate * (t - 5)); }
+        if (t < 5) return 42000.0;
+        return std::min(120000.0, 42000 + rate * (t - 5));
+      };
+      std::vector<std::pair<double, double>> iv; double t = 0;
+      std::mt19937 rng((unsigned)(s * 31 + 7)); std::uniform_real_distribution<double> u(0, 1); std::normal_distribution<double> g(0, 1);
+      while (t < 11e6) { const double P = 60e6 / rp(t), st = t + g(rng) * 0.001 * P; if (!(t >= 4.7e6 && u(rng) < 0.30)) iv.push_back({st, st + 0.3 * P}); t += P; }
+      ECfg c; c.loopJitterMs = 1.0; c.seed = (unsigned)s + 1; c.ctl = [](double tt) { ECtl k; k.fuel = tt >= 1.5; k.drive = tt < 3.0; return k; };
+      ERun R = runEdges(r, fromIntervals(iv), 11e6, c);
+      if (R.e07 >= 0 || R.qual < 0) trips++;
+      for (const ERow& x : R.rows) if (x.t >= 4.7) { rows++; if (x.st == RpmV2::VALID) { valid++; if (x.rpm < 0.75 * rp(x.t * 1e6)) low++; } }
+    }
+    const bool g = trips == 0 && low == 0 && valid >= 0.85 * rows;
+    ok = ok && g; d += fmt("%+.0fk RPM/s: E07 (or not qualified) in %d of 12, VALID %d/%d, low %d; ", rate / 1000, trips, valid, rows, low);
+  }
+  check(o, "P14a", "30 % random pulse loss during ramps of +10k/+25k/+50k/-25k/-50k RPM/s, qualified engine, 12 seeds each: no E07, >= 85 % VALID, never VALID below 0.75 x", ok, d);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// P15 boundaries: the mid-period exclusion of the chatter rule (30..70 %), the fast-path guards (5 explained intervals,
+// plausibility cap), the trust step limit (a 25 % jump in 100 ms is a new episode), re-acquisition after a dropout.
+static void tBounds(TestOut& o) {
+  {
+    // ppr 2, the second pulse merges with A in train (b) and its structure hugs the (b) fall, at 31..33 % (A 25 %) or
+    // 66..68 % (A 60 %) of the revolution: ambiguous (never CHATTER = 0.5 x); limit 80k: E06 at 90k, none at 60k
+    std::string d; bool ok = true;
+    for (int mir : {0, 1}) for (double pB : {0.31, 0.33}) for (double rpm : {60000.0, 90000.0}) {
+      const double wA = mir ? 0.60 : 0.25, p = mir ? pB + 0.35 : pB;
+      RpmV2 r; r.configure(2, 20, 80000.0f, true);
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double) { ECtl k; k.fuel = true; return k; };
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([&](double) { return rpm; }, 0, 3e6, {{0, wA}, {p, 0.04}}, 0.001, 3)), 3e6, c);
+      const int ch = R.count([](const ERow& x) { return x.sh == RpmV2::SH_CHATTER; }, 0.5);
+      const int low = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 0.75 * rpm; }, 0.5);
+      const bool g = ch == 0 && low == 0 && (rpm > 80000 ? R.e06 >= 0 : R.e06 < 0);
+      ok = ok && g;
+      if (!g) d += fmt("[A %.2f B at %.2f %.0fk: CHATTER %d low VALID %d E06 %.2f] ", wA, p, rpm / 1000, ch, low, R.e06);
+    }
+    check(o, "P15a", "ppr 2, B (4 %) 6..8 % after the end of A at 31..33 % / 66..68 % of the revolution (mid-period boundary): never CHATTER, never VALID below 0.75 x, E06 above the limit",
+          ok, d + "8 cases (60k and 90k, limit 80k)");
+  }
+  {
+    // fast path armed at 0.90 x (VALID, fuel on); at 2.005 s (before the next evaluation): (1) 4 of 8 intervals at
+    // 1.05 x limit, 4 unexplained -> no trip; (2) a consistent train at 450k (> plausibility cap) -> no trip;
+    // control: 380k -> trip
+    const double L1 = 160000, m = 60e6 / (1.05 * L1);
+    RpmV2 r; r.configure(1, 40, (float)L1, true);
+    std::vector<std::pair<double, double>> iv; double t = 0; int i = 0;
+    while (t < 2.5e6) { const double P = t < 2.005e6 ? 60e6 / (0.9 * L1) : ((i++ % 4) < 2 ? m : 0.7 * m); iv.push_back({t, t + 0.5 * P}); t += P; }
+    ERun R = runEdges(r, fromIntervals(iv), 2.5e6, fuelCfg());
+    std::string d = fmt("4 of 8 explained above the limit: E06 %.3f; ", R.e06);
+    bool ok = R.e06 < 0 && R.count([](const ERow& x) { return x.st == RpmV2::VALID; }, 1.5, 2.0) == 6;
+    for (double hi : {450000.0, 380000.0}) {
+      const double L2 = 250000; RpmV2 r2; r2.configure(1, 20, (float)L2, true);
+      ERun R2 = runEdges(r2, fromIntervals(shaftIntervals([&](double tt) { return tt < 2.005e6 ? 0.9 * L2 : hi; }, 0, 2.5e6, {{0, 0.5}})), 2.5e6, fuelCfg());
+      ok = ok && (hi > 400000 ? R2.e06 < 0 : (R2.e06 >= 2.005 && R2.e06 <= 2.05));
+      d += fmt("%.0fk: E06 %.3f; ", hi / 1000, R2.e06);
+    }
+    check(o, "P15b", "fast path: 4 of 8 intervals explained above the limit -> no trip; 450k train (above the 400k plausibility cap) -> no trip; 380k -> trip <= 45 ms", ok, d);
+  }
+  {
+    // trusted 100k, the train jumps by 25 % right after an evaluation (250k RPM/s): new episode, untrusted; 10 %: kept
+    std::string d; bool ok = true;
+    for (double j : {1.25, 1.10}) {
+      RpmV2 r; r.configure(1, 40, 160000.0f, true);
+      const double tS = 7.001;
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([&](double t) { return t < tS * 1e6 ? spool(100000)(t) : 100000.0 * j; }, 0, 9e6, {{0, 0.5}})), 9e6,
+                        [] { ECfg c; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.5; k.drive = t < 1.5; return k; }; return c; }());
+      const int trB = R.count([](const ERow& x) { return x.trusted; }, 6.5, 7.0), trA = R.count([](const ERow& x) { return x.trusted; }, 7.05);
+      const int vA = R.count([&](const ERow& x) { return x.st == RpmV2::VALID && within(x.rpm, 100000.0 * j, 0.02); }, 7.05), n = R.n(7.05);
+      const bool g = trB >= 5 && vA == n && (j > 1.2 ? trA == 0 : trA == n);
+      ok = ok && g; d += fmt("x%.2f: trusted before %d, after %d of %d (VALID %d); ", j, trB, trA, n, vA);
+    }
+    check(o, "P15c", "trusted 100k, jump by 25 % within one evaluation: VALID, new untrusted episode; 10 %: trust kept", ok, d);
+  }
+  {
+    // dropout (no edges) of 1.0 s at 100k (qualified, fuel off at the dropout), return at 0.60 / 0.45 x: the stop ends
+    // the step-reference chain -> VALID again once the reference has expired (<= 1.2 s after the return)
+    std::string d; bool ok = true; std::string inf;
+    for (int ppr : {1, 2}) for (int fuel : {0, 1}) for (double D : {1.0, 0.3}) for (double r2f : {0.60, 0.45}) {
+      const double r1 = 100000, r2 = r2f * r1;
+      RpmV2 r; r.configure((uint8_t)ppr, 40, 160000.0f, true);
+      const Fn rp = [&](double tUs) {
+        const double t = tUs / 1e6;
+        if (t < 2) return 1000.0 + 9500.0 * t;
+        if (t < 3) return 20000 + 22000 * (t - 2);
+        if (t < 5) return 42000.0;
+        if (t < 6) return 42000 + (r1 - 42000) * (t - 5);
+        return t < 8 + D ? r1 : r2;
+      };
+      std::vector<std::pair<double, double>> iv;
+      for (const auto& p : shaftIntervals(rp, 0, 13e6, {{0, 0.3}, {0.5, 0.3}}, 0.001, 2, [&](long, int k) { return ppr == 2 || k == 0; }))
+        if (p.first < 8e6 || p.first >= (8 + D) * 1e6) iv.push_back(p);
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 1.5 && (fuel || t < 8.0); k.drive = t < 3.0; return k; };
+      ERun R = runEdges(r, fromIntervals(iv), 13e6, c);
+      double back = -1; for (const ERow& x : R.rows) if (x.t > 8 + D && x.st == RpmV2::VALID && within(x.rpm, r2, 0.03)) { back = x.t - 8 - D; break; }
+      const std::string line = fmt("ppr %d fuel %d D %.1f -> %.2f x: VALID again %+.2f s, E07 %.2f; ", ppr, fuel, D, r2f, back, R.e07);
+      if (D < 0.5) { if (r2f > 0.5) inf += line; continue; }
+      if (fuel) { inf += line; continue; }
+      const bool g = R.qual > 0 && back >= 0 && back <= 1.2;
+      ok = ok && g; d += line;
+    }
+    check(o, "P15d", "dropout 1.0 s at 100k (qualified), return at 0.60 / 0.45 x (ppr 1/2, fuel off): VALID again <= 1.2 s after the return", ok, d);
+    info(o, "P15e", "[known limit] after a 0.3 s dropout a return at 0.6 x reads as a lost every-2nd pulse: no VALID while the train continues (E07 with fuel); 1.0 s with fuel: E07 first", inf);
+  }
+  {
+    // dropout 0.3 s at 100k, the train returns at the same speed with every 2nd pulse missing: ambiguous, E06 value 2 x
+    std::string d; bool ok = true;
+    for (int ppr : {1, 2}) {
+      RpmV2 r; r.configure((uint8_t)ppr, 40, 160000.0f, true);
+      const std::vector<PulseSpec> ps = ppr == 1 ? std::vector<PulseSpec>{{0, 0.3}} : std::vector<PulseSpec>{{0, 0.3}, {0.5, 0.3}};
+      long cnt = 0; std::vector<std::pair<double, double>> iv;
+      for (const auto& p : shaftIntervals(spool(100000), 0, 11e6, ps)) {
+        if (p.first < 8e6) iv.push_back(p);
+        else if (p.first >= 8.3e6 && (cnt++ & 1) == 0) iv.push_back(p);
+      }
+      ECfg c; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.5; k.drive = t < 1.5; return k; };
+      ERun R = runEdges(r, fromIntervals(iv), 11e6, c);
+      const double end = R.e07 > 0 ? R.e07 : 11.0;
+      const int n = R.n(8.45, end), amb = R.count([](const ERow& x) { return x.amb && within(x.e06, 100000, 0.05); }, 8.45, end);
+      const int half = R.count([](const ERow& x) { return x.st == RpmV2::VALID && x.rpm < 75000; }, 8.0);
+      const bool g = n >= 8 && amb == n && half == 0;
+      ok = ok && g; d += fmt("ppr %d: AMBIG with E06 value 2 x %d/%d, half-speed VALID %d, E07 %.2f; ", ppr, amb, n, half, R.e07);
+    }
+    check(o, "P15f", "dropout 0.3 s at 100k, return at the same speed with every 2nd pulse missing (ppr 1/2): AMBIG with E06 value 2 x, never VALID at half speed", ok, d);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// P16 holds and guards: a non-VALID gap with continuing edges keeps the qualification run for <= 500 ms only; an edge
+// rate collapsed below 1/4 of the rate at the last VALID is not "edges continue" (no hold, no fast E07); the storm
+// guard leaves a chattering but measurable signal alone when the loop runs every 100 us; configure() never leaves the
+// relative floor below the configured floor.
+static void tHolds(TestOut& o) {
+  {
+    // spool-up to 42k (trusted), fuel from 1.5 s (qualification run from about 2.5 s); at 3.6 s every 2nd pulse is lost
+    // for G s (not VALID, edges continue), then the train is complete again
+    std::string d; bool ok = true;
+    for (double G : {0.3, 0.8}) {
+      RpmV2 r; r.configure(1, 40, 160000.0f, true);
+      const Fn rp = [](double tUs) { const double t = tUs / 1e6; return t < 2 ? 1000.0 + 9500.0 * t : t < 3 ? 20000 + 22000 * (t - 2) : 42000.0; };
+      long cnt = 0; std::vector<std::pair<double, double>> iv;
+      for (const auto& p : shaftIntervals(rp, 0, 8e6, {{0, 0.3}}, 0.001, 3))
+        if (p.first < 3.6e6 || p.first >= (3.6 + G) * 1e6 || (cnt++ & 1) == 0) iv.push_back(p);
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 1.5; k.drive = t < 3.0; return k; };
+      ERun R = runEdges(r, fromIntervals(iv), 8e6, c);
+      const double back = 3.6 + G;
+      const int nv = R.count([](const ERow& x) { return x.st != RpmV2::VALID; }, 3.75, back - 0.05), n = R.n(3.75, back - 0.05);
+      const bool g = nv == n && n > 0 && R.e07 < 0 && (G < 0.5 ? (R.qual > 0 && R.qual <= 4.7) : (R.qual >= back + 1.9 && R.qual <= back + 2.4));
+      ok = ok && g; d += fmt("gap %.1f s: not VALID %d/%d, qualified %.2f (return %.2f), E07 %.2f; ", G, nv, n, R.qual, back, R.e07);
+    }
+    check(o, "P16a", "qualification run (42k, trusted) interrupted by a non-VALID gap with continuing edges: 0.3 s kept (qualified "
+          "2 s after its start), 0.8 s restarted (qualified 2 s after the return)", ok, d);
+  }
+  {
+    // qualified at 140k (limit 160k, >= 85 %): for 0.35 s the shaft signal is replaced by sparse random pulses (150/s,
+    // below 1/4 of the edge rate at the last VALID) -> a dropout, no fast E07; control: every 2nd pulse lost for 0.35 s
+    // (edges continue at half the rate) -> fast E07
+    std::string d; bool ok = true;
+    for (int kind : {0, 1}) {
+      RpmV2 r; r.configure(1, 40, 160000.0f, true);
+      const double g0 = 9.03e6, g1 = 9.38e6;
+      long cnt = 0; std::vector<std::pair<double, double>> iv;
+      for (const auto& p : shaftIntervals(spool(140000), 0, 10.5e6, {{0, 0.3}}, 0.001, 3))
+        if (p.first < g0 || p.first >= g1 || (kind == 1 && (cnt++ & 1) == 0)) iv.push_back(p);
+      if (kind == 0) for (const auto& p : poissonPulses(150, 30, 10.5e6, 11)) if (p.first >= g0 && p.first < g1) iv.push_back(p);
+      ECfg c; c.loopJitterMs = 1.0; c.ctl = [](double t) { ECtl k; k.fuel = t >= 0.5; k.drive = t < 1.5; return k; };
+      ERun R = runEdges(r, fromIntervals(iv), 10.5e6, c);
+      const bool g = R.qual > 0 && R.qual < 9.0 && (kind == 0 ? R.e07 < 0 : (R.e07 >= 9.03 && R.e07 <= 9.35));
+      ok = ok && g; d += fmt("%s: E07 %.2f; ", kind == 0 ? "sparse random pulses (dropout)" : "every 2nd pulse lost", R.e07);
+    }
+    check(o, "P16b", "qualified at 140k (limit 160k): 0.35 s of sparse random pulses only (edge rate collapsed) -> no fast E07; every 2nd pulse lost for 0.35 s -> fast E07", ok, d);
+  }
+  {
+    // loop every 100 us; ppr 1, floor 20, 57k: 9 sub-floor 4 us pulses before every rising and after every falling edge
+    // (38 edges per revolution, 36k edges/s, below the 60k edges/s storm limit; 19 edges within 72 us)
+    RpmV2 r; r.configure(1, 20, 160000.0f, true);
+    std::vector<std::pair<double, double>> iv;
+    const double P = 60e6 / 57000.0;
+    for (double s0 = 0; s0 < 4e6; s0 += P) {
+      for (int k = 0; k < 9; k++) iv.push_back({s0 + 8 * k, s0 + 8 * k + 4});
+      const double f = s0 + 0.5 * P;
+      iv.push_back({s0 + 72, f});
+      for (int k = 0; k < 9; k++) iv.push_back({f + 4 + 8 * k, f + 8 + 8 * k});
+    }
+    ECfg c = fuelCfg(); c.loopMs = 0.1; c.loopJitterMs = 0.05;
+    ERun R = runEdges(r, fromIntervals(iv), 4e6, c);
+    const int n = R.n(1.0), good = R.count([](const ERow& x) { return x.st == RpmV2::VALID && within(x.rpm, 57000, 0.02); }, 1.0);
+    check(o, "P16c", "loop every 100 us, 57k with 9 sub-floor bounces at every edge (36k edges/s): storm guard never engages, VALID within 2 %, no trip",
+          R.irqOff == 0 && good == n && R.e06 < 0 && R.e07 < 0, fmt("masked windows %ld, VALID %d/%d, ISR %ld", R.irqOff, good, n, R.isr));
+  }
+  {
+    // 55k, duty 50 %, floor 20, limit 60k, fuel off (relative floor 1/5 of the period = 218 us); configure() raises the
+    // floor to 250 us between two evaluations: the relative floor follows at once; the measurement continues
+    RpmV2 r; r.configure(1, 20, 60000.0f, true);
+    bool done = false; uint32_t before = 0, after = 0, cfgFloor = 0;
+    ECfg c;
+    c.hook = [&](double t, RpmV2& x) {
+      if (!done && t >= 2.05) { done = true; before = x.floorUs(); x.configure(1, 250, 60000.0f, true); after = x.floorUs(); cfgFloor = x.minPulseUs(); }
+    };
+    ERun R = runEdges(r, fromIntervals(shaftIntervals([](double) { return 55000.0; }, 0, 3e6, {{0, 0.5}})), 3e6, c);
+    const int n = R.n(2.15), good = R.count([](const ERow& x) { return x.st == RpmV2::VALID && within(x.rpm, 55000, 0.02); }, 2.15);
+    check(o, "P16d", "configure() raises the floor (20 -> 250 us) between evaluations: the relative floor is never below the configured floor, measurement continues",
+          done && cfgFloor == 250 && before < cfgFloor && after >= cfgFloor && good == n,
+          fmt("relative floor %u -> %u us (configured %u), VALID %d/%d", before, after, cfgFloor, good, n));
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// P17 pair candidate details: on a jittery single-pulse train it reads the mean rate (never 2 x), it ends with the
+// pulses, and it is reported ambiguous (SIG=LOST, RNOISE=AMBIG, RPM 0) with its value as the E06 value.
+static void tPairRules(TestOut& o) {
+  {
+    // ppr 1, 90k (limit 160k), every pulse start jittered (normal, sigma 6..10 % of the period): a pair candidate that
+    // appears by chance reads the mean pulse rate (2 pulses per neighbour sum = the true speed), never 2 x
+    std::string d; bool ok = true;
+    for (double j : {0.06, 0.08, 0.10}) {
+      RpmV2 r; r.configure(1, 20, 160000.0f, true);
+      ECfg c = fuelCfg(); c.loopJitterMs = 1.0;
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([](double) { return 90000.0; }, 0, 6e6, {{0, 0.3}}, j, 4)), 6e6, c);
+      const int pr = R.count([](const ERow& x) { return x.sh == RpmV2::SH_PAIR; });
+      const int bad = R.count([](const ERow& x) { return x.e06 > 0 && !within(x.e06, 90000, 0.10); });
+      const bool g = bad == 0 && R.e06 < 0 && R.count([](const ERow& x) { return wrongVal(x, 90000, 0.10); }) == 0;
+      ok = ok && g; d += fmt("sigma %.0f %%: PAIR %d, E06 value off by > 10 %% %d, VALID %d/%d, E06 %.2f; ", j * 100, pr, bad,
+                             R.count([](const ERow& x) { return x.st == RpmV2::VALID; }), R.n(), R.e06);
+    }
+    check(o, "P17a", "ppr 1, 90k with heavy pulse jitter (sigma 6..10 % of the period): every E06 value within 10 % of the truth (the pair reads the mean rate, never 2 x), no E06", ok, d);
+  }
+  {
+    // B at 40 % (pair candidate), ppr 1 at 50k / ppr 2 at 100k, fuel on; the pulses stop at 3.0 s: the candidate ends
+    std::string d; bool ok = true;
+    for (int ppr : {1, 2}) {
+      const double rpm = ppr == 2 ? 100000.0 : 50000.0;
+      RpmV2 r; r.configure((uint8_t)ppr, 40, 160000.0f, true);
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([&](double) { return rpm; }, 0, 3e6, {{0, 0.22}, {0.40, 0.22}}, 0.001, 3)), 4e6, fuelCfg());
+      const int before = R.count([](const ERow& x) { return x.sh == RpmV2::SH_PAIR && x.amb; }, 2.0, 2.95), nb = R.n(2.0, 2.95);
+      const int after = R.count([](const ERow& x) { return x.amb || x.sh == RpmV2::SH_PAIR || x.e06 > 0; }, 3.15);
+      const bool g = before == nb && nb > 0 && after == 0;
+      ok = ok && g; d += fmt("ppr %d: PAIR before %d/%d, ambiguous / E06 value after the stop %d/%d; ", ppr, before, nb, after, R.n(3.15));
+    }
+    check(o, "P17b", "pair candidate (B at 40 %), the pulses stop: ambiguous / E06 value end within 150 ms", ok, d);
+  }
+  {
+    // reported like AMBIG: SIG=LOST, RNOISE=AMBIG, RPM 0, the E06 value = the pair value (ppr 2: the true speed)
+    std::string d; bool ok = true;
+    for (double sp : {0.40, 0.35, 0.30}) {
+      RpmV2 r; r.configure(2, 20, 160000.0f, true);
+      ERun R = runEdges(r, fromIntervals(shaftIntervals([](double) { return 60000.0; }, 0, 3e6, {{0, 0.15}, {sp, 0.15}}, 0.001, 3)), 3e6, fuelCfg());
+      const int n = R.n(0.5), pr = R.count([](const ERow& x) { return x.sh == RpmV2::SH_PAIR; }, 0.5);
+      const int rep = R.count([](const ERow& x) {
+        return x.sh == RpmV2::SH_PAIR && x.amb && x.noise == "AMBIG" && x.st == RpmV2::LOST_NOISY && x.rpm == 0.0f && within(x.e06, 60000, 0.02);
+      }, 0.5);
+      const bool g = n > 0 && pr == n && rep == n;
+      ok = ok && g; d += fmt("B at %.0f %%: PAIR %d, reported ambiguous with E06 value 60k %d of %d; ", sp * 100, pr, rep, n);
+    }
+    check(o, "P17c", "ppr 2 at 60k, B at 30..40 %: shape PAIR, reported SIG=LOST / RNOISE=AMBIG / RPM 0, E06 value = the true speed", ok, d);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------
 int main(int argc, char** argv) {
   struct T { const char* name; void (*fn)(TestOut&); };
   const T tests[] = {{"fx", tFx}, {"discriminator", tDiscriminator}, {"asym", tAsym}, {"tones", tTones}, {"duty", tDuty},
-                     {"loss", tLoss}, {"e07", tE07}, {"rules", tRules}, {"storm", tStormGuard}, {"wraps", tWraps}, {"tonerun", tToneRun}};
+                     {"loss", tLoss}, {"e07", tE07}, {"rules", tRules}, {"storm", tStormGuard}, {"wraps", tWraps}, {"tonerun", tToneRun},
+                     {"pairSpacing", tPairSpacing}, {"pairNarrow", tPairNarrow}, {"pairAnalog1", tPairAnalog1}, {"pairAnalog2", tPairAnalog2},
+                     {"pairAnalog3", tPairAnalog3}, {"pairPhase", tPairPhase}, {"pairHazards", tPairHazards}, {"bounce", tBounce},
+                     {"lossRamp", tLossRamp}, {"bounds", tBounds}, {"holds", tHolds}, {"pairRules", tPairRules}};
   const size_t nT = sizeof tests / sizeof tests[0];
   std::vector<TestOut> outs(nT); std::vector<double> secs(nT); std::atomic<size_t> next{0};
   unsigned nth = std::max(1u, std::thread::hardware_concurrency());

@@ -10,17 +10,23 @@
 //   (b) re-debounced at the relative floor: 1/5 of the 80th-percentile a-interval, capped at half the typical
 //   (75th-percentile) active and inactive run. Same trains -> measurement as before. Different -> classified:
 //     SPORADIC (extra a-pulses on <= 1/4 of the b-intervals) or CHATTER (every extra run hugs an edge of an accepted
-//     run: within 15 % of the period and outside 30..70 % of it; at ppr 1 also any extra run within 12 % of the period
-//     of an edge) -> measured on (b);
+//     run: within 15 % of the period and outside 30..70 % of it; at ppr 1 also any extra run within max(12 % of the
+//     period, 2 x floor + 10 us), at most 20 %, of an edge) -> measured on (b);
 //     DUTY ((b) has <= 1/4 of the a-pulses and (a) is regular: narrow pulses) -> measured on (a);
 //     AMBIG (anything else, e.g. a second pulse near mid-period; at ppr 1 also alternating pulse widths) -> not VALID
 //     (reported as LOST, RPM 0, RNOISE=AMBIG).
+//   Pair candidate (not VALID, not CHATTER; at ppr 1 only when no train is self-consistent): train (a) alternates
+//     (even / odd interval medians differ >= 15 %) and the 8 sums of neighbouring intervals agree within +-15 % -> two
+//     pulses per period at unequal spacing (shape PAIR unless AMBIG). Reported like AMBIG, never VALID. Its value (2
+//     pulses per sum: the true speed at ppr 2, 2 x at ppr 1; at ppr 2 a bounce beyond the chatter window also reads
+//     2 x) is the E06 candidate (window and fast path) and extends the step reference.
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
-//   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period with
-//   >= 50 % singles. Step reference = the last VALID, extended by ambiguous evaluations while the train continues
-//   (<= 2 s old): a value 0.4..0.625 x of it is AMBIG (a lost every-2nd pulse is never accepted as half speed; E06
-//   then uses 2 x), a 1.6..2.5 x rise faster than 20,000 RPM/s is AMBIG (extra pulse).
+//   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
+//   window median when that lies within the plausible-step envelope of the last VALID (>= 50 % singles of it).
+//   Step reference = the last VALID, extended by ambiguous evaluations while the train continues (<= 2 s old): a value
+//   0.4..0.625 x of it is AMBIG (a lost every-2nd pulse is never accepted as half speed; E06 then uses 2 x), a
+//   1.6..2.5 x rise faster than 20,000 RPM/s is AMBIG (extra pulse).
 //   States: VALID, STALE (pulses stopped, held <= 300 ms, capped by 60e6/(age*ppr)), LOST_NOISY, NO_SIGNAL.
 //   rpm() = VALID value / STALE hold / 0. Never a model, a ceiling or an older value.
 // Trust: a VALID episode is trusted when acquired at <= 25,000 RPM, kept by tracking / re-lock while every step is
@@ -28,9 +34,10 @@
 //   2 s before) with fuel AND drive off. Untrusted: shown (SIG=OK, RNOISE=UNTRUSTED, takeW08()), but no proof of
 //   rotation (rotationProven()), no E07 qualification, W07 not suppressed. E06 counts every VALID.
 // Protection (fuelOn only): E06 = over-speed on 2 consecutive evaluations, or fast path (armed at >= 85 % of the
-//   limit: median of the newest 8 intervals in 50 ms above the limit on 3 consecutive 10 ms checks). Evaluated on
-//   the measured value; while AMBIG / not VALID on the HIGHER self-consistent candidate (2 x the value after a
-//   halving). Consequence: an ambiguous 2-pulse train trips E06 at about HALF the limit. E07: qualified (trusted
+//   limit: median of the newest 8 intervals - pair candidate: sums of neighbouring intervals - in 50 ms above the limit
+//   on 3 consecutive 10 ms checks). Evaluated on the measured value; while AMBIG / not VALID on the HIGHER
+//   self-consistent or pair candidate (2 x the value after a halving). Consequence: at ppr 1 an ambiguous 2-pulse
+//   train trips E06 at about HALF the limit. E07: qualified (trusted
 //   VALID >= 30000 for 2 s) and LOST/NONE > 1500 ms; or qualified, last VALID >= 85 % of the limit and not VALID on
 //   2 consecutive evaluations while edges continue. Trips latch until clearTrips() or reset().
 //   A non-VALID evaluation while edges continue keeps the E06 window count and the qualification run (<= 500 ms).
@@ -65,12 +72,15 @@
 #ifndef RPMV2_IRQ_ENABLE
 #define RPMV2_IRQ_ENABLE()
 #endif
+#ifndef RPMV2_COST                                     // host tests: counts loop work of update() (bounded-cost check)
+#define RPMV2_COST(n) ((void)0)
+#endif
 
 class RpmV2 {
 public:
   enum State : uint8_t { NO_SIGNAL = 0, LOST_NOISY = 1, STALE = 2, VALID = 3 };
   // Relation of the two pulse trains at the last evaluation (diagnostic, shapeName()).
-  enum Shape : uint8_t { SH_NONE = 0, SH_SAME, SH_SPORADIC, SH_CHATTER, SH_DUTY, SH_AMBIG, SH_STEP, SH_STORM };
+  enum Shape : uint8_t { SH_NONE = 0, SH_SAME, SH_SPORADIC, SH_CHATTER, SH_DUTY, SH_AMBIG, SH_STEP, SH_STORM, SH_PAIR };
 
   static constexpr uint32_t RING = 256;           // run records (power of two)
   static constexpr uint32_t TN = 64;              // pulse-train buffers (power of two, > NMAX)
@@ -191,8 +201,8 @@ public:
     return (state_ == VALID && shape_ == SH_SAME && quality_ >= 95 && shortPs_ <= pulsesPs_) ? "CLEAN" : "WARN";
   }
   const char* shapeName() const {
-    static const char* const n[] = {"NONE", "SAME", "SPORADIC", "CHATTER", "DUTY", "AMBIG", "STEP", "STORM"};
-    return shape_ <= SH_STORM ? n[shape_] : "?";
+    static const char* const n[] = {"NONE", "SAME", "SPORADIC", "CHATTER", "DUTY", "AMBIG", "STEP", "STORM", "PAIR"};
+    return shape_ <= SH_PAIR ? n[shape_] : "?";
   }
   Shape shape() const { return (Shape)shape_; }
   bool ambiguous() const { return ambig_; }          // pulse train ambiguous (state LOST_NOISY, RNOISE=AMBIG)
@@ -265,7 +275,7 @@ private:
   uint32_t edgesPs_, pulsesPs_, shortPs_, medianUs_, period_, edgesAtValid_;
   float rpm_, frpm_, rawRpm_, rpmFast_, lastValid_, tripRpm_, candA_, candB_, e06v_, fastMul_, restRef_, w08Rpm_;
   State state_; uint8_t shape_, quality_, osWin_, osFast_, lostFast_;
-  bool fastArmed_, fastOnA_, haveAnchor_, trusted_, ambig_, restArmed_, irqOff_, stormed_;
+  bool fastArmed_, fastOnA_, fastPair_, haveAnchor_, trusted_, ambig_, restArmed_, irqOff_, stormed_;
   bool started_, fuelPrev_, fuel3s_, qualified_, qualRun_, lostRun_, overspeed_, lossTrip_;
   bool w07Cond_, w07Pending_, w07Block_, w08Pending_, w08Have_;
 
@@ -291,7 +301,7 @@ private:
     rpm_ = frpm_ = rawRpm_ = rpmFast_ = lastValid_ = tripRpm_ = candA_ = candB_ = e06v_ = restRef_ = w08Rpm_ = 0.0f;
     fastMul_ = 1.0f;
     state_ = NO_SIGNAL; shape_ = SH_NONE; quality_ = 0; osWin_ = 0; osFast_ = 0; lostFast_ = 0;
-    fastArmed_ = fastOnA_ = haveAnchor_ = trusted_ = ambig_ = restArmed_ = irqOff_ = stormed_ = false;
+    fastArmed_ = fastOnA_ = fastPair_ = haveAnchor_ = trusted_ = ambig_ = restArmed_ = irqOff_ = stormed_ = false;
     started_ = fuelPrev_ = fuel3s_ = qualified_ = qualRun_ = lostRun_ = overspeed_ = lossTrip_ = false;
     w07Cond_ = w07Pending_ = w07Block_ = w08Pending_ = w08Have_ = false;
   }
@@ -322,6 +332,7 @@ private:
     h = isrHead_; e = isrEdges_; s = isrShort_; p = isrPulses_;
     uint32_t n = h - mHead_;
     if (n > RING) n = RING;
+    RPMV2_COST(n);
     for (uint32_t i = h - n; i != h; i++) { mTs_[i & (RING - 1u)] = isrTs_[i & (RING - 1u)]; mRun_[i & (RING - 1u)] = isrRun_[i & (RING - 1u)]; }
     RPMV2_EXIT_CRITICAL();
     mHead_ = h; snapEdges_ = e; snapShort_ = s; snapPulses_ = p;
@@ -347,6 +358,7 @@ private:
     if (avail > RING) avail = RING;
     uint32_t lo = h;
     while (lo != h - avail && ageUs(nowUs, mTs_[(lo - 1u) & (RING - 1u)]) <= 1000000u) lo--;
+    RPMV2_COST(3u * (h - lo));
     uint32_t act[32], ina[32], nAct = 0, nIna = 0;
     uint16_t prevLen = (lo != h - avail) ? (uint16_t)(mRun_[(lo - 1u) & (RING - 1u)] & RUN_LEN) : RUN_LEN;
     aCnt_ = 0;
@@ -405,13 +417,15 @@ private:
       if (ageUs(nowUs, t) > spanUs) break;
       d[n++] = t - at(buf, cnt, j + 1u);
     }
+    RPMV2_COST(n);
     return n;
   }
   static uint32_t sinceLastOf(const uint32_t* buf, uint32_t cnt, uint32_t nowUs) {
     return cnt ? ageUs(nowUs, at(buf, cnt, 0)) : 0xFFFFFFFFu;
   }
   static void sortIns(uint32_t* b, uint32_t n) {
-    for (uint32_t i = 1; i < n; i++) { const uint32_t v = b[i]; uint32_t j = i; while (j > 0 && b[j - 1u] > v) { b[j] = b[j - 1u]; j--; } b[j] = v; }
+    for (uint32_t i = 1; i < n; i++) { const uint32_t v = b[i]; uint32_t j = i; while (j > 0 && b[j - 1u] > v) { b[j] = b[j - 1u]; j--; RPMV2_COST(1); } b[j] = v; }
+    RPMV2_COST(n);
   }
   static uint32_t median(const uint32_t* d, uint32_t n) {
     uint32_t b[NMAX];
@@ -423,6 +437,7 @@ private:
   // min(rel, half the 75th percentile of the runs >= minLen); rel when there is no such run. Reorders v.
   static uint32_t capRuns(uint32_t* v, uint32_t n, uint32_t minLen, uint32_t rel) {
     uint32_t k = 0;
+    RPMV2_COST(n);
     for (uint32_t i = 0; i < n; i++) if (v[i] >= minLen) v[k++] = v[i];
     if (k == 0u) return rel;
     sortIns(v, k);
@@ -433,6 +448,7 @@ private:
   static Fit explain(const uint32_t* d, uint32_t n, uint32_t m) {
     Fit f = {0, 0, 0, 0};
     if (m == 0) return f;
+    RPMV2_COST(n);
     for (uint32_t i = 0; i < n; i++) {
       const uint64_t di = d[i];
       const uint64_t k = (di + m / 2u) / m;
@@ -481,6 +497,43 @@ private:
     return e;
   }
 
+  // Re-lock on the window median (speed changed while pulses were lost): tracking rule with >= 50 % singles of the median,
+  // and the median speed within the plausible-step envelope of the last VALID.
+  Est fitRelock(const uint32_t* d, uint32_t n, uint32_t sinceLast, uint32_t nowMs) const {
+    Est e = {false, 0.0f, 0};
+    if (n < 4u) return e;
+    const uint32_t m = median(d, n);
+    const Fit f = explain(d, n, m);
+    if (m == 0u || f.good * 100u < 80u * n || f.singles * 2u < n || f.sumK == 0u || (uint64_t)sinceLast > 3ull * m) return e;
+    if (!plausibleStep((float)(60000000.0 / ((double)m * (double)ppr_)), lastValid_, nowMs - lastValidMs_)) return e;
+    e.ok = true; e.v = toRpm(f.sumK, f.sumD, ppr_); e.per = m;
+    return e;
+  }
+
+  // Pair rule (measurement not VALID): the newest 9 intervals alternate (even / odd medians differ >= 15 %) and the 8
+  // sums of neighbouring intervals lie within +-15 % of their median, fresh: two pulses per period at unequal spacing.
+  // Value: two pulses per pair sum (the true speed at ppr 2, 2 x at ppr 1).
+  Est fitPair(const uint32_t* buf, uint32_t cnt, uint32_t nowUs) const {
+    Est e = {false, 0.0f, 0};
+    uint32_t d[ACQ_N + 1u], s[ACQ_N], ev[ACQ_N / 2u + 1u], od[ACQ_N / 2u], ne = 0, no = 0;
+    if (collect(buf, cnt, nowUs, 500000u, ACQ_N + 1u, d) < ACQ_N + 1u) return e;
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < ACQ_N; i++) { s[i] = d[i] + d[i + 1u]; sum += s[i]; }
+    const uint32_t m = median(s, ACQ_N);
+    if (m == 0u) return e;
+    for (uint32_t i = 0; i < ACQ_N; i++) {
+      const uint64_t err = s[i] > m ? s[i] - m : m - s[i];
+      if (err * 100u > 15u * (uint64_t)m) return e;
+    }
+    for (uint32_t i = 0; i <= ACQ_N; i++) { if (i & 1u) od[no++] = d[i]; else ev[ne++] = d[i]; }
+    sortIns(ev, ne); sortIns(od, no);
+    const uint64_t a = ev[ne / 2u], b = od[no / 2u];
+    if (a * 100u < b * 115u && b * 100u < a * 115u) return e;                 // not alternating
+    if (2ull * sinceLastOf(buf, cnt, nowUs) > 3ull * m) return e;              // fresh: <= 3 mean intervals
+    e.ok = true; e.v = toRpm(2u * ACQ_N, sum, ppr_); e.per = m / 2u;
+    return e;
+  }
+
   // ppr 1: pulse widths of train (a) alternate (even / odd medians differ >= 1.3 x) -> two different pulses per turn.
   bool widthsAlternate(uint32_t nowUs, uint32_t spanUs) const {
     uint32_t ev[NMAX / 2u], od[NMAX / 2u], ne = 0, no = 0;
@@ -489,6 +542,7 @@ private:
       const uint32_t k = (aCnt_ - 1u - j) & (TN - 1u);
       if (ageUs(nowUs, aTs_[k]) > spanUs) break;
       if (j & 1u) od[no++] = aW_[k]; else ev[ne++] = aW_[k];
+      RPMV2_COST(1);
     }
     if (ne < 4u || no < 4u) return false;
     sortIns(ev, ne); sortIns(od, no);
@@ -511,16 +565,20 @@ private:
     // within 15 % of the period before r1 is r1's pulse when r1 itself is not an a-pulse (run merged across a short
     // gap). Every other a-pulse is an extra pulse. Its structure = the pulse plus the gap before it, each part only
     // when shorter than the relative floor (the runs train (b) skipped). Near an edge = the whole structure lies within
-    // 15 % (12 % for the ppr-1 mid-period rule) of the period of r0, of the (b) fall or of r1.
+    // 15 % of the period of r0, of the (b) fall or of r1 (ppr-1 rule: within max(12 % of the period, 2 x floor + 10 us),
+    // at most 20 %, of an edge; a bounce that passed the floor spans at least 2 x floor).
     const uint32_t aOld = at(aTs_, aCnt_, aAv - 1u);
     uint32_t ai = 0, nInt = 0, extras = 0;
     bool allHug = true, allNear = true, r1IsA = false;
     const uint32_t rNew = at(bTs_, bCnt_, 0);
-    while (ai < aAv && notBefore(at(aTs_, aCnt_, ai), rNew)) { if (at(aTs_, aCnt_, ai) == rNew) r1IsA = true; ai++; }
+    while (ai < aAv && notBefore(at(aTs_, aCnt_, ai), rNew)) { if (at(aTs_, aCnt_, ai) == rNew) r1IsA = true; ai++; RPMV2_COST(1); }
     for (uint32_t k = 0; k + 1u < bAv && nInt < NCLS; k++) {
       const uint32_t r1 = at(bTs_, bCnt_, k), r0 = at(bTs_, bCnt_, k + 1u);
       if (ageUs(nowUs, r1) > spanUs || !notBefore(r0, aOld)) break;
       const uint32_t T = r1 - r0, fx = at(bFall_, bCnt_, k + 1u) - r0;
+      uint64_t nearX = 100ull * (2u * minUs_ + 10u);  // ppr-1 near window x 100
+      if (nearX < 12ull * T) nearX = 12ull * T;
+      if (nearX > 20ull * T) nearX = 20ull * T;
       uint32_t x[10], lo[10], hi[10], c = 0;          // offsets from r0, newest first; structure [lo, hi]
       while (ai < aAv && notBefore(at(aTs_, aCnt_, ai), r0)) {
         if (c < 10u) {
@@ -529,7 +587,7 @@ private:
           lo[c] = (aGap_[q] < relUs_) ? (x[c] > aGap_[q] ? x[c] - aGap_[q] : 0u) : x[c];
           hi[c] = (aW_[q] < relUs_) ? x[c] + aW_[q] : x[c];
         }
-        c++; ai++;
+        c++; ai++; RPMV2_COST(1);
       }
       nInt++;
       const bool r0IsA = c > 0u && c <= 10u && x[c - 1u] == 0u;
@@ -541,6 +599,7 @@ private:
       if (j1 <= j0) continue;
       extras += j1 - j0;
       for (uint32_t j = j0; j < j1; j++) {
+        RPMV2_COST(3);
         const uint32_t edges[3] = {0u, fx, T};
         uint64_t best = 0xFFFFFFFFu;
         for (uint32_t m = 0; m < 3u; m++) {
@@ -551,7 +610,7 @@ private:
         }
         const uint32_t ph = (uint32_t)((uint64_t)x[j] * 1000u / (T ? T : 1u));
         const bool mid = ph >= 300u && ph <= 700u;
-        if (best * 100u > 12u * (uint64_t)T) allNear = false;
+        if (best * 100u > nearX) allNear = false;
         if (best * 100u > 15u * (uint64_t)T || mid) allHug = false;
       }
     }
@@ -570,12 +629,17 @@ private:
     if (!(fuelOn && fastArmed_)) { osFast_ = 0; return; }
     const uint32_t* buf = fastOnA_ ? aTs_ : bTs_;
     const uint32_t cnt = fastOnA_ ? aCnt_ : bCnt_;
-    uint32_t d[8];
-    const uint32_t n = collect(buf, cnt, nowUs, 50000u, 8u, d);
+    uint32_t d[9];
+    uint32_t n = collect(buf, cnt, nowUs, 50000u, fastPair_ ? 9u : 8u, d);
+    double k = 1.0;
+    if (fastPair_) {                                   // pair candidate: sums of neighbouring intervals, 2 pulses each
+      if (n >= 6u) { for (uint32_t i = 0; i + 1u < n; i++) d[i] += d[i + 1u]; n--; k = 2.0; }
+      else n = 0;
+    }
     if (n >= 5u) {
       const uint32_t m = median(d, n);
       const Fit f = explain(d, n, m);
-      if (f.good >= 5u && m > 0u) rpmFast_ = fastMul_ * (float)(60000000.0 / ((double)m * (double)ppr_));
+      if (f.good >= 5u && m > 0u) rpmFast_ = fastMul_ * (float)(k * 60000000.0 / ((double)m * (double)ppr_));
     }
     if (rpmFast_ > maxRpm_ && rpmFast_ <= PLAUSIBLE_MAX_RPM) {
       if (osFast_ < 255u) osFast_++;
@@ -622,19 +686,28 @@ private:
       if (prev == VALID) {                                    // tracking, else anchored on the last period
         e = fitTrack(d, n, sinceLast);
         if (!e.ok) e = fitAnchor(d, n, sinceLast, period_);
-      } else {                                                // re-lock (anchored) within RELOCK_MS, else acquisition
-        if (anchor) e = fitAnchor(d, n, sinceLast, period_);
+      } else {                                                // re-lock within RELOCK_MS (anchored on the last period,
+        if (anchor) e = fitAnchor(d, n, sinceLast, period_);  // else on the window median), else acquisition; the
+        if (!e.ok && anchor) e = fitRelock(d, n, sinceLast, nowMs);   // step check below still applies
         if (!e.ok) e = fitAcq(buf, cnt, nowUs);
       }
       if (e.ok && !(e.v <= PLAUSIBLE_MAX_RPM)) e.ok = false;
     }
     // Candidate of this evaluation: the measurement, else the higher self-consistent train.
-    float cand = e.ok ? e.v : 0.0f; bool candOnA = onA;
+    // An alternating train (two pulses per period at unequal spacing) gives the pair candidate, reported ambiguous. Not
+    // for chatter; at ppr 1 only when no train is self-consistent (there a self-consistent train never under-reads).
+    float cand = e.ok ? e.v : 0.0f; bool candOnA = onA, candPair = false, pair = false;
     if (!e.ok && !stormed) {
       if (ea.ok && ea.v <= PLAUSIBLE_MAX_RPM) { cand = ea.v; candOnA = true; }
       if (eb.ok && eb.v > cand && eb.v <= PLAUSIBLE_MAX_RPM) { cand = eb.v; candOnA = false; }
+      if (shape_ != SH_CHATTER && (ppr_ == 2u || cand <= 0.0f)) {
+        const Est ep = fitPair(aTs_, aCnt_, nowUs);
+        pair = ep.ok && ep.v <= PLAUSIBLE_MAX_RPM;
+        if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; }
+        if (pair && shape_ != SH_AMBIG) shape_ = SH_PAIR;
+      }
     }
-    bool ambig = shape_ == SH_AMBIG && cand > 0.0f;
+    bool ambig = (shape_ == SH_AMBIG || pair) && cand > 0.0f;
     // Step check against the reference (last VALID or ambiguous value, <= RELOCK_MS old): 0.4..0.625 x is a lost
     // every-2nd pulse (or a vanished 2nd pulse), an implausible ~2 x is an extra pulse -> ambiguous.
     float mul = 1.0f; bool upStep = false;
@@ -688,12 +761,12 @@ private:
     const bool edgesGo = stormed || (edgesPs_ >= 40u && 4ull * edgesPs_ >= (uint64_t)edgesAtValid_);
 
     // E06 value: the measurement while VALID, else the higher self-consistent candidate (x 2 after a halving).
-    e06v_ = 0.0f; fastArmed_ = false; fastMul_ = 1.0f; fastOnA_ = onA;
+    e06v_ = 0.0f; fastArmed_ = false; fastMul_ = 1.0f; fastOnA_ = onA; fastPair_ = false;
     if (state_ == VALID) e06v_ = rpm_;
     else if (!stormed && cand > 0.0f) {
-      e06v_ = mul * cand; fastMul_ = mul; fastOnA_ = candOnA;
-      if (ea.ok && ea.v > e06v_ && ea.v <= PLAUSIBLE_MAX_RPM) { e06v_ = ea.v; fastOnA_ = true; fastMul_ = 1.0f; }
-      if (eb.ok && eb.v > e06v_ && eb.v <= PLAUSIBLE_MAX_RPM) { e06v_ = eb.v; fastOnA_ = false; fastMul_ = 1.0f; }
+      e06v_ = mul * cand; fastMul_ = mul; fastOnA_ = candOnA; fastPair_ = candPair;
+      if (ea.ok && ea.v > e06v_ && ea.v <= PLAUSIBLE_MAX_RPM) { e06v_ = ea.v; fastOnA_ = true; fastMul_ = 1.0f; fastPair_ = false; }
+      if (eb.ok && eb.v > e06v_ && eb.v <= PLAUSIBLE_MAX_RPM) { e06v_ = eb.v; fastOnA_ = false; fastMul_ = 1.0f; fastPair_ = false; }
     }
     // Step reference: every VALID; ambiguous values extend it while the train is continuous (a NO_SIGNAL evaluation
     // ends the chain, so a restart after a stop re-acquires within RELOCK_MS).

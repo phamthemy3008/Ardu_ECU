@@ -1,7 +1,7 @@
 // Host tests for PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h (see run.sh).
 //  R01..R12  RPM regression scenarios (ramp, reset, dropout, start, crank, PWM spikes, dead sensor, coast-down,
 //            excursion, starter-field harmonic), checked against RpmV2
-//  V1..V3    field-derived scenarios (startramp, fieldnoise, weakcrank)
+//  V1..V4    field-derived scenarios (startramp, fieldnoise, weakcrank, broadband comparator noise at idle)
 //  A01..     additional checks (noise/fast path, edge storm, E06 sweep, wraps, dropout timing, E07/W07, accuracy,
 //            clamp rule, polarity, ppr 2, power-up, statistics reset, blackout, sparse noise)
 //  K02       phantom tone at rest: shown but untrusted
@@ -229,6 +229,32 @@ static void tWeakCrank(TestOut& o) {
   check(o, "V3", "weakcrank 5k (amp 0.1-0.3, noise fc5000): no trip, no wrong VALID", ok, d);
 }
 
+// V4 broadband comparator noise (corner 100 kHz) at idle 42k, ppr 1 floor 40, start with the starter, fuel from 1 s:
+// regression baseline of the VALID share (sigma 0.2: every row; sigma 0.3: at least 100/120/120 of 150 rows for
+// seeds 1/2/3), never a wrong VALID, no trip, qualified
+static void broadband(TestOut& o, const char* id, double sigma, const int (&minValid)[3]) {
+  std::string d; bool ok = true;
+  for (unsigned seed : {1u, 2u, 3u}) {
+    RpmV2 r; r.configure(1, 40, 160000.0f, true);
+    SigCfg c; c.sigma = sigma; c.noiseFc = 100000; c.seed = seed; c.hyst = 0.01;
+    Result R = simulate(r, c, 6.0,
+                        [](double t) { return t < 1 ? 5000 + 5000 * t : t < 3 ? rampv(t, 1, 3, 10000, 42000) : 42000.0; },
+                        [](double t) { Ctl k; k.fuel = t >= 1.0; k.drive = t < 1.5; return k; });
+    int valid = 0, n = 0, wrong = 0;
+    for (const Row& w : R.rows) {
+      if (w.t < 3.5 || w.t >= 5.0) continue;
+      n++;
+      if (w.st == RpmV2::VALID) { valid++; if (std::fabs(w.rpm - w.truth) > 0.05 * w.truth) wrong++; }
+    }
+    const bool g = n == 150 && valid >= minValid[seed - 1] && wrong == 0 && R.firstE06 < 0 && R.firstE07 < 0 && R.firstQual > 0;
+    ok = ok && g;
+    d += fmt("seed %u: VALID %d/%d (baseline %d) wrong %d qualified %.2f; ", seed, valid, n, minValid[seed - 1], wrong, R.firstQual);
+  }
+  check(o, id, fmt("broadband comparator noise (100 kHz, sigma %.1f) at idle 42k: VALID share not below the baseline, never wrong, no trip", sigma), ok, d);
+}
+static void tBroadband02(TestOut& o) { static const int b[3] = {150, 150, 150}; broadband(o, "V4a", 0.2, b); }
+static void tBroadband03(TestOut& o) { static const int b[3] = {100, 120, 120}; broadband(o, "V4b", 0.3, b); }
+
 // ------------------------------------------------------------------------------------------------------------
 // A01 fast path is armed only from VALID near the limit (synthetic edges)
 static void tFastArming(TestOut& o) {
@@ -267,9 +293,13 @@ static void tFastArming(TestOut& o) {
   }
 }
 
-// A02 edge storm 50k edges/s (periodic and random), floors 20/40 us, ppr 1/2
+// A02 edge storm 50k edges/s (periodic and random), floors 20/40 us, ppr 1/2. The cost of update() is checked as loop
+// work (RPMV2_COST: records copied and scanned, intervals, sort steps), independent of host speed and load; the host
+// CPU time is information only. Structural bound of one call: snapshot 256 + trains 3 x 256 (twice when the fast path
+// runs) + relative floor ~1,700 + classify ~2,800 + fits and medians ~2,900 = about 9,500 units.
+static constexpr uint64_t UPDATE_COST_BUDGET = 12000;
 static void tStorm(TestOut& o) {
-  std::string d; bool ok = true; double worstNs = 0;
+  std::string d; bool ok = true; double worstNs = 0; uint64_t worstCost = 0;
   for (bool periodic : {true, false}) for (uint32_t floorUs : {20u, 40u}) for (int ppr : {1, 2}) {
     RpmV2 r; r.configure((uint8_t)ppr, floorUs, 250000.0f, true);
     SigCfg c; c.stormEdgesPerSec = 50000; c.stormPeriodic = periodic; c.seed = 11;
@@ -277,15 +307,17 @@ static void tStorm(TestOut& o) {
                         nullptr, true);
     const int valid = countRows(R, [](const Row& w) { return w.st == RpmV2::VALID; });
     worstNs = std::max(worstNs, R.maxUpdateNs);
+    worstCost = std::max(worstCost, R.maxUpdateCost);
     const bool g = valid == 0 && R.firstE06 < 0 && R.csErrors == 0;
     ok = ok && g;
     if (!g) d += fmt("[%s f%u p%d VALID %d E06 %.2f] ", periodic ? "per" : "rnd", floorUs, ppr, valid, R.firstE06);
-    o.notes.push_back(fmt("A02 storm %s floor %u ppr %d: ISR calls %ld in 3 s, REDGE %u, state %s, max update() %.1f us",
+    o.notes.push_back(fmt("A02 storm %s floor %u ppr %d: ISR calls %ld in 3 s, REDGE %u, state %s, max update() %llu units, %.1f us host CPU",
                           periodic ? "periodic" : "random", floorUs, ppr, R.isrCalls, R.rows.back().edgesPs,
-                          r.sigName(), R.maxUpdateNs / 1000));
+                          r.sigName(), (unsigned long long)R.maxUpdateCost, R.maxUpdateNs / 1000));
   }
-  check(o, "A02", "edge storm 50k edges/s: never VALID, no trip, update() bounded", ok && worstNs < 2e6,
-        d + fmt("max update() %.1f us (host)", worstNs / 1000));
+  check(o, "A02", fmt("edge storm 50k edges/s: never VALID, no trip, update() loop work <= %llu units", (unsigned long long)UPDATE_COST_BUDGET),
+        ok && worstCost > 0 && worstCost <= UPDATE_COST_BUDGET,
+        d + fmt("max update() %llu units (host CPU %.1f us, information only)", (unsigned long long)worstCost, worstNs / 1000));
 }
 
 // A03 E06 reachability sweep: limit x ppr, ramp through the limit / steady 3 % below
@@ -669,7 +701,7 @@ int main(int argc, char** argv) {
   const T tests[] = {
     {"ramp", tRamp}, {"reset", tReset}, {"dropout15", tDropout15}, {"start", tStart}, {"crank", tCrank},
     {"pwm", tPwmSpikes}, {"dead", tDeadSensor}, {"coast", tCoast}, {"excursion", tExcursion}, {"harmonic", tHarmonicLimit},
-    {"startramp", tStartRamp}, {"fieldnoise", tFieldNoise}, {"weakcrank", tWeakCrank},
+    {"startramp", tStartRamp}, {"fieldnoise", tFieldNoise}, {"weakcrank", tWeakCrank}, {"broadband02", tBroadband02}, {"broadband03", tBroadband03},
     {"fastarm", tFastArming}, {"storm", tStorm}, {"e06sweep", tE06Sweep}, {"wrap", tWrap}, {"dropout", tDropoutTiming},
     {"e07", tE07}, {"accuracy", tAccuracy}, {"clamp", tClamp}, {"polarity", tPolarity}, {"ppr2", tPpr2},
     {"powerup", tPowerUp}, {"latestart", tLateStart}, {"stats", tStats}, {"critical", tCritical}, {"blackout", tBlackout}, {"sparse", tSparse},

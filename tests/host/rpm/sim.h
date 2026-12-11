@@ -33,6 +33,9 @@ struct IrqProbe { bool off = false; long disables = 0, enables = 0; };
 inline thread_local IrqProbe g_irq;
 #define RPMV2_IRQ_DISABLE() do { g_irq.off = true; ++g_irq.disables; } while (0)
 #define RPMV2_IRQ_ENABLE() do { g_irq.off = false; ++g_irq.enables; } while (0)
+// Loop-work counter (records copied/scanned, intervals, sort steps): a host-independent measure of the cost of update().
+inline thread_local uint64_t g_cost = 0;
+#define RPMV2_COST(n) (g_cost += (uint64_t)(n))
 #include "../../../PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h"
 
 struct SigCfg {
@@ -60,7 +63,8 @@ struct Result {
   double firstE06 = -1, firstE07 = -1, firstQual = -1, firstValid = -1;
   std::vector<double> w07;                               // times takeW07() returned true
   long rising = 0, isrCalls = 0, csErrors = 0;
-  double maxUpdateNs = 0, T = 0;
+  double maxUpdateNs = 0, T = 0;                        // maxUpdateNs: thread CPU time (information only)
+  uint64_t maxUpdateCost = 0;                           // largest RPMV2_COST sum of one update() call
   float e06Rpm = 0;
 };
 
@@ -106,7 +110,9 @@ inline Result simulate(RpmV2& r, const SigCfg& c, double T, const RpmFn& rpmOf, 
       if (timeUpdates) {
         timespec a, b;                                   // thread CPU time: host preemption is not update() cost
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+        g_cost = 0;
         r.update(nowMs, nowUs, ctl.fuel, ctl.starterField || ctl.drive);
+        R.maxUpdateCost = std::max(R.maxUpdateCost, g_cost);
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
         R.maxUpdateNs = std::max(R.maxUpdateNs, (double)(b.tv_sec - a.tv_sec) * 1e9 + (double)(b.tv_nsec - a.tv_nsec));
       } else {
