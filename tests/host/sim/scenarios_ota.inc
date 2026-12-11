@@ -339,6 +339,7 @@ static void sc_ota_pending_window() {
 
 // ---- blocking network calls: no TWDT trip however long they take; lines sent meanwhile are stale ----
 static void sc_ota_block_wdt() {
+  simResetReason = ESP_RST_SW;   // reset other than power-on: with the EGT invalid the engine may be hot
   otaReady();
   simHttpGetHook = [] { sendRaw("set pumpstep 41"); sendRaw("estop"); sim_advance_us(12000000); };
   size_t m = otaCheckAnswer(200, SIM_OTA_BIN, 1000000);
@@ -346,7 +347,7 @@ static void sc_ota_block_wdt() {
   CHECK(!simPanicked && simLoopWdtSubscribed, "12 s check: no task-WDT panic, loop WDT back on");
   CHECK(oneEv(m, "EV:OTA_NEW_VER") && otaUpdatePending, "check result kept");
   CHECK(hasLine(m, "-> [RX STALE DROPPED]: set pumpstep 41") && pumpStepUs == 10 && hasLine(m, "-> [RX Received]: estop"), "stale line dropped, estop runs");
-  // the estop ran with a 12 s old EGT frame -> fail-closed purge; it ends 5 s after the (cold) EGT is valid again
+  // the estop ran with a 12 s old EGT frame (invalid, SW reset) -> fail-closed purge; ends 5 s after the cold EGT is valid
   CHECK(hasLine(m, "EV:A03|EGT=ERR"), "estop with a stale EGT -> purge");
   runMs(6000);
   CHECK(!purgeActive && hasLine(m, "EV:A06|COOL_DONE|EGT=25.0") && otaUpdatePending, "purge done, update still pending");

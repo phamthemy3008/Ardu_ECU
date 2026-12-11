@@ -309,6 +309,7 @@ static void sc_egt_refusals() {
 // ---- estop with the EGT invalid: fail-closed purge, ended by the 60 s rule ----
 static void sc_egt_estop_purge() {
   loopStepUs = 1000;
+  simResetReason = ESP_RST_SW;    // a reset other than power-on: the engine may still be hot
   boot(); waitEgtOk();
   simEgtFixedWord = 0xFFFFFFFF;   // DO open
   egtWaitValid(false, 1000);
@@ -378,4 +379,23 @@ static void sc_egt_noise() {
       CHECK(countSince(m, "ERR:E0") == 0 && tripCode == 0 && fuelOn() && sim_us >= end, "no trip for %.0f s, %u frames (max EGT %.2f, max PEGT %.2f)", (sim_us - (end - (uint64_t)k.s * 1000000ULL)) / 1e6, egtGuard.goodFrames(), maxC, maxP);
     });
   }
+}
+
+// ---- loose connector with fuel on: valid-looking frames between fault bursts never confirm a sample -> E03 UNCONFIRMED ----
+static int e03uIdx = 0;
+static void sc_egt_e03_unconfirmed() {
+  loopStepUs = 2000;
+  boot(); waitEgtOk(); settleEgt(600);
+  startFuel(1300);
+  size_t m = lines.size();
+  simEgtHook = [] {   // 5 OPEN frames, then H L H L H H (L = 400 C low glitch), repeated
+    const char s = "FFFFFHLHLHH"[e03uIdx++ % 11];
+    if (s == 'F') simEgtFault = MAX31855_FAULT_OPEN; else { simEgtFault = 0; simEgtC = s == 'H' ? 600 : 200; }
+  };
+  runMs(5000);
+  simEgtHook = nullptr;
+  auto e3 = since(m, "ERR:E03|");
+  CHECK(e3.size() == 1 && e3[0].s == "ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED", "one ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED (%s)", e3.empty() ? "-" : e3[0].s.c_str());
+  CHECK(tripCode == 3 && fuelPadsOff(), "E03 latched, fuel off");
+  CHECK(sdEventsContaining("ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED") == 1, "logged to SD");
 }

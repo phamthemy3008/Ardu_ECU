@@ -598,8 +598,8 @@ static void sc_rpm_a5() {
 // ---- RPM service cadence with the UART timing model (115200 baud, TX ring 4096): fast path latency ----
 static void sc_rpm_cadence() {
   simTxUsPerByte = 1e6 / 11520.0;                                      // 115200 baud 8N1
-  // 6 'help' pasted at once while crossing the limit: help is printed only while it fits the free TX ring, the rest get
-  // one short busy line, so the loop never waits for the UART
+  // 6 'help' pasted at once while crossing the limit: help is printed only while it fits the free TX ring, the rest are
+  // refused BUSY (or get one short busy line), so the loop never waits for the UART
   subCase("paste of 6 x help at the crossing", [] {
     boot(); engStart(140000); rpmResetStats();
     engTo(200000, 25000);
@@ -613,7 +613,8 @@ static void sc_rpm_cadence() {
     printf("      [rpm_cadence] paste 6 x help: RPM service gap max %lu us, TX block max %.0f us, E06 %.1f ms after the crossing (true %.0f)\n",
            (unsigned long)rpmSvcGapMaxUs, simTxMaxBlockUs, lat * 1e3, e.empty() ? 0 : engAt(e[0].t_us / 1e6));
     CHECK(e.size() == 1 && lat >= 0 && lat <= 0.06 && tripCode == 6, "E06 %.1f ms after the crossing", lat * 1e3);
-    CHECK(simTxMaxBlockUs == 0 && countSince(m, "help: serial output busy - send help again.") >= 1, "no TX wait (%.0f us), busy line instead", simTxMaxBlockUs);
+    CHECK(simTxMaxBlockUs == 0 && countSince(m, "help: serial output busy - send help again.") + countSince(m, "ERR:REFUSED|BUSY|help") >= 1,
+          "no TX wait (%.0f us), busy line / BUSY refusal instead", simTxMaxBlockUs);
   });
   boot();
   CHECK(Serial.txBufSize == 4096 && Serial.txSizeSetBeforeBegin, "Serial.setTxBufferSize(4096) before begin");

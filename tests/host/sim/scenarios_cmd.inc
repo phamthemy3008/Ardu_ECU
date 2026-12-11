@@ -644,13 +644,14 @@ static void sc_cmd_stale_rx() {
   });
   boot(); waitEgtOk(); runMs(100);
   subCase("blocking automatic OTA check (2 s) in loop()", [] {
+    settleEgt(120); settleEgt(25);   // a valid EGT >= 80 C seen since boot: with the EGT invalid the engine may be hot
     simHttpGetHook = [] { sendRaw("set pumpstep 33"); sendRaw("estop"); sendRaw("hb"); sendRaw("status"); sendRaw("ign off"); sim_advance_us(2000000); };
     WiFi.st = WL_CONNECTED; wifiConnecting = true;
     size_t m = lines.size(); runMs(50);   // the iteration with the 2 s call ends this runMs
     runMs(5);                              // next iteration reads what arrived meanwhile
     CHECK(simHttpGets == 1, "the check ran");
     CHECK(hasLine(m, "-> [RX STALE DROPPED]: set pumpstep 33") && pumpStepUs == 10, "non-STOP stale -> dropped");
-    // the last EGT frame is 2 s old when the estop runs (before updateEgt) -> EGT invalid -> fail-closed purge
+    // the last EGT frame is 2 s old when the estop runs (before updateEgt) -> EGT invalid, hot seen before -> purge
     CHECK(hasLine(m, "-> [RX Received]: estop") && hasLine(m, "EV:A03|EGT=ERR") && countSince(m, "EV:A0") == 1, "estop still runs");
     CHECK(hasLine(m, "EV:LINK|ARMED"), "hb still counts as link evidence");
     CHECK(hasLine(m, "-> [RX STALE DROPPED]: status") && hasLine(m, "-> [RX Received]: ign off") && hasLine(m, "IGN OFF"), "status dropped, ign off runs");
@@ -742,5 +743,43 @@ static void sc_cmd_wrap() {
     auto sv = since(m, "NVS: Saved");   // >= 999 ms: millis() truncation
     CHECK(sv.size() == 2 && sv[1].t_us - sv[0].t_us >= 999000 && sv[1].t_us - sv[0].t_us < 1010000 && nvsGet<float>("egtMaxLimit", 0) == 780.0f,
           "second save 1 s after the first, across the wrap (gap %.3f ms)", sv.size() == 2 ? (sv[1].t_us - sv[0].t_us) / 1e3 : -1.0);
+  });
+}
+
+// ---- a control byte inside a line: the STOP command after the last control byte runs whatever came before it ----
+static void sc_cmd_rx_rescue() {
+  loopStepUs = 1000;
+  auto hotRun = [] { boot(); waitEgtOk(); settleEgt(300); startFuel(1300); };
+  subCase("pump 1500 <ctl> estop", [&] {
+    hotRun(); size_t m = lines.size(); long maxPump = 0;
+    sendRaw(std::string("pump 1500\x01") + "estop");
+    for (int i = 0; i < 20; i++) { runMs(1); maxPump = std::max(maxPump, padOut(PIN_ESC_PUMP)); }
+    CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && fuelPadsOff() && purgeActive && maxPump <= 1302,
+          "estop runs (one EV line, fuel off, purge), pump never above 1300 us (%ld)", maxPump);
+  });
+  subCase("status <ctl> estop", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("status\x01") + "estop"); runMs(5);
+    CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && fuelPadsOff(), "estop runs, one EV line");
+  });
+  subCase("estop <ctl> estop", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("estop\x01") + "estop"); runMs(5);
+    CHECK(countSince(m, "EV:A0") == 1 && fuelPadsOff() && purgeActive, "one EV line, fuel off, purge");
+  });
+  subCase("e <ctl> stop: the whole line is estop", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("e\x01") + "stop"); runMs(5);
+    CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && purgeActive && startTargetUs == 1300,
+          "estop with its purge; no alloff after it (no EV:A05: %d)", countSince(m, "EV:A05"));
+  });
+  subCase("CRC-valid line with a leading glitch byte", [] {
+    boot(); waitEgtOk(); runMs(100);
+    size_t m = lines.size();
+    sendRaw("\x01" + withCrc("getcfg")); runMs(5);
+    CHECK(countSince(m, "CONFIG_DATA|") == 1 && hasLine(m, "-> [RX OK]: getcfg"), "first getcfg#HH after port open runs");
+    m = lines.size();
+    sendRaw("\x02" + withCrc("set pumpstep 37")); runMs(5);
+    CHECK(pumpStepUs == 37 && countSince(m, "EV:A0") == 0, "CRC-valid setter with a glitch byte runs, nothing else");
   });
 }

@@ -37,7 +37,7 @@ static const std::regex STATUS_RE(
     "EGT=(-?[0-9]+\\.[0-9]C|ERR\\([A-Z_/ ]+\\)) \\| dEGT=-?[0-9]+\\.[0-9] \\| RPM=[0-9]+ \\| FRPM=[0-9]+ \\| RRPM=[0-9]+"
     " \\| SIG=(OK|STALE|LOST|NONE) \\| RNOISE=[A-Z_]+ \\| PUMP=[12][0-9]{3}us \\| START=[12][0-9]{3}us \\| IGN=[01] \\| V1=[01] \\| V2=[01]"
     " \\| SD=(OK|-|OFF) \\| TRIP=(NONE|E0[2-7]) \\| LINK=(OFF|IDLE|ARMED) \\| PURGE=[01] \\| LIVE=[01]"
-    " \\| WIFI=(OFF|CONNECTING|[0-9.]+) \\| BUILD=[0-9a-f]{8}\r\n");
+    " \\| WIFI=(OFF|CONNECTING|[0-9.]+) \\| BUILD=[0-9a-f]{8} \\| txmin=[0-9]+ \\| rxdrop=[0-9]+\r\n");
 static const char* const CSV_HEADER = "ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip";
 
 // UART writes since index `from` that contain `key`: n = how many, bad = first one that is not exactly one line matching re
@@ -404,7 +404,7 @@ static void sc_tel_help_cfg() {
   size_t m = lines.size(); cmd("help");
   std::string h; for (auto& l : since(m)) if (!starts(l.s, "WEB_DATA|")) h += l.s + "\n";
   for (const char* k : {"starter <1000..2000>|off", "pump <1000..2000>|off", "ign on|off", "valve1 on|off", "valve2 on|off", "estop", "coolstop",
-                        "alloff | stop | off | shutdown", "ack", "status", "showcfg", "getcfg", "sdstatus", "sdtest", "wifi status", "rpmdetail",
+                        "alloff | stop | off | shutdown", "every output off at once incl. starter, NO cooling purge (estop purges)", "ack", "status", "showcfg", "getcfg", "sdstatus", "sdtest", "wifi status", "rpmdetail",
                         "rpmreset", "set ppr 1|2", "set rpmedge rising|falling", "set rpmfilter <20..250>", "set pegtmax|egtmax <300..1200>",
                         "set maxrpm <5000..250000>", "set startset|pumpset <1000..2000>", "set startstep|pumpstep <1..100>",
                         "set linktimeout <0|1000..10000>", "set pumpramp on|off", "set starterramp on|off", "set sdlog on|off", "esccal start",
@@ -417,13 +417,17 @@ static void sc_tel_help_cfg() {
   for (const char* k : {"pegtmax=740.0 C | egtmax=800.0 C | maxrpm=160000 | linktimeout=3000 ms", "startset=1200 us | pumpset=1200 us",
                         "rpmfilter=40 us (effective 40 us)", "rpmedge=RISING", "wifi ssid=- | ota url=https://", "SD=OK | BUILD=01234567 | VER=8.0 | NVS up to date"})
     CHECK(s.find(k) != std::string::npos, "showcfg shows '%s'", k);
-  // UART model: a burst of 'help' fills the TX ring -> the next ones get one short line instead of blocking
+  // UART model: a burst of 'help' fills the TX ring -> the next ones are refused or get one short line, never block
   simTxUsPerByte = 1e6 / 11520.0; simTxMaxBlockUs = 0;
   m = lines.size();
   for (int i = 0; i < 5; i++) sendRaw("help");
-  runMs(50);
+  runMs(1000);
   const int full = countSince(m, "===== ECU Manual V1 - commands"), busy = countSince(m, "help: serial output busy - send help again.");
-  CHECK(full >= 1 && busy >= 1 && full + busy == 5 && simTxMaxBlockUs == 0, "5 x help: %d printed, %d busy, no TX wait", full, busy);
+  int dropped = 0;
+  for (auto& l : since(m, "EV:RX_BUSY|DROPPED=")) dropped += atoi(l.s.c_str() + strlen("EV:RX_BUSY|DROPPED="));
+  CHECK(full >= 1 && busy + dropped >= 1 && full + busy + dropped == 5 && simTxMaxBlockUs == 0,
+        "5 x help: %d printed, %d busy, %d dropped, no TX wait", full, busy, dropped);
+  CHECK(dropped == 0 || countSince(m, "ERR:REFUSED|BUSY|help") == 1, "dropped lines announced by one ERR:REFUSED|BUSY|help");
 }
 
 // ---- a config repaired at the NVS load (old URL typo, old rpmfilter default) is written back once; a clean one is not ----

@@ -232,31 +232,109 @@ void sim_advance_us(uint64_t us) {
   sim_us = target;
 }
 
-// UART TX timing model (off unless simTxUsPerByte > 0)
+// UART TX timing model (off unless simTxUsPerByte > 0) of core 3.3.11 / IDF 5.5 (uart_tx_all + NOSPLIT ring buffer):
+// every write call stores a 12 B event item, then data items of at most 1020 B; every item has an 8 B header and its
+// data rounded up to 4 B. An item that does not fit before the end of the ring starts again at offset 0 (the rest of the
+// end stays occupied until the reader passes it). An item is freed when its last byte has moved into the 128 B hardware
+// FIFO; bytes leave the wire at simTxUsPerByte. A write that finds no room waits (simulated time runs on, timers and
+// interrupts included): simTxMaxBlockUs = longest wait inside one write call.
+// availableForWrite() = uart_get_tx_buffer_free_size(): empty ring -> size - 28; otherwise every contiguous free chunk
+// (one when the queued data wraps around the end of the ring, two when it lies in the middle) counts
+// (chunk - 8) & ~3, capped at the largest item (2040 for 4096 B), summed, minus 20; a result <= 0 -> free FIFO bytes.
+// simTxCap2020 (env SIM_UART_CAP=1): the value is capped at 2020 whenever the ring is not empty (worst case).
+// Env SIM_UART_ALL=1: every scenario runs with the model on (115200 baud).
 double simTxUsPerByte = 0;
-static double simTxDoneUs = 0;                 // time at which every queued byte has left the wire
+bool simTxCap2020 = getenv("SIM_UART_CAP") != nullptr;
 double simTxMaxBlockUs = 0;
 bool simTxChunkLog = false;                     // record every UART write call (single-write checks)
 std::vector<std::string> simTxChunks;
 bool simInSdTask = false;                      // the SD task is running (it must never print)
 int simSdTaskPrints = 0;
+struct SimTxItem { int pos, len; double freeUs; };   // len: header + aligned data (+ the unused end of the ring)
+static std::deque<SimTxItem> simTxQ;
+static int simTxW = 0;                          // write offset
+static double simTxWireEndUs = 0;               // every queued byte has left the wire at this time
+static int simTxRing() { return (int)Serial.txBufSize; }
+static int simTxMaxItem() { return ((simTxRing() / 2) - 8) & ~3; }
+static void simTxPop() { while (!simTxQ.empty() && simTxQ.front().freeUs <= (double)sim_us) simTxQ.pop_front(); }
+void simTxReset() { simTxQ.clear(); simTxW = 0; simTxWireEndUs = 0; }
+static int simTxFifoFree() {
+  const double q = std::max(0.0, (simTxWireEndUs - (double)sim_us) / simTxUsPerByte);
+  return (int)std::max(0.0, 128.0 - std::min(128.0, q));
+}
+// offset where an item of total size T can start now (-1 = no room); wrap = the item starts again at offset 0
+static int simTxFit(int T, bool& wrap) {
+  const int R = simTxRing();
+  wrap = false;
+  if (simTxQ.empty()) { if (R - simTxW < T) wrap = true; return wrap ? 0 : simTxW; }
+  const int F = simTxQ.front().pos;
+  if (F == simTxW) return -1;                                       // full
+  if (F > simTxW) return (F - simTxW >= T) ? simTxW : -1;           // free space is one chunk [W, F)
+  if (R - simTxW >= T) return simTxW;                               // data in the middle: tail chunk, then head chunk
+  if (F >= T) { wrap = true; return 0; }
+  return -1;
+}
+static double simTxPut(int dataLen, int T, bool event, double& waited) {
+  const int R = simTxRing();
+  bool wrap = false;
+  simTxPop();
+  while (simTxFit(T, wrap) < 0 && !simTxQ.empty()) {
+    const double w = simTxQ.front().freeUs - (double)sim_us;
+    if (w > 0) { waited += w; sim_advance_us((uint64_t)std::ceil(w)); }
+    simTxPop();
+  }
+  const int at = simTxFit(T, wrap);
+  const double now = (double)sim_us;
+  if (simTxWireEndUs < now) simTxWireEndUs = now;
+  double freeUs;
+  if (event) freeUs = std::max(now, simTxWireEndUs - 128.0 * simTxUsPerByte);   // read when the data before it is in the FIFO
+  else { simTxWireEndUs += dataLen * simTxUsPerByte; freeUs = std::max(now, simTxWireEndUs - 128.0 * simTxUsPerByte); }
+  SimTxItem it{simTxW, T, freeUs};
+  if (wrap) it.len += R - simTxW;                                   // the end of the ring stays occupied
+  simTxW = at + T;
+  if (R - simTxW < 8) { it.len += R - simTxW; simTxW = 0; }
+  simTxQ.push_back(it);
+  return freeUs;
+}
+static void simTxWrite(size_t n) {
+  if (n == 0) return;
+  if (simTxRing() < 256) {                                          // no ring: the write waits for the FIFO
+    const double now = (double)sim_us;
+    if (simTxWireEndUs < now) simTxWireEndUs = now;
+    simTxWireEndUs += n * simTxUsPerByte;
+    const double block = simTxWireEndUs - now - 128.0 * simTxUsPerByte;
+    if (block > 0) { if (block > simTxMaxBlockUs) simTxMaxBlockUs = block; sim_advance_us((uint64_t)std::ceil(block)); }
+    return;
+  }
+  double waited = 0;
+  simTxPut(12, 20, true, waited);
+  const int chunkMax = simTxMaxItem() / 2;
+  for (size_t left = n; left > 0;) {
+    const int c = (int)std::min(left, (size_t)chunkMax);
+    simTxPut(c, 8 + ((c + 3) & ~3), false, waited);
+    left -= (size_t)c;
+  }
+  if (waited > simTxMaxBlockUs) simTxMaxBlockUs = waited;
+}
 void HardwareSerial::w(const std::string& t) {
   out += t; txBytes += t.size(); simEvtPush("serial", -1, (long)t.size()); if (echo) fputs(t.c_str(), stdout);
   if (simTxChunkLog) simTxChunks.push_back(t);
   if (simInSdTask) simSdTaskPrints++;
-  if (simTxUsPerByte <= 0) return;
-  const double now = (double)sim_us;
-  if (simTxDoneUs < now) simTxDoneUs = now;
-  simTxDoneUs += t.size() * simTxUsPerByte;
-  const double cap = (double)(txBufSize + 128) * simTxUsPerByte;   // ring + hardware FIFO
-  const double block = simTxDoneUs - now - cap;
-  if (block > 0) { if (block > simTxMaxBlockUs) simTxMaxBlockUs = block; sim_advance_us((uint64_t)std::ceil(block)); }
+  if (simTxUsPerByte > 0) simTxWrite(t.size());
 }
 
 int HardwareSerial::availableForWrite() {
   if (simTxUsPerByte <= 0) return (int)(txBufSize ? txBufSize : 128);
-  const double queued = std::max(0.0, (simTxDoneUs - (double)sim_us) / simTxUsPerByte) - 128.0;   // FIFO drains first
-  return (int)std::max(0.0, (double)txBufSize - std::max(0.0, queued));
+  const int R = simTxRing();
+  if (R < 256) return simTxFifoFree();
+  simTxPop();
+  if (simTxQ.empty()) return R - 28;
+  const int F = simTxQ.front().pos, cap = simTxMaxItem();
+  auto chunk = [cap](int c) { int v = (c - 8) & ~3; return v < 0 ? 0 : (v > cap ? cap : v); };
+  int v = (F > simTxW) ? chunk(F - simTxW) : (F == simTxW ? 0 : chunk(R - simTxW) + chunk(F));
+  v -= 20;
+  if (v <= 0) return simTxFifoFree();
+  return simTxCap2020 && v > 2020 ? 2020 : v;
 }
 
 #include "../../../PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino"
@@ -332,6 +410,7 @@ static void st(const char* tag) {
 }
 static void boot() {
   if (pinInput[PIN_BUTTON] == 0 && !getenv("SIM_KEEP_BUTTON")) pinInput[PIN_BUTTON] = HIGH;
+  simTxReset();
   setup();
   flushOut();
 }
@@ -396,6 +475,8 @@ static void startFuel(int pumpUsSet = 1300, int starterUs = 0) {
 #include "scenarios_egt.inc"
 #include "scenarios_rpm.inc"
 #include "scenarios_telemetry.inc"
+#include "scenarios_serial.inc"
+#include "scenarios_estop.inc"
 #include "experiments.inc"
 
 // =============================== runner ===============================
@@ -413,8 +494,13 @@ static const Scenario scenarios[] = {
   {"safety_estop_hold",          sc_estop_hold,          "1500 ms hold after estop and alloff"},
   {"safety_button",              sc_button,              "button: debounced press = estop, 3 s = alloff, never OTA"},
   {"safety_button_stuck_boot",   sc_button_stuck_at_boot,"button held during boot is not a press"},
+  {"safety_button_supervisor", sc_safety_button_supervisor, "button sampled in the supervisor tick: short press during a loop stall cuts fuel"},
   {"safety_purge",               sc_purge,               "purge: EGT invalid start, COOL_DONE 5 s, 60/120 s time-outs"},
   {"safety_purge_cancel",        sc_purge_cancel,        "purge cancelled by starter/alloff, handed over on fuel"},
+  {"safety_estop_table",         sc_estop_table,         "E-STOP table: thermal -> purge; cold/never energised -> EV:A04; operator keeps a running starter; automatic cause bounds it"},
+  {"safety_estop_raise",         sc_estop_raise,         "thermal reason: a running starter below 1300 us is raised to it (estop and trip), faster kept"},
+  {"safety_trip2_e04_purge",     sc_trip2_e04_purge,     "link loss while latched: one EV:TRIP2|E04, purge timer bounds the starter, starter command takes over"},
+  {"safety_alloff_warning",      sc_alloff_warning,      "alloff / 3 s hold: no purge; warning line when the engine may be hot"},
   {"safety_e02_latch",           sc_e02,                 "E02 trips once, cuts fuel, purges, latches, logs"},
   {"safety_e06_latch",           sc_e06,                 "E06 through the common trip function"},
   {"safety_limit_setters",       sc_limit_setters,       "NaN/inf/garbage rejected by set pegtmax|egtmax|maxrpm"},
@@ -436,6 +522,7 @@ static const Scenario scenarios[] = {
   {"cmd_stop_bad_crc",        sc_cmd_stop_bad_crc,     "STOP commands with a wrong/mangled CRC accepted"},
   {"cmd_nonstop_bad_crc",     sc_cmd_nonstop_bad_crc,  "non-STOP lines with a wrong CRC dropped; '#'+non-hex parsed strictly"},
   {"cmd_rx_limits",           sc_cmd_rx_limits,        "255-char limit, overflow drop, 250 ms partial line, CR LF, non-printable bytes, hb silent"},
+  {"cmd_rx_rescue",           sc_cmd_rx_rescue,        "control byte in a line: the STOP after it runs once (pump/status/estop merged), CRC-valid glitch line runs"},
   {"cmd_link_fuel",           sc_cmd_link_fuel,        "hb arms; hb/CRC lines feed; loss with fuel on -> ERR:E04 + latch + EV:LINK|DISARMED"},
   {"cmd_link_idle",           sc_cmd_link_idle,        "loss with nothing on -> only a disarm; starter alone -> E04, starter kept"},
   {"cmd_link_timeout",        sc_cmd_link_timeout,     "set linktimeout range, 0 disables, custom timeout, NVS 'linkto'"},
@@ -463,6 +550,7 @@ static const Scenario scenarios[] = {
   {"egt_e02_alternating",     sc_egt_e02_alternating,  "every 2nd frame 250 C low: E02 still <= 720 ms after the crossing (2 of 3)"},
   {"egt_glitch",              sc_egt_glitch,           "plausible / bit-shifted / over-range glitches beside faults, glitch after a burst: no trip"},
   {"egt_e03",                 sc_egt_e03,              "EGT invalid with fuel on -> ERR:E03|EGT_INVALID|FAULT=.. <= 1 s, latch; fuel off / esccal: none; flapping trips"},
+  {"egt_e03_unconfirmed",     sc_egt_e03_unconfirmed,  "fuel on, fault bursts between unconfirmed frames -> ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED"},
   {"egt_refusals",            sc_egt_refusals,         "valve1/valve2/pump refused EGT_INVALID while invalid, accepted once valid"},
   {"egt_estop_purge",         sc_egt_estop_purge,      "estop with EGT invalid (DO open): fail-closed purge, COOL_TIMEOUT at 60 s"},
   {"egt_pegt_100",            sc_egt_pegt_100,         "projection over PEGT_MAX below 100 C does not trip; above 100 C it does"},
@@ -496,6 +584,10 @@ static const Scenario scenarios[] = {
 #else
   {"ota_no_arduino_ota",      sc_ota_no_arduino_ota,   "default build: no ArduinoOTA/mDNS, 'set ota on|off' -> ERR:REFUSED|DISABLED|set ota"},
 #endif
+  {"ser_burst",                sc_ser_burst,           "pasted bursts on a running engine: loop never waits for the UART, every line executed or reported"},
+  {"ser_deadlines",            sc_ser_deadlines,       "E06 / estop line / button / purge during a burst"},
+  {"ser_dash_seq",             sc_ser_dash_seq,        "dashboard sequences never refused BUSY (both availableForWrite models)"},
+  {"ser_stop_lines",           sc_ser_stop_lines,      "STOP lines: outputs switched before anything is printed, echo after, coalesced, quiet drop count"},
 };
 struct Exp { const char* name; void (*fn)(); };
 static const Exp experiments[] = {
@@ -509,6 +601,7 @@ static int runOne(const Scenario& s) {
   fflush(stdout);
   pid_t pid = fork();
   if (pid == 0) {
+    if (getenv("SIM_UART_ALL")) simTxUsPerByte = 1e6 / 11520.0;   // every scenario with the UART model (115200 baud)
     s.fn();
     // every scenario: the firmware's MAX31855 reads kept the protocol (32 clocks, mode 0, >= 100 ms apart, idle state)
     CHECK(simEgtViolations == 0, "MAX31855 protocol: %u violations, first: %s", simEgtViolations, simEgtViolationText.c_str());

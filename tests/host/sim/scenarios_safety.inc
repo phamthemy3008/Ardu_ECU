@@ -118,7 +118,10 @@ static void sc_supervisor_stall() {
   CHECK(e5.size() == 1, "exactly one ERR:E05 line (%zu)", e5.size());
   if (!e5.empty()) { long ms = atol(e5[0].s.c_str() + strlen("ERR:E05|SUPERVISOR|MS=")); CHECK(ms >= 1200 && ms < 1300, "MS=%ld is the stall length", ms); }
   CHECK(tripCode == 5, "trip latched as E05 (%u)", (unsigned)tripCode);
-  CHECK(countSince(mark, "EV:A0") == 1 && hasLine(mark, "EV:A03|START=1250"), "one EV line: EV:A03|START=1250 (starter kept)");
+  // No EGT frame was read during the 1.2 s stall (sample stale = EGT invalid) and fuel was on: thermal row, the running
+  // starter (1250) is raised to the purge speed and the purge timer runs.
+  CHECK(countSince(mark, "EV:A0") == 1 && hasLine(mark, "EV:A03|START=1300"), "one EV line: EV:A03|START=1300 (starter raised to the purge speed)");
+  CHECK(purgeActive && startTargetUs == 1300, "purge timer running, starter target 1300 (%d)", startTargetUs);
   CHECK(!supTrip && fuelPadsOff() && !valve1Cmd && !ignCmd && pumpTargetUs == 1000, "state consistent after the trip");
   CHECK(sdEventsContaining("ERR:E05|SUPERVISOR|MS=") == 1, "E05 logged to SD");
   runMs(600);
@@ -306,14 +309,15 @@ static void sc_button() {
 // S5b: a button held during boot is not a press
 static void sc_button_stuck_at_boot() {
   pinInput[PIN_BUTTON] = LOW; setenv("SIM_KEEP_BUTTON", "1", 1);
-  simEgtFault = MAX31855_FAULT_OPEN;     // EGT invalid: a press would start a purge
+  simEgtFault = MAX31855_FAULT_OPEN;     // EGT invalid after a reset other than power-on: a press would start a purge
+  simResetReason = ESP_RST_EXT;
   boot();
   size_t m = lines.size();
   runMs(4000);
   CHECK(countSince(m, "EV:A0") == 0 && startTargetUs == 1000 && !purgeActive, "held at boot: no estop/purge, no alloff");
   pinInput[PIN_BUTTON] = HIGH; runMs(100);
   pinInput[PIN_BUTTON] = LOW; runMs(100);
-  CHECK(countSince(m, "EV:A03|EGT=ERR") == 1 && purgeActive, "a real press afterwards works (purge with EGT invalid)");
+  CHECK(countSince(m, "EV:A03|EGT=ERR") == 1 && purgeActive, "a real press afterwards works (purge with EGT invalid after an EXT reset)");
 }
 
 // S6: cooling purge
@@ -321,8 +325,9 @@ static void sc_purge() {
   loopStepUs = 1000;
   boot();
   runMs(500);
-  // (a) EGT invalid: purge starts, 60 s time-out
-  simEgtFault = MAX31855_FAULT_OPEN; runMs(500);
+  // (a) EGT invalid after a valid EGT >= 80 C was seen (the engine may be hot): purge starts, 60 s time-out
+  simEgtC = 120; runMs(500); simEgtC = 25; runMs(1500);
+  simEgtFault = MAX31855_FAULT_OPEN; runMs(800);   // last valid sample older than 600 ms: EGT invalid
   size_t m = lines.size(); uint64_t t0 = sim_us;
   cmd("estop");
   CHECK(hasLine(m, "EV:A03|EGT=ERR") && countSince(m, "EV:A0") == 1, "estop with EGT invalid -> purge (fail-closed), one EV line");
@@ -400,13 +405,15 @@ static void sc_purge_cancel() {
   cmd("alloff");
   CHECK(!purgeActive && startTargetUs == 1000, "alloff cancels the purge");
   runMs(2000);
-  // estop with the starter already running and a cool engine: starter kept, EV:A03|START, purge ends 5 s later
+  // operator estop with the starter already running and a cool engine: starter kept, EV:A03|START, no purge timer
+  // (the operator stops it); an automatic cause with a running starter arms the timer (scenario estop_table)
   simEgtC = 40; cmd("starter 1250"); runMs(1500);
   m = lines.size();
   cmd("estop");
-  CHECK(hasLine(m, "EV:A03|START=1250") && countSince(m, "EV:A0") == 1 && purgeActive && startTargetUs == 1250, "running starter kept: EV:A03|START=1250");
+  CHECK(hasLine(m, "EV:A03|START=1250") && countSince(m, "EV:A0") == 1 && !purgeActive && startTargetUs == 1250, "running starter kept: EV:A03|START=1250, no purge timer");
   runMs(5500);
-  CHECK(hasLine(m, "EV:A06|COOL_DONE|EGT=40.0") && startTargetUs == 1000, "cool: COOL_DONE after 5 s");
+  CHECK(countSince(m, "EV:A06") == 0 && startTargetUs == 1250 && webField(lastWebData(), "PURGE") == "0", "cool, operator estop: starter still 1250, PURGE=0");
+  cmd("starter off"); runMs(100);
   // fuel back on during a purge -> handed over, starter untouched
   simEgtC = 300; runMs(500);
   cmd("estop"); runMs(1600);

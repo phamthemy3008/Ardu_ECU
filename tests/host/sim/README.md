@@ -12,7 +12,7 @@ firmware by a relative path, so the tests always run the code in this checkout. 
 
 `run.sh` builds two binaries: the default build and the bench build with `-DECU_ENABLE_ARDUINO_OTA=1
 -DECU_OTA_PASSWORD="bench-pass-123"` (only `ota_arduino_ota` / `ota_no_arduino_ota` differ). It prints one PASS/FAIL
-line per scenario and exits non-zero if any scenario fails (about 30 s in total). Manual use:
+line per scenario and exits non-zero if any scenario fails (about 40 s in total). Manual use:
 
     g++ -std=gnu++17 -O1 -w -I tests/host/sim/shim -o /tmp/harness tests/host/sim/harness.cpp
     /tmp/harness                # all scenarios          /tmp/harness list        # names + one-line description
@@ -34,6 +34,8 @@ checked by the ESP32 build (`arduino-cli compile --warnings all`).
 | `scenarios_ota.inc` | HTTPS OTA check / confirm against a scripted server (`https://ecu.example` only), ArduinoOTA build switch |
 | `scenarios_egt.inc` | EGT frames, faults, glitches, E02 / E03, refusals, purge with EGT invalid, noise |
 | `scenarios_rpm.inc` | RPM measurement, E06 / E07 / W07 / W08, noise, storms, start interlock, UART cadence |
+| `scenarios_serial.inc` | serial back-pressure: pasted bursts, deadlines during a burst, dashboard sequences, STOP-line order, button in the supervisor tick |
+| `scenarios_estop.inc` | E-STOP decision table, purge-speed raise, link loss while latched, alloff warning |
 | `experiments.inc` | diagnostics without verdict |
 | `shim/` | Arduino / ESP-IDF / FreeRTOS / SD / NVS / WiFi / HTTP stand-ins (below) |
 
@@ -56,9 +58,14 @@ GPIO33).
   service time stretching the loop pass); `gpio_intr_disable/enable` modelled.
 - EGT: MAX31855 at pin level (`max31855_model.inc`): conversions, 100 ms conversion time, fault bits, exact words.
 - Serial: RX byte queue; TX collected into lines; every write call can be recorded (`simTxChunkLog`) to prove that a
-  line is one write. Optional UART timing model (`simTxUsPerByte` > 0): bytes leave at the baud rate from a ring of the
-  configured TX buffer + 128 B FIFO; a write that does not fit blocks the loop (`simTxMaxBlockUs`);
-  `availableForWrite()` follows the model.
+  line is one write. Optional UART timing model (`simTxUsPerByte` > 0, `SIM_UART_ALL=1` switches it on for every
+  scenario): the TX ring of core 3.3.11 / IDF 5.5 (no-split ring buffer of the configured size): every write call
+  queues a 12 B event item plus data items of at most (size/2 - 8) B, each with an 8 B header, padded to 4 B, an item
+  that does not fit at the end of the ring wraps to its start; an item is freed when its last byte has moved into the
+  128 B FIFO; bytes leave at the baud rate. A write that does not fit blocks the loop (`simTxMaxBlockUs` = longest
+  wait). `availableForWrite()` follows the driver formula on the real ring positions (empty ring: size - 28; else each
+  contiguous free chunk (chunk - 8) & ~3, at most 2040, summed, minus 20; <= 0: free FIFO bytes); `SIM_UART_CAP=1`
+  caps it at 2020 whenever the ring is not empty (worst case).
 - SD card: in-memory files; mount model like core 3.3.11 (`begin()` is a no-op while a mount is registered, `end()`
   releases it); card pulled (`sdCardPresent = false`) or refusing writes (`simSdWriteFail`); `exists()/begin()/end()`
   counted. The SD writer task (Core 0 on the target) runs between loop passes through the firmware's own
@@ -89,6 +96,9 @@ GPIO33).
 | RPM: AMBIG / UNTRUSTED, W08 rate limits, E06 on every VALID value and on AMBIG candidates, E07 qualification and fast rule, W07 not suppressed, SD rpm columns, effective RPM_FILTER, EV:TRIP2, storm guard (A11 a..h) | `rpm_asym_ppr2`, `rpm_tone_rest`, `rpm_tone_e06`, `rpm_reboot_at_speed`, `rpm_e06_*`, `rpm_unplugged`, `rpm_duty10`, `rpm_never_qualified`, `rpm_telemetry_truth`, `rpm_rpmfilter_clamp`, `rpm_trip2`, `rpm_storm` |
 | esccal: E03 / E06 / E07 / W07 / W08 treat fuel as off, E02 stays active (A12) | `rpm_esccal`, `egt_e03`, `cmd_esccal` |
 | EGT: E03 on a flapping sensor, E02 2-of-3, `egt.ok` age 600 ms, PEGT = EGT without gradient, report shows the trip sample (A13) | `egt_e03`, `egt_e02_alternating`, `egt_e02_ramp`, `egt_frames`, `egt_boot`, `egt_glitch` |
+| E-STOP table: thermal reason -> purge (running starter below 1300 us raised), cold / never energised -> EV:A04, operator keeps a running starter, automatic cause bounds it; link loss while latched arms the purge timer; alloff warning (A14 a, e) | `safety_estop_table`, `safety_estop_raise`, `safety_trip2_e04_purge`, `safety_alloff_warning`, `safety_purge`, `safety_purge_cancel`, `egt_estop_purge` |
+| serial output never blocks loop(): non-STOP lines refused BUSY without room, STOP lines always run outputs first, one write per reply, quiet stale/noise drops, dashboard sequences never refused (A14 b) | `ser_burst`, `ser_deadlines`, `ser_dash_seq`, `ser_stop_lines`, `rpm_cadence`, `tel_help_cfg` |
+| button sampled in the supervisor tick (A14 c); E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d); STOP after a control byte (A14 k) | `safety_button_supervisor`, `egt_e03_unconfirmed`, `cmd_rx_rescue`, `cmd_rx_limits` |
 
 The module test suites `tests/host/rpm` and `tests/host/egt` test `RpmV2.h` and `EgtGuard.h` alone in more depth.
 

@@ -49,7 +49,7 @@ char buildId[9] = "00000000";   // BUILD=: first 8 hex chars of the running imag
 extern char otaUrl[192];
 extern SemaphoreHandle_t sdMutex;
 void allOff(const char* cause);
-void sendWebStatus();
+bool sendWebStatus();
 bool sdLogEvent(const char* evt);
 void applyOutputs();
 void tripEngine(uint8_t code, const char* detail);
@@ -60,6 +60,7 @@ bool parseFloatStrict(const char* s, float& out);
 bool parseIntStrict(const char* s, long& out);
 void validateConfig(const char* src);
 void sendWebConfig();
+void refuse(const char* reason, const char* kw);
 
 // ---------------- Pins ----------------
 #define PIN_EGT_CLK    18
@@ -213,10 +214,14 @@ static const float    PURGE_COOL_C = 80.0f;
 static const uint32_t PURGE_COOL_HOLD_MS = 5000;
 static const uint32_t PURGE_MAX_MS = 120000;
 static const uint32_t PURGE_MAX_NO_EGT_MS = 60000;
+bool outputsEverOn = false;                  // fuel or igniter energised since boot
+bool egtSeenHot = false;                     // a valid EGT >= PURGE_COOL_C seen since boot
 
 // Supervisor (esp_timer task, CPU0): cuts fuel/igniter when loop() stops beating while they are on
 volatile uint32_t loopBeatMs = 0;
 volatile bool supTrip = false;
+volatile bool supBtnCut = false;             // the supervisor cut fuel/igniter on a button press; loop() reports the E-STOP
+static int8_t supBtnLow = -1;                // supervisor: consecutive LOW button samples (-1: LOW since boot, wait for HIGH)
 volatile uint32_t supStallMs = 0;            // loop beat age when the supervisor cut
 static const uint32_t SUP_PERIOD_US = 50000;
 static const uint32_t SUP_STALL_MS = 800;
@@ -382,6 +387,24 @@ static bool csSeen = false;         // checksum mode: a valid CRC line was seen 
 static uint32_t csLastMs = 0;
 bool cmdWasUnknown = false;         // set by handleCommand()
 
+// Serial output never blocks the loop (core 3.3.11: TX ring 4096 B, every write call costs a 20 B event item plus 8 B
+// per data item; availableForWrite() reports at most 2020 B while the queued data wraps around the end of the ring).
+// Non-essential output (echo, replies, WEB_DATA, status, help, detail) is written only when it leaves TX_ESS_RESERVE free
+// for ERR:/EV: lines, which are never dropped: one loop pass prints at most a few of them (<= ~60 B of ring each).
+// A non-STOP line is executed only with RX_EXEC_RESERVE free: echo (<= ~300 B) + largest reply except help (showcfg
+// <= ~800 B) + TX_ESS_RESERVE; otherwise it is not executed (ERR:REFUSED|BUSY for the first of an episode, one
+// EV:RX_BUSY|DROPPED=<n> when room returns). STOP lines always run, outputs first.
+static const int TX_ESS_RESERVE = 384;
+static const int RX_EXEC_RESERVE = 1536;
+static_assert(TX_ESS_RESERVE <= 1900 && RX_EXEC_RESERVE <= 1900, "reserve above what availableForWrite() reports in the wrapped state");
+static const uint8_t RX_LINES_PER_PASS = 8;   // executed lines per loop pass; the rest waits in the 1 kB RX ring
+static uint32_t rxBusyEpisode = 0, rxBusyTotal = 0, rxQuietDrops = 0;
+static int txMinFree = 4096;                  // lowest availableForWrite() seen at the gate (status txmin=)
+static uint8_t rxPassLines = 0;
+static const char* rxPassStop = NULL;         // STOP command run last in this pass (identical repeats coalesced)
+bool txRoom(size_t n) { return Serial.availableForWrite() >= (int)n + TX_ESS_RESERVE; }
+#define TX_LIT(s) Serial.write((const uint8_t*)(s), sizeof(s) - 1)   // string literal (with its CR LF), one write
+
 static const char* const STOP_CMDS[] = {"estop", "coolstop", "alloff", "stop", "off", "shutdown", "pump off", "ign off",
                                         "valve1 off", "valve2 off", "starter off", "esccal cancel", "esccal off"};
 
@@ -429,9 +452,14 @@ static int hexVal(char c) {
   return -1;
 }
 
-// prefix + line; a WiFi password ("wifi <ssid> <password>") is printed as "****"
-static void rxEcho(const char* prefix, const char* s, size_t n) {
-  char out[RX_MAX_LINE + 8];
+// prefix + line in one write; a WiFi password ("wifi <ssid> <password>") is printed as "****".
+// needRoom: written only when it leaves the ERR:/EV: reserve free (returns false if not written).
+static bool rxEcho(const char* prefix, const char* s, size_t n, bool needRoom = false) {
+  const size_t pl = strlen(prefix);
+  if (needRoom && !txRoom(pl + n + 2)) return false;
+  char buf[24 + RX_MAX_LINE + 8];
+  char* out = buf + pl;
+  memcpy(buf, prefix, pl);
   size_t m = n < RX_MAX_LINE ? n : RX_MAX_LINE;
   memcpy(out, s, m); out[m] = '\0';
   for (size_t i = 0; i + 5 <= m; i++) {
@@ -449,10 +477,39 @@ static void rxEcho(const char* prefix, const char* s, size_t n) {
     }
     size_t k = j;
     while (k < m && out[k] == ' ') k++;
-    if (k < m || unterminated) memcpy(out + j, " ****", 6);
+    if (k < m || unterminated) { memcpy(out + j, " ****", 6); m = j + 5; }
     break;
   }
-  Serial.print(prefix); Serial.println(out);
+  memcpy(out + m, "\r\n", 2);
+  Serial.write((const uint8_t*)buf, pl + m + 2);
+  return true;
+}
+
+// "pump <us>" that does not raise the pump target lowers fuel: it runs even while TX is busy (its output only with room)
+static bool fuelCutText(const char* s) {
+  while (*s == ' ') s++;
+  if (strncasecmp(s, "pump ", 5) != 0) return false;
+  s += 5;
+  while (*s == ' ') s++;
+  char a[12]; size_t k = 0;
+  while (k < sizeof(a) - 1 && s[k] && s[k] != ' ') { a[k] = s[k]; k++; }
+  a[k] = '\0';
+  long v;
+  return parseIntStrict(a, v) && v >= ESC_MIN_US && v <= pumpTargetUs;
+}
+
+// STALE / NOISE drop echo; while TX is busy only counted (one summary when room returns)
+static void rxDropEcho(const char* prefix, const char* s, size_t n) { if (!rxEcho(prefix, s, n, true)) rxQuietDrops++; }
+
+// Non-STOP line not executed (TX busy): counted; the first of an episode is refused by its first word
+static void rxBusyDrop(const char* s, size_t n) {
+  rxBusyTotal++;
+  if (rxBusyEpisode++) return;
+  char w[17]; size_t k = 0;
+  while (n && *s == ' ') { s++; n--; }
+  for (; k < n && k < sizeof(w) - 1 && s[k] != ' ' && s[k] != '#'; k++) w[k] = (char)tolower((unsigned char)s[k]);
+  w[k] = '\0';
+  refuse("BUSY", w);
 }
 
 // One complete line. stopOnly: execute only a STOP command (rescue path). Returns true if a known command ran.
@@ -472,12 +529,27 @@ static bool rxDispatch(char* s, size_t n, bool stale, bool stopOnly) {
     return accepted && !stopOnly;
   }
   if (stopOnly && !isStop) return false;
-  if (!accepted) { rxEcho("-> [RX NOISE DROPPED]: ", s, n); return false; }
-  if (stale && !isStop) { rxEcho("-> [RX STALE DROPPED]: ", s, n); return false; }
+  if (!accepted) { rxDropEcho("-> [RX NOISE DROPPED]: ", s, n); return false; }
+  if (stale && !isStop) { rxDropEcho("-> [RX STALE DROPPED]: ", s, n); return false; }
   size_t cmdLen = crcOk ? textLen : (isStop ? stopLen : n);
-  rxEcho(crcOk ? "-> [RX OK]: " : "-> [RX Received]: ", s, cmdLen);
+  const char* prefix = crcOk ? "-> [RX OK]: " : "-> [RX Received]: ";
+  if (isStop) {                                   // always executed, outputs first; echo after the action, if room
+    if (stopCmd == rxPassStop) return true;       // identical STOP line in the same pass: already done
+    rxPassStop = stopCmd; rxPassLines++;
+    handleCommand(String(stopCmd));
+    rxEcho(prefix, s, cmdLen, true);
+    return true;
+  }
+  rxPassStop = NULL;
+  const int room = Serial.availableForWrite();
+  if (room < txMinFree) txMinFree = room;
   s[cmdLen] = '\0';
-  handleCommand(String(isStop ? stopCmd : s));
+  const bool cut = fuelCutText(s);
+  if (room < RX_EXEC_RESERVE && !cut) { rxBusyDrop(s, cmdLen); return true; }
+  rxPassLines++;
+  if (!cut) rxEcho(prefix, s, cmdLen);
+  handleCommand(String(s));
+  if (cut) rxEcho(prefix, s, cmdLen, true);
   return !cmdWasUnknown;
 }
 
@@ -493,21 +565,41 @@ void rxSetupDone() { rxMarkStale(); rxLastPollMs = millis(); }
 
 static void rxLine() {
   uint32_t t0 = millis();
-  bool stale = rxLineStale, done = false;
-  if (rxOverflow) Serial.println("-> [RX OVERFLOW DROPPED]");
-  else if (rxLen) done = rxDispatch(rxBuf, rxLen, stale, false);
-  // A garbage prefix ending in a non-printable byte must not swallow a STOP command
-  if (!done && rxSawCtl && rxSegLen && !rxSegOver) rxDispatch(rxSeg, rxSegLen, stale, true);
+  bool stale = rxLineStale, lineStop = false;
+  if (rxOverflow) { if (txRoom(26)) TX_LIT("-> [RX OVERFLOW DROPPED]\r\n"); }
+  else if (rxLen) {
+    size_t sl = rxLen;
+    for (size_t i = rxLen; i-- > 0;) if (rxBuf[i] == '#') { sl = i; break; }
+    lineStop = isStopText(rxBuf, sl);
+    rxDispatch(rxBuf, rxLen, stale, false);
+  }
+  // A control byte splits the line: a STOP command after the last one runs whatever happened to the text before it
+  // (not when the whole line already was a STOP command: one action, one EV line)
+  if (!lineStop && rxSawCtl && rxSegLen && !rxSegOver) rxDispatch(rxSeg, rxSegLen, stale, true);
   rxResetLine();
   if (millis() - t0 > RX_STALE_GAP_MS) rxStaleBytes = Serial.available();   // buffered while the command blocked
 }
 
 void processSerialRx() {
   if (csSeen && millis() - csLastMs >= RX_CSUM_MODE_MS) csSeen = false;   // expired (also keeps it wrap-safe)
+  rxPassLines = 0; rxPassStop = NULL;
+  if (rxBusyEpisode && Serial.availableForWrite() >= RX_EXEC_RESERVE) {   // room again: report the episode
+    char ev[40];
+    snprintf(ev, sizeof(ev), "EV:RX_BUSY|DROPPED=%lu", (unsigned long)rxBusyEpisode);
+    rxBusyEpisode = 0;
+    Serial.println(ev);
+    sdLogEvent(ev);
+  }
+  if (rxQuietDrops && txRoom(72)) {
+    char b[80];
+    const int k = snprintf(b, sizeof(b), "-> [RX DROPPED] %lu stale/noise lines not shown (serial output busy)\r\n", (unsigned long)rxQuietDrops);
+    rxQuietDrops = 0;
+    Serial.write((const uint8_t*)b, (size_t)k);
+  }
   if (millis() - rxLastPollMs > RX_STALE_GAP_MS) rxMarkStale();
   if ((rxLen || rxOverflow || rxSawCtl) && !Serial.available() && millis() - rxLastByteMs > RX_PARTIAL_MS) rxResetLine();
 
-  while (Serial.available()) {
+  while (rxPassLines < RX_LINES_PER_PASS && Serial.available()) {
     int b = Serial.read();
     if (b < 0) break;
     rxLastByteMs = millis();
@@ -596,6 +688,7 @@ void updateEgt() {
     uint32_t raw = egtReadRaw(egtSetClk, egtSetCs, egtReadDo, egtDelayUs);
     uint8_t ev = egtGuard.update(raw, egt.lastReadMs, fuelOn(), egtMaxLimit, pegtLimit);
     egtRefresh();
+    if (egt.ok && egt.c >= PURGE_COOL_C) egtSeenHot = true;
     if (ev & EgtGuard::EV_E02) {   // egt.* already holds the sample that tripped
       char d[48];
       snprintf(d, sizeof(d), "PEGT=%.1f|EGT=%.1f", (double)egt.cProjected3s, (double)egt.c);
@@ -605,7 +698,7 @@ void updateEgt() {
   egtRefresh();
   if (egtGuard.e03(millis(), tripFuelOn())) {
     char d[64];
-    snprintf(d, sizeof(d), "EGT_INVALID|FAULT=%s", egtGuard.faultText());
+    snprintf(d, sizeof(d), "EGT_INVALID|FAULT=%s", egtGuard.e03Text());
     tripEngine(3, d);
   }
 }
@@ -1345,15 +1438,15 @@ void initSdLogging() {
 
 void printSdStatus() {
   static const char* const st[] = {"NOT_STARTED", "OK", "RETRY", "FAILED (re-mount every 10 s)"};
-  Serial.println("===== SD LOG STATUS =====");
-  Serial.printf("state=%s | logging=%s | file=%s | SD=%s\n", st[sdQueue != NULL ? (sdLogState & 3) : 0],
-                sdLoggingEnabled ? "ON" : "OFF", sdQueue != NULL ? sdLogPath : "-", sdStateText());
-  Serial.printf("writeFails=%lu | remounts=%lu | dropped=%lu | queueFree=%u/%u\n", (unsigned long)sdWriteFails,
-                (unsigned long)sdResumeCount, (unsigned long)sdDroppedRows,
-                sdQueue != NULL ? (unsigned)uxQueueSpacesAvailable(sdQueue) : 0u, (unsigned)SD_QUEUE_SIZE);
-  if (sdQueue == NULL) Serial.println("Logger not running: insert a card, then send 'set sdlog on' (engine stopped).");
-  Serial.println("Pins: CS=13 SCK=14 MOSI=23 MISO=27 (HSPI), writer task on Core 0");
-  Serial.println("=========================");
+  char b[480];
+  const int n = snprintf(b, sizeof(b), "===== SD LOG STATUS =====\r\nstate=%s | logging=%s | file=%s | SD=%s\r\n"
+           "writeFails=%lu | remounts=%lu | dropped=%lu | queueFree=%u/%u\r\n%s"
+           "Pins: CS=13 SCK=14 MOSI=23 MISO=27 (HSPI), writer task on Core 0\r\n=========================\r\n",
+           st[sdQueue != NULL ? (sdLogState & 3) : 0], sdLoggingEnabled ? "ON" : "OFF", sdQueue != NULL ? sdLogPath : "-",
+           sdStateText(), (unsigned long)sdWriteFails, (unsigned long)sdResumeCount, (unsigned long)sdDroppedRows,
+           sdQueue != NULL ? (unsigned)uxQueueSpacesAvailable(sdQueue) : 0u, (unsigned)SD_QUEUE_SIZE,
+           sdQueue == NULL ? "Logger not running: insert a card, then send 'set sdlog on' (engine stopped).\r\n" : "");
+  if (n > 0) Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
 }
 
 // ---------------- Output apply ----------------
@@ -1362,11 +1455,12 @@ static int outLastPumpUs = -1, outLastStartUs = -1;   // last ESC values written
 void invalidateOutputCache() { outLastPumpUs = -1; outLastStartUs = -1; }
 
 void applyOutputs() {
-  if (supTrip) {
-    // Supervisor forced fuel/igniter off; never re-energise before loop() has handled the trip
+  if (supTrip || supBtnCut) {
+    // Supervisor forced fuel/igniter off; never re-energise before loop() has handled the trip / button press
     pumpTargetUs = ESC_SAFE_US; pumpUs = ESC_SAFE_US;
     ignCmd = false; valve1Cmd = false; valve2Cmd = false;
   }
+  if (fuelOn() || ignCmd) outputsEverOn = true;
   pumpUs = constrain(pumpUs, ESC_MIN_US, ESC_MAX_US);
   startUs = constrain(startUs, ESC_MIN_US, ESC_MAX_US);
 
@@ -1380,6 +1474,20 @@ void applyOutputs() {
 }
 
 void startEstopHold() { estopHoldActive = true; estopHoldStartMs = millis(); }
+
+// The engine may be hot: EGT valid above PURGE_COOL_C, or EGT invalid and the history does not rule heat out (fuel or
+// igniter energised since boot, a valid EGT >= PURGE_COOL_C seen since boot, or a reset other than power-on).
+bool thermalReason() {
+  egtRefresh();
+  if (egt.ok && !isnan(egt.c)) return egt.c > PURGE_COOL_C;
+  return outputsEverOn || egtSeenHot || esp_reset_reason() != ESP_RST_POWERON;
+}
+
+// Purge timer on (keeps the starter setting); ended by updatePurge() at COOL_DONE / COOL_TIMEOUT
+static void purgeArm() {
+  if (purgeActive) return;
+  purgeActive = true; purgeEgtSeen = false; purgeCoolTiming = false; purgeStartMs = millis();
+}
 
 // cause: "CMD" (estop/coolstop), "BUTTON" or the trip code "E02".."E07". Prints exactly one EV line; the SD row
 // adds the cause and the outputs as they were before the cut.
@@ -1396,22 +1504,24 @@ void emergencyStop(const char* cause) {
   applyOutputs();
   startEstopHold();
 
-  // Cooling purge, fail-closed: purge unless EGT is valid and <= 80 C. A running starter is left as it is.
-  bool purge = true;
+  // Cooling purge. Thermal reason (thermalReason()): purge; a running starter below the purge speed is raised to it.
+  // No thermal reason: nothing is started; a running starter keeps its setting - after an automatic cause (trip, link
+  // loss) with the purge timer, so COOL_DONE / COOL_TIMEOUT stop it; after the operator's estop / button press without.
+  const bool thermal = thermalReason(), running = startTargetUs > ESC_SAFE_US;
+  const bool purge = thermal || (running && strcmp(cause, "CMD") != 0 && strcmp(cause, "BUTTON") != 0);
   char ev[32];
-  if (startTargetUs > ESC_SAFE_US) {
-    snprintf(ev, sizeof(ev), "EV:A03|START=%d", startUs);
-  } else if (!egt.ok || isnan(egt.c) || egt.c > PURGE_COOL_C) {
+  if (running) {
+    const bool raise = thermal && startTargetUs < PURGE_STARTER_US;
+    if (raise) setStartTargetUs(PURGE_STARTER_US);
+    snprintf(ev, sizeof(ev), "EV:A03|START=%d", raise ? PURGE_STARTER_US : startUs);
+  } else if (thermal) {
     setStartTargetUs(PURGE_STARTER_US);
     if (egt.ok && !isnan(egt.c)) snprintf(ev, sizeof(ev), "EV:A03|EGT=%.1f", (double)egt.c);
     else snprintf(ev, sizeof(ev), "EV:A03|EGT=ERR");
   } else {
-    purge = false;
     snprintf(ev, sizeof(ev), "EV:A04");
   }
-  if (purge && !purgeActive) {
-    purgeActive = true; purgeEgtSeen = false; purgeCoolTiming = false; purgeStartMs = millis();
-  }
+  if (purge) purgeArm();
   applyOutputs();
   Serial.println(ev);
   char row[96];
@@ -1434,12 +1544,25 @@ void allOff(const char* cause) {
   sdLogEvent(row);
 }
 
+// ALL-OFF with its EV:A05 line; while the engine may be hot one warning line follows (nothing cools it now)
+void allOffReport(const char* cause) {
+  allOff(cause);
+  TX_LIT("EV:A05\r\n");
+  if (thermalReason() && txRoom(128)) {
+    char t[12] = "ERR", b[128];
+    if (egt.ok && !isnan(egt.c)) snprintf(t, sizeof(t), "%.1f", (double)egt.c);
+    const int n = snprintf(b, sizeof(b), "-> WARNING: engine may be hot (EGT=%s) and nothing is cooling it - send estop to start the cooling purge.\r\n", t);
+    Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
+  }
+}
+
 // Automatic trip: cut fuel (estop semantics + purge), latch the first cause, report once.
 // A different cause while a trip is latched (fuel is already off): one EV:TRIP2|E0n line + SD row per code and latch
-// episode, no side effects, TRIP= unchanged.
+// episode, TRIP= unchanged, no side effect except: link loss (E04) arms the purge timer of a running starter.
 static uint8_t trip2Logged = 0;   // bit n: E0n already reported as EV:TRIP2 in this latch episode
 void tripEngine(uint8_t code, const char* detail) {
   if (tripCode != 0 && code != tripCode) {
+    if (code == 4 && startTargetUs > ESC_SAFE_US) purgeArm();   // link lost: an unattended starter is bounded
     const uint8_t bit = (uint8_t)(1u << (code & 7u));
     if (!(trip2Logged & bit)) {
       trip2Logged |= bit;
@@ -1498,10 +1621,11 @@ void updatePurge() {
 
 // Refusal reply: ERR:REFUSED|<REASON>|<command words without arguments>
 void refuse(const char* reason, const char* kw) {
-  Serial.print("ERR:REFUSED|"); Serial.print(reason); Serial.print("|"); Serial.println(kw);
-  char ev[64];
-  snprintf(ev, sizeof(ev), "REFUSED %s %s", reason, kw);
-  sdLogEvent(ev);
+  char b[64];
+  const int n = snprintf(b, sizeof(b), "ERR:REFUSED|%s|%s\r\n", reason, kw);
+  Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
+  snprintf(b, sizeof(b), "REFUSED %s %s", reason, kw);
+  sdLogEvent(b);
 }
 
 // Commands that add fuel/ignition are refused while a trip is latched or during the estop hold.
@@ -1550,7 +1674,7 @@ void escCalEnd(const char* msg) {
   setPumpTargetUs(ESC_SAFE_US); setStartTargetUs(ESC_SAFE_US);
   pumpUs = ESC_SAFE_US; startUs = ESC_SAFE_US;
   applyOutputs();
-  Serial.println(msg);
+  if (txRoom(48)) Serial.println(msg);
   sdLogEvent("ESCCAL END");
 }
 
@@ -1584,16 +1708,24 @@ static void IRAM_ATTR ecuPanicSafe(arduino_panic_info_t*, void*) { ecuOutputsSaf
 #endif
 static void IRAM_ATTR ecuShutdownSafe() { ecuOutputsSafeRegs(); }
 
-// esp_timer callback (CPU0): only GPIO/LEDC writes and a flag; loop() does the rest.
+// esp_timer callback (CPU0): only GPIO/LEDC writes and flags; loop() does the rest. Cuts fuel/igniter when loop() stops
+// beating, or on the E-stop button (two consecutive LOW samples, 50 ms apart; a button LOW since boot needs a release
+// first) - a press inside a loop stall is not lost.
 static void supervisorTick(void*) {
+  if (digitalRead(PIN_BUTTON) == LOW) { if (supBtnLow >= 0 && supBtnLow < 2) supBtnLow++; } else supBtnLow = 0;
   uint32_t beat = loopBeatMs;                       // read before millis(): difference never negative
   int32_t age = (int32_t)(millis() - beat);
-  if (age <= (int32_t)SUP_STALL_MS) return;
+  const bool stall = age > (int32_t)SUP_STALL_MS;
+  if (!stall && supBtnLow < 2) return;
   if (!fuelOn() && !ignCmd) return;
   digitalWrite(PIN_VALVE_1, LOW); digitalWrite(PIN_VALVE_2, LOW); digitalWrite(PIN_IGN, LOW);
   escWriteUs(PIN_ESC_PUMP, LEDC_CH_PUMP, ESC_SAFE_US, escPumpPeriodUs);   // starter untouched (cooling)
-  if (!supTrip) supStallMs = (uint32_t)age;
-  supTrip = true;
+  if (stall && !supBtnCut) {                       // after a button cut the button press is the one report
+    if (!supTrip) supStallMs = (uint32_t)age;
+    supTrip = true;
+  } else if (!stall && !supTrip) {
+    supBtnCut = true;
+  }
 }
 
 static esp_timer_handle_t supTimer = NULL;
@@ -1706,7 +1838,7 @@ static const char HELP_TEXT[] =
     "===== ECU Manual V1 - commands (VER " ECU_FW_VERSION ", PROTO 2) =====\r\n"
     "starter <1000..2000>|off | pump <1000..2000>|off | ign on|off | valve1 on|off | valve2 on|off\r\n"
     "estop | coolstop          -> fuel + igniter off, cooling purge while hot\r\n"
-    "alloff | stop | off | shutdown -> every output off at once\r\n"
+    "alloff | stop | off | shutdown -> every output off at once incl. starter, NO cooling purge (estop purges)\r\n"
     "ack                       -> clear the latched trip (fuel off)\r\n"
     "status | showcfg | getcfg | sdstatus | sdtest | wifi status\r\n"
     "rpmdetail | rpmdetail on|off | rpmreset\r\n"
@@ -1727,9 +1859,9 @@ static const char HELP_TEXT[] =
     "Refused while the engine runs: set ppr|rpmfilter|rpmedge|wifi|ota|sdlog, wifi scan, ota check|confirm,\r\n"
     "  savecfg, loadcfg, esccal start, rpmreset, rpmdetail on\r\n";
 
-// The help text is long: printed only when it fits the free TX buffer, so a pasted burst of "help" never blocks the loop.
+// The help text is long: printed only when it fits the free TX ring and leaves the ERR:/EV: reserve free.
 void printHelp() {
-  if (Serial.availableForWrite() < (int)sizeof(HELP_TEXT)) { Serial.println("help: serial output busy - send help again."); return; }
+  if (!txRoom(sizeof(HELP_TEXT) + 16)) { TX_LIT("help: serial output busy - send help again.\r\n"); return; }
   Serial.write((const uint8_t*)HELP_TEXT, sizeof(HELP_TEXT) - 1);
 }
 
@@ -1779,7 +1911,8 @@ static void addWifiField() {
   }
 }
 
-void sendWebStatus() {
+bool sendWebStatus() {
+  if (!txRoom(sizeof(tline.b))) return false;   // skipped while TX is busy (the next one follows)
   LineBuf& t = tline;
   t.n = 0;
   t.add("WEB_DATA|");
@@ -1801,6 +1934,7 @@ void sendWebStatus() {
         tripName(), linkStateName(), (int)purgeActive, (int)engineLive(), (unsigned)rpmV2.quality(),
         (unsigned long)rpmV2.edgesPerSec(), (unsigned long)loopMaxMs);
   t.send();
+  return true;
 }
 
 // Copy for a CONFIG_DATA field: '|' (field separator) and non-printable characters become '?'
@@ -1835,7 +1969,7 @@ void printStatus() {
   addRpmOutputFields();
   t.add(" | TRIP=%s | LINK=%s | PURGE=%d | LIVE=%d", tripName(), linkStateName(), (int)purgeActive, (int)engineLive());
   addWifiField();
-  t.add(" | BUILD=%s\r\n", buildId);
+  t.add(" | BUILD=%s | txmin=%d | rxdrop=%lu\r\n", buildId, txMinFree, (unsigned long)rxBusyTotal);
   t.send();
 }
 
@@ -1866,26 +2000,25 @@ void printRpmDetail() {
            rpmV2.minPulseClamped() ? ", clamped by limit/ppr" : "", (unsigned)rpmV2.ppr(), rpmV2.risingEdge() ? "RISING" : "FALLING",
            (unsigned long)rpmV2.edgeCount(), (unsigned long)rpmV2.pulseCount(), (unsigned long)rpmV2.shortRunCount(),
            (unsigned long)rpmV2.stormCount(), (int)rpmV2.irqMasked(), (unsigned long)rpmSvcGapMaxUs);
-  Serial.print(b);
+  if (txRoom(strlen(b))) Serial.print(b);
 }
 
 void showCfg() {
-  char ssid[sizeof(wifiSsid)];
+  char ssid[sizeof(wifiSsid)], b[900];
   cfgFieldCopy(ssid, sizeof(ssid), wifiSsid);
-  Serial.println("===== SETUP (NVS = boot config; savecfg = NVS + SD export, loadcfg = SD import) =====");
-  Serial.printf("pegtmax=%.1f C | egtmax=%.1f C | maxrpm=%.0f | linktimeout=%lu ms\r\n", (double)pegtLimit,
-                (double)egtMaxLimit, (double)maxRpmLimit, (unsigned long)linkTimeoutMs);
-  Serial.printf("startset=%d us | pumpset=%d us | startstep=%d us | pumpstep=%d us | pumpramp=%d | starterramp=%d\r\n",
-                startSetUs, pumpSetUs, startStepUs, pumpStepUs, (int)pumpRampEnabled, (int)starterRampEnabled);
-  Serial.print("ppr="); Serial.println((int)pulsesPerRev);
-  Serial.print("rpmfilter="); Serial.print((unsigned long)rpmMinPulseUs); Serial.print(" us (effective ");
-  Serial.print((unsigned long)rpmV2.minPulseUs()); Serial.println(rpmV2.minPulseClamped() ? " us, clamped by maxrpm/ppr)" : " us)");
-  Serial.print("rpmedge="); Serial.println(rpmEdgeName());
-  Serial.printf("wifi ssid=%s | ota url=%s\r\n", ssid[0] ? ssid : "-", otaUrl[0] ? otaUrl : "-");
-  Serial.print("ESC period pump/start="); Serial.print(escPumpPeriodUs, 1); Serial.print("/"); Serial.print(escStartPeriodUs, 1); Serial.println(" us");
-  Serial.printf("SD=%s | BUILD=%s | VER=" ECU_FW_VERSION " | NVS %s\r\n", sdStateText(), buildId,
-                cfgDirty ? "write pending (engine live)" : "up to date");
-  Serial.println("=================");
+  const int n = snprintf(b, sizeof(b),
+           "===== SETUP (NVS = boot config; savecfg = NVS + SD export, loadcfg = SD import) =====\r\n"
+           "pegtmax=%.1f C | egtmax=%.1f C | maxrpm=%.0f | linktimeout=%lu ms\r\n"
+           "startset=%d us | pumpset=%d us | startstep=%d us | pumpstep=%d us | pumpramp=%d | starterramp=%d\r\n"
+           "ppr=%d\r\nrpmfilter=%lu us (effective %lu%s\r\nrpmedge=%s\r\nwifi ssid=%s | ota url=%s\r\n"
+           "ESC period pump/start=%.1f/%.1f us\r\nSD=%s | BUILD=%s | VER=" ECU_FW_VERSION " | NVS %s\r\n=================\r\n",
+           (double)pegtLimit, (double)egtMaxLimit, (double)maxRpmLimit, (unsigned long)linkTimeoutMs,
+           startSetUs, pumpSetUs, startStepUs, pumpStepUs, (int)pumpRampEnabled, (int)starterRampEnabled,
+           (int)pulsesPerRev, (unsigned long)rpmMinPulseUs, (unsigned long)rpmV2.minPulseUs(),
+           rpmV2.minPulseClamped() ? " us, clamped by maxrpm/ppr)" : " us)", rpmEdgeName(), ssid[0] ? ssid : "-",
+           otaUrl[0] ? otaUrl : "-", escPumpPeriodUs, escStartPeriodUs, sdStateText(), buildId,
+           cfgDirty ? "write pending (engine live)" : "up to date");
+  if (n > 0) Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
 }
 
 void handleCommand(String cmd) {
@@ -2133,7 +2266,7 @@ void handleCommand(String cmd) {
   if (cmd.startsWith("starter ")) {
     // Never refused by latch/hold (cooling air). Any starter command takes over from the automatic purge.
     String arg = cmd.substring(String("starter ").length()); arg.trim();
-    if (arg == "off") { purgeActive = false; setStartTargetUs(ESC_SAFE_US); applyOutputs(); sdLogEvent("STARTER OFF"); Serial.println("STARTER OFF"); return; }
+    if (arg == "off") { purgeActive = false; setStartTargetUs(ESC_SAFE_US); applyOutputs(); sdLogEvent("STARTER OFF"); if (txRoom(13)) TX_LIT("STARTER OFF\r\n"); return; }
     long v;
     if (!argIntInRange(arg, ESC_MIN_US, ESC_MAX_US, v)) { refuse("RANGE", "starter"); return; }
     if (refuseDuringCal("starter")) return;
@@ -2152,8 +2285,8 @@ void handleCommand(String cmd) {
       valve1Cmd = false; valve2Cmd = false;
       applyOutputs();
       sdLogEvent("PUMP OFF");
-      if (wasValveOpen) Serial.println("EV:A01");
-      else Serial.println("PUMP OFF");
+      if (wasValveOpen) TX_LIT("EV:A01\r\n");
+      else if (txRoom(10)) TX_LIT("PUMP OFF\r\n");
       sendWebStatus();
       return;
     }
@@ -2176,15 +2309,18 @@ void handleCommand(String cmd) {
     if (us > ESC_SAFE_US && pumpTargetUs <= ESC_SAFE_US && ignCmd && refuseNoRotation("pump")) { sendWebStatus(); return; }
 
     setPumpTargetUs(us);
+    bool a01 = false;
     if (pumpTargetUs <= ESC_SAFE_US) {
       pumpUs = ESC_SAFE_US;
-      bool wasValveOpen = valve1Cmd || valve2Cmd;
+      a01 = valve1Cmd || valve2Cmd;
       valve1Cmd = false; valve2Cmd = false;
-      if (wasValveOpen) Serial.println("EV:A01");
     }
     applyOutputs();
+    if (a01) TX_LIT("EV:A01\r\n");
     char ev[24]; snprintf(ev, sizeof(ev), "PUMP %d", us); sdLogEvent(ev);
-    Serial.print("PUMP="); Serial.println(us); return;
+    const int k = snprintf(ev, sizeof(ev), "PUMP=%d\r\n", us);
+    if (txRoom((size_t)k)) Serial.write((const uint8_t*)ev, (size_t)k);
+    return;
   }
   if (cmd == "ign on")  {
     if (refuseDuringCal("ign on") || refuseEnergise("ign on")) { sendWebStatus(); return; }
@@ -2192,40 +2328,27 @@ void handleCommand(String cmd) {
     if (pumpTargetUs > ESC_SAFE_US && (valve1Cmd || valve2Cmd) && refuseNoRotation("ign on")) { sendWebStatus(); return; }
     ignCmd = true;  applyOutputs(); sdLogEvent("IGN ON");  Serial.println("IGN ON");  return;
   }
-  if (cmd == "ign off") { ignCmd = false; applyOutputs(); sdLogEvent("IGN OFF"); Serial.println("IGN OFF"); return; }
+  if (cmd == "ign off") { ignCmd = false; applyOutputs(); sdLogEvent("IGN OFF"); if (txRoom(9)) TX_LIT("IGN OFF\r\n"); return; }
   if (cmd == "valve1 on")  { if (refuseDuringCal("valve1 on") || refuseEnergise("valve1 on") || refuseEgtInvalid("valve1 on")) { sendWebStatus(); return; } valve1Cmd = true;  applyOutputs(); sdLogEvent("VALVE1 ON");  Serial.println("VALVE1 ON");  return; }
-  if (cmd == "valve1 off") { 
-    valve1Cmd = false; 
-    sdLogEvent("VALVE1 OFF");
-    if (!valve1Cmd && !valve2Cmd && pumpTargetUs > ESC_SAFE_US) {
-      setPumpTargetUs(ESC_SAFE_US);
-      pumpUs = ESC_SAFE_US;
-      Serial.println("EV:A02");
-    } else {
-      Serial.println("VALVE1 OFF"); 
-    }
-    applyOutputs(); sendWebStatus(); return; 
+  if (cmd == "valve1 off" || cmd == "valve2 off") {   // outputs first, then log / print
+    const bool one = cmd[5] == '1';
+    if (one) valve1Cmd = false; else valve2Cmd = false;
+    const bool a02 = !valve1Cmd && !valve2Cmd && pumpTargetUs > ESC_SAFE_US;   // last valve closed: pump off too
+    if (a02) { setPumpTargetUs(ESC_SAFE_US); pumpUs = ESC_SAFE_US; }
+    applyOutputs();
+    sdLogEvent(one ? "VALVE1 OFF" : "VALVE2 OFF");
+    if (a02) TX_LIT("EV:A02\r\n");
+    else if (txRoom(12)) Serial.write((const uint8_t*)(one ? "VALVE1 OFF\r\n" : "VALVE2 OFF\r\n"), 12);
+    sendWebStatus(); return;
   }
   if (cmd == "valve2 on")  { if (refuseDuringCal("valve2 on") || refuseEnergise("valve2 on") || refuseEgtInvalid("valve2 on")) { sendWebStatus(); return; } valve2Cmd = true;  applyOutputs(); sdLogEvent("VALVE2 ON");  Serial.println("VALVE2 ON");  return; }
-  if (cmd == "valve2 off") { 
-    valve2Cmd = false; 
-    sdLogEvent("VALVE2 OFF");
-    if (!valve1Cmd && !valve2Cmd && pumpTargetUs > ESC_SAFE_US) {
-      setPumpTargetUs(ESC_SAFE_US);
-      pumpUs = ESC_SAFE_US;
-      Serial.println("EV:A02");
-    } else {
-      Serial.println("VALVE2 OFF"); 
-    }
-    applyOutputs(); sendWebStatus(); return; 
-  }
 
   if (cmd == "esccal start") {
     if (refuseEnergise("esccal start") || refuseLive("esccal start")) return;
     escCalBegin(); return;
   }
   if (cmd == "esccal cancel" || cmd == "esccal off") {
-    if (!calCancelled) Serial.println("ESC CAL: not active.");   // when active it was cancelled above
+    if (!calCancelled && txRoom(22)) TX_LIT("ESC CAL: not active.\r\n");   // when active it was cancelled above
     return;
   }
 
@@ -2233,7 +2356,7 @@ void handleCommand(String cmd) {
     emergencyStop("CMD"); return;   // prints the single EV:A03|.. / EV:A04 line
   }
   if (cmd == "alloff" || cmd == "stop" || cmd == "off" || cmd == "shutdown") {
-    allOff("CMD"); Serial.println("EV:A05"); return;
+    allOffReport("CMD"); return;
   }
   if (cmd == "ack") {
     if (fuelOn()) { refuse("ENGINE_LIVE", "ack"); return; }
@@ -2267,7 +2390,7 @@ void handleCommand(String cmd) {
     return; 
   }
   cmdWasUnknown = true;
-  Serial.println("Unknown command. Type help");
+  TX_LIT("Unknown command. Type help\r\n");
 }
 
 // ---------------- setup / loop ----------------
@@ -2363,6 +2486,12 @@ void initButtonState() {
   btnHoldDone = true;
 }
 
+static void buttonEstop() {
+  emergencyStop("BUTTON");
+  if (txRoom(104)) TX_LIT("-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot). Hold 3 s = ALL OFF incl. starter, NO purge.\r\n");
+  sendWebStatus();
+}
+
 void updateButton() {
   uint32_t now = millis();
   bool raw = digitalRead(PIN_BUTTON);
@@ -2372,18 +2501,24 @@ void updateButton() {
     btnStable = raw;
     if (btnStable == LOW) {
       btnPressMs = now; btnHoldDone = false;
-      emergencyStop("BUTTON");
-      Serial.println("-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot).");
-      sendWebStatus();
+      buttonEstop();
     }
   }
 
   if (btnStable == LOW && !btnHoldDone && now - btnPressMs >= BTN_HOLD_MS) {
     btnHoldDone = true;
-    allOff("BUTTON");
-    Serial.println("EV:A05");
+    allOffReport("BUTTON");
     sendWebStatus();
   }
+}
+
+// The supervisor cut fuel/igniter on a press that loop() had not handled yet (stall): one normal E-STOP report
+static void buttonSupervisorCut() {
+  const uint32_t now = millis();
+  const bool raw = digitalRead(PIN_BUTTON);
+  if (btnStable == HIGH || now - btnPressMs > 200) buttonEstop();   // not already reported by updateButton()
+  if (btnStable == HIGH && raw == LOW) { btnPressMs = now; btnHoldDone = false; }
+  btnRawLast = btnStable = raw; btnRawChangeMs = now;
 }
 
 void loop() {
@@ -2403,6 +2538,7 @@ void loop() {
       tripEngine(5, d);
       supTrip = false;
     }
+    if (supBtnCut) { invalidateOutputCache(); buttonSupervisorCut(); supBtnCut = false; }
     estopHoldNow();
   }
   rpmService();
@@ -2478,9 +2614,8 @@ void loop() {
     lastStatusPrintMs = millis();
     if (rpmDetailMode) printRpmDetail();
   }
-  if (millis() - lastStatusTime > 500) {
+  if (millis() - lastStatusTime > 500 && sendWebStatus()) {   // skipped while TX is busy: retried next pass
     lastStatusTime = millis();
-    sendWebStatus(); 
     loopMaxMs = 0;
   }
 }
