@@ -308,13 +308,70 @@ void testFilter() {
       if (d.g.lastFrame().cls != EgtFrame::GOOD) rej++;
     }
     CHECKM(rej == 0, "%d real frames rejected", rej);
-    // A real > 100 C step at cold ambient is adopted after 3 agreeing frames.
+    // A real > 100 C step at cold ambient is adopted after 3 agreeing frames, and the frames after it are tracked.
     Sim j;
     j.feedN(mkFrame(100.0, 0.5), 10);
     uint8_t a = j.feed(mkFrame(260.0, 0.5)), b = j.feed(mkFrame(262.0, 0.5)), c = j.feed(mkFrame(264.0, 0.5));
     CHECKM(a == 0 && b == 0 && (c & EgtGuard::EV_SAMPLE) && j.g.lastFrame().reason == EgtFrame::R_NONE, "%d %d %d", a, b, c);
+    for (int i = 0; i < 10; i++) j.feed(mkFrame(266.0 + 2.0 * i, 0.5));
+    CHECKM(j.g.invalidFrames() == 2 && j.g.ok(j.t - P) && j.g.c() == 282.0f, "after the step: %u rejected, c %.1f",
+           j.g.invalidFrames(), j.g.c());
+    // 3 rejected frames re-baseline only if they agree with each other in TC too (within 100 C), not in CJ alone.
+    Sim m;
+    m.feedN(mkFrame(100.0, 0.5), 10);
+    m.feed(mkFrame(300.0, 0.5)); m.feed(mkFrame(500.0, 0.5)); m.feed(mkFrame(700.0, 0.5));
+    CHECK(m.g.lastFrame().cls == EgtFrame::INVALID && m.g.lastFrame().reason == EgtFrame::R_TC_STEP && m.g.invalidFrames() == 3);
     note("cold ambient: %d of %d single-bit-shifted words accepted, all with TC error <= 100 C (none at CJ >= 3 C)",
          accepted, words);
+  }
+
+  beginTest("restart: cold junction (|CJ| < 3 C), TC step check also right after a gap");
+  {
+    // CJ 0.25..2 C, fuel on at 300..600 C, a 720 ms OPEN burst, then 2 consecutive clock-slipped words (one SCK edge
+    // too many: TC doubled; or missed: TC halved) that pass the decoder: both are rejected (TC step against the last
+    // passed frame, or CJ jump), the real frames after them restart the filter; no wrong value is shown and no E02.
+    const double cjs[] = {0.25, 0.5, 1.0, 2.0};
+    const double tcs[] = {300.0, 450.0, 600.0};
+    int cases = 0, bad = 0;
+    for (double cj : cjs) for (double tc : tcs) for (int kind = 0; kind < 2; kind++) {
+      Sim s; s.fuel = true;
+      s.feedN(mkFrame(tc, cj), 30);
+      s.feedN(mkFault(EgtFrame::OPEN, cj), 6);
+      const uint32_t w = mkFrame(tc, cj), slip = kind == 0 ? (w << 1) : (w >> 1);
+      if (egtDecodeFrame(slip).cls != EgtFrame::GOOD) continue;   // caught by the decoder already
+      s.maxC = -1e9; s.minC = 1e9; cases++;
+      s.feed(slip); const uint8_t r1 = s.g.lastFrame().reason;
+      s.feed(slip); const uint8_t r2 = s.g.lastFrame().reason;
+      s.feedN(w, 8);
+      auto rejected = [](uint8_t why) { return why == EgtFrame::R_TC_STEP || why == EgtFrame::R_CJ_JUMP; };
+      const bool okCase = rejected(r1) && rejected(r2) && s.e02 == 0 && s.maxC == quant(tc) &&
+                          s.minC == quant(tc) && s.g.ok(s.t - P);
+      if (!okCase) bad++;
+      CHECKM(okCase, "CJ %.2f TC %.0f %s: reasons %d %d, shown %.1f..%.1f, E02 %u", cj, tc, kind ? ">>1" : "<<1", r1, r2,
+             s.minC, s.maxC, s.e02);
+    }
+    CHECK(cases >= 20);
+    // Cost: a real change > 100 C during the gap rejects 2 frames; the 3rd re-baselines and restarts the filter
+    // (valid with the new value 360 ms after the first good frame), then the value is tracked.
+    Sim r;
+    r.feedN(mkFrame(300.0, 1.0), 20);
+    r.feedN(mkFault(EgtFrame::OPEN, 1.0), 6);
+    const uint32_t t0 = r.t;
+    int rej = 0; uint32_t okAt = 0;
+    for (int i = 0; i < 10; i++) {
+      r.feed(mkFrame(450.0 + i, 1.0));
+      if (r.g.lastFrame().cls != EgtFrame::GOOD) rej++;
+      if (!okAt && r.g.ok(r.t - P)) okAt = r.t - P - t0;
+    }
+    CHECKM(rej == 2 && okAt == 360 && r.g.c() == 458.0f, "rejected %d, valid after %u ms, c %.1f", rej, okAt, r.g.c());
+    // A run of rejected frames longer than 600 ms is a gap like a fault burst: the next good frame restarts the filter.
+    Sim g;
+    g.feedN(mkFrame(300.0, 25.0), 10);
+    for (int i = 0; i < 6; i++) g.feed(mkFrame(300.0, i % 2 ? 45.0 : 35.0));   // CJ jumps that never agree
+    CHECK(g.g.invalidFrames() == 6 && g.g.lastFrame().reason == EgtFrame::R_CJ_JUMP);
+    CHECK(g.feed(mkFrame(300.0, 25.0)) == 0 && (g.feed(mkFrame(300.0, 25.0)) & EgtGuard::EV_SAMPLE));
+    note("cold CJ 0.25..2 C: %d cases of 2 slipped words after a 720 ms burst, %d shown wrong / E02; a real step "
+         "> 100 C during the gap: 2 frames rejected, valid after %u ms", cases, bad, okAt);
   }
 
   beginTest("ok: 600 ms timeout, stale value cleared");
@@ -371,6 +428,17 @@ void testFilter() {
       }
       if (every < 5) CHECKM(known && fabs(lastGrad - 100.0) < 1.0, "every %d: grad %.2f", every, lastGrad);
       else CHECKM(!known && isnan(lastGrad) && s.g.projected3s() == s.g.c(), "every 5: grad %.2f (2 samples within 1 s)", lastGrad);
+    }
+    // Window edge with sparse samples (good frames 500 / 510 ms apart, 100 C/s): a sample exactly 1000 ms old still
+    // counts (3 samples -> slope), one 1020 ms old does not (2 samples -> unknown), however long it runs.
+    for (uint32_t sp = 500; sp <= 510; sp += 10) {
+      EgtGuard e; bool known = false; float grad = NAN;
+      for (uint32_t k = 0; k < 20; k++) {
+        e.update(mkFrame(400.0 + 0.1 * k * sp), 1000 + k * sp, false, 800.0f, 740.0f);
+        known = e.gradientKnown(); grad = e.gradientCps();
+      }
+      if (sp == 500) CHECKM(known && fabs(grad - 100.0f) < 0.5f, "500 ms apart: grad %.2f", grad);
+      else CHECKM(!known && isnan(grad), "510 ms apart: grad %.2f", grad);
     }
     // Least squares, not a 2-point slope: samples 100,100,100,100,110 (120 ms apart) -> 16.67 C/s (2-point: 20.8).
     Sim q;
@@ -429,5 +497,11 @@ void testFilter() {
     CHECK(h.ok(5200));
     h.e03(20000, false);
     CHECK(!h.ok(5120u + 100u));                                    // == 2^32 ms later on a wrapped clock
+    // A gap seen by e03() is remembered: a frame 2^32 ms later restarts the filter (nothing is mixed with the old
+    // window).
+    EgtGuard q;
+    for (uint32_t tt = 5000; tt <= 5480; tt += P) q.update(mkFrame(300.0), tt, false, 800, 740);
+    q.e03(20000, false);
+    CHECK(q.update(mkFrame(300.0), 5600u, false, 800, 740) == 0 && (q.update(mkFrame(300.0), 5720u, false, 800, 740) & EgtGuard::EV_SAMPLE));
   }
 }

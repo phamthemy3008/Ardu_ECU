@@ -360,15 +360,29 @@ void testTrips() {
       }
       CHECKM(first > 0 && first <= 2600, "2 good + %d faults: E03 %u ms after fuel on", n - 2, first);
     }
-    // 1 good read of 3 (EGT never shown invalid): E03.
-    {
-      EgtGuard g; bool any = false;
+    // 1 good read of 3 (EGT never shown invalid): E03. INVALID words (DO open 0xFFFFFFFF, DO stuck 0x0) count as bad
+    // reads exactly like FAULT frames.
+    for (int kind = 0; kind < 3; kind++) {
+      const uint32_t bad = kind == 0 ? mkFault(EgtFrame::OPEN) : kind == 1 ? 0xFFFFFFFFu : 0u;
+      EgtGuard g; bool any = false, alwaysOk = true;
       for (int k = 0; k < 60; k++) {
         uint32_t t = 10000 + (uint32_t)k * P;
-        g.update(k < 5 || k % 3 == 0 ? mkFrame(500.0) : mkFault(EgtFrame::OPEN), t, k >= 5, 800.0f, 740.0f);
+        g.update(k < 5 || k % 3 == 0 ? mkFrame(500.0) : bad, t, k >= 5, 800.0f, 740.0f);
+        if (k >= 5) alwaysOk &= g.ok(t);
         any |= g.e03(t, k >= 5);
       }
-      CHECK(any);
+      CHECKM(any && alwaysOk, "bad word %08x: E03 %d, EGT always valid %d", bad, any, alwaysOk);
+      CHECK(strcmp(g.faultText(), kind == 0 ? "OPEN" : "SPI/WIRING") == 0);
+    }
+    // The fault text follows the newest bad frame: an INVALID word after OPEN frames reads "SPI/WIRING".
+    {
+      EgtGuard g; uint32_t t = 10000;
+      for (int i = 0; i < 3; i++, t += P) g.update(mkFault(EgtFrame::OPEN), t, true, 800.0f, 740.0f);
+      CHECK(strcmp(g.faultText(), "OPEN") == 0);
+      g.update(0xFFFFFFFFu, t, true, 800.0f, 740.0f); t += P;
+      CHECK(strcmp(g.faultText(), "SPI/WIRING") == 0);
+      g.update(mkFault(EgtFrame::SHORT_GND | EgtFrame::SHORT_VCC), t, true, 800.0f, 740.0f);
+      CHECK(strcmp(g.faultText(), "SHORT_GND SHORT_VCC") == 0);
     }
     // Exact alternation (12 of 24) for 60 s: no E03 (E02 works on the good half, see the intermittent-fault test).
     {
@@ -401,5 +415,87 @@ void testTrips() {
     }
     note("2 good + 4..11 fault reads (EGT valid 41..100 %% of the time): E03 within 2.6 s of fuel on; 300 random bursty "
          "patterns match the reference model (%d tripped)", trips);
+  }
+
+  beginTest("E03: no confirmed sample for 1800 ms with fuel on");
+  {
+    // Loose connector at 120 ms reads: 5 bad reads (> 600 ms: the filter restarts), then good frames H L H L H H with
+    // L 400 C low. Each cycle ends in one provisional sample (shown valid, over the limit, cannot complete E02) and
+    // never in a confirmed one; bad reads stay below 13 of 24 and the EGT is never invalid for 1000 ms. E03 trips
+    // 1800 ms after the last confirmed sample, with the FAULT text "UNCONFIRMED". Same with INVALID words.
+    // runPattern: 25 good reads at 700 C, then pat (one character per read: H = hi, L = lo, F = badWord) every 120 ms;
+    // fuel on from fuelFromMs; e03() every 10 ms; stops at the first E03.
+    struct Run { uint32_t lastConf = 0, first = 0, invMax = 0; int maxBad = 0, e02 = 0; bool shownOver = false; };
+    auto runPattern = [](const char* pat, uint32_t badWord, double hi, double lo, uint32_t fuelFromMs) {
+      Run r; EgtGuard g; const size_t n = strlen(pat); size_t k = 0; uint32_t win = 0, okAt = 10000;
+      for (uint32_t t = 10000; t < 30000 && !r.first; t += 10) {
+        const bool fuel = t >= fuelFromMs;
+        if ((t - 10000) % P == 0) {
+          const bool steady = t < 13000;                            // 25 good reads at 700 C (confirmed) first
+          const char s = steady ? 'S' : pat[k++ % n];
+          const uint32_t raw = s == 'S' ? mkFrame(700.0) : s == 'H' ? mkFrame(hi) : s == 'L' ? mkFrame(lo) : badWord;
+          if (g.update(raw, t, fuel, 800.0f, 740.0f) & EgtGuard::EV_E02) r.e02++;
+          if (steady) r.lastConf = t;
+          win = ((win << 1) | (s == 'F' ? 1u : 0u)) & 0xFFFFFFu;
+          r.maxBad = std::max(r.maxBad, __builtin_popcount(win));
+        }
+        if (g.ok(t)) { okAt = t; r.shownOver |= g.c() > 800.0f; } else r.invMax = std::max(r.invMax, t - okAt);
+        if (g.e03(t, fuel)) {
+          r.first = t;
+          CHECKM(strcmp(g.e03Text(), "UNCONFIRMED") == 0, "E03 text %s", g.e03Text());
+          CHECK(strcmp(g.faultText(), badWord == mkFault(EgtFrame::OPEN) ? "OPEN" : "SPI/WIRING") == 0);
+        }
+      }
+      return r;
+    };
+    const uint32_t badWords[] = {mkFault(EgtFrame::OPEN), 0xFFFFFFFFu, 0u};
+    for (uint32_t bw : badWords) {
+      Run r = runPattern("FFFFFHLHLHH", bw, 900.0, 500.0, 10000);
+      CHECKM(r.first == r.lastConf + 1800, "bad word %08x: E03 at last confirmed + %d ms", bw, (int)(r.first - r.lastConf));
+      CHECKM(r.e02 == 0 && r.shownOver && r.maxBad < 13 && r.invMax < 1000, "e02 %d shown over %d bad %d/24 invalid %u ms",
+             r.e02, r.shownOver, r.maxBad, r.invMax);
+    }
+    // Fuel goes on while the pattern runs (nothing confirmed for seconds): E03 1800 ms after fuel on, not earlier.
+    Run f = runPattern("FFFFFHLHLHH", mkFault(EgtFrame::OPEN), 900.0, 500.0, 15000);
+    CHECKM(f.first == 15000 + 1800, "fuel on at 15000: E03 at %u", f.first);
+    // One more agreeing frame per cycle gives a confirmed sample every 1440 ms: no E03 for 17 s (the other rules
+    // do not trip either: 10 of 24 bad reads, 720 ms invalid at most).
+    Run c = runPattern("FFFFFHLHLHHH", mkFault(EgtFrame::OPEN), 500.0, 100.0, 10000);
+    CHECKM(c.first == 0 && c.e02 == 0, "confirmed every 1440 ms: E03 at %u", c.first);
+
+    // Fuel interruption restarts the 1800 ms; fuel off clears the trip and its text.
+    EgtGuard g; uint32_t t = 10000, first = 0;
+    for (; t < 13000; t += P) g.update(mkFrame(700.0), t, true, 800.0f, 740.0f);
+    const uint32_t lastConf = t - P;
+    for (uint32_t tt = t; tt < t + 5000 && !first; tt += 10) {
+      const bool fuel = !(tt >= lastConf + 1000 && tt < lastConf + 1050);
+      if ((tt - t) % P == 0) {
+        const char s = "FFFFFHLHLHH"[(tt - t) / P % 11];
+        g.update(s == 'F' ? mkFault(EgtFrame::OPEN) : mkFrame(s == 'H' ? 700.0 : 300.0), tt, fuel, 800.0f, 740.0f);
+      }
+      if (g.e03(tt, fuel)) first = tt;
+    }
+    CHECKM(first == lastConf + 1050 + 1800, "after a fuel interruption: E03 at last confirmed + %u", first - lastConf);
+    CHECK(!g.e03(first + 10, false) && strcmp(g.e03Text(), "OPEN") == 0);
+
+    // Another rule that trips first keeps its own text: TC unplugged, fuel on -> E03 after 1000 ms with "OPEN", and
+    // the text stays "OPEN" after 1800 ms.
+    EgtGuard u; first = 0;
+    for (uint32_t tt = 0; tt <= 2500; tt += 10) {
+      if (tt % P == 0) u.update(mkFault(EgtFrame::OPEN), 50000 + tt, true, 800.0f, 740.0f);
+      if (u.e03(50000 + tt, true) && !first) first = tt;
+    }
+    CHECKM(first == 1000 && strcmp(u.e03Text(), "OPEN") == 0, "unplugged: E03 at +%u, text %s", first, u.e03Text());
+
+    // Healthy sensor with fuel on across a millis() wrap: never E03.
+    EgtGuard w; bool any = false;
+    for (uint32_t i = 0; i < 6000; i++) {                          // 60 s, wraps after ~20 s
+      const uint32_t tt = 0xFFFFFFFFu - 20000u + i * 10u;
+      if (i % 12 == 0) w.update(mkFrame(600.0), tt, true, 800.0f, 740.0f);
+      any |= w.e03(tt, true);
+    }
+    CHECK(!any);
+    note("loose-connector pattern FFFFFHLHLHH at 900/500 C (EGT shown valid > 800 C, E02 never completes): E03 "
+         "1800 ms after the last confirmed sample (OPEN, 0xFFFFFFFF, 0x0 words); confirmed every 1440 ms: no E03");
   }
 }

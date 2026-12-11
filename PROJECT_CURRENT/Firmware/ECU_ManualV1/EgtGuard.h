@@ -14,6 +14,8 @@
 //   float g.projected3s()      c + 3 * gradient, or c when the gradient is unknown; NAN when no valid sample
 //   const char* g.faultText()  why EGT is invalid: "OPEN"/"SHORT_GND"/"SHORT_VCC" (space-joined) or "SPI/WIRING"
 //   bool  g.e03(nowMs, fuelOn) call EVERY loop(): E03 condition (see below); stays true until fuelOn is false
+//   const char* g.e03Text()    FAULT= text for the E03 report: "UNCONFIRMED" when the no-confirmed-sample rule tripped,
+//                              else faultText()
 //   uint32_t g.goodFrames() / faultFrames() / invalidFrames()   frame counters since reset()
 //   const EgtFrame& g.lastFrame()   last decoded frame (diagnostics: raw, tcC, cjC)
 // Glitch gate: median of the last 3 good frames removes one wrong frame with one sample of lag and passes any monotonic
@@ -23,11 +25,12 @@
 // median is < 1800 ms old (360 ms with every read good).
 // Frame check: a frame whose cold junction moves more than min(4, 0.5 + 0.25*|ref|) C from the median of the last 3
 // (ref) is rejected as bit-shifted; with |ref| < 3 C a shift barely moves the CJ, so there a TC step > 100 C against the
-// previous good frame (< 600 ms old) is rejected too. 3 consecutive rejected frames that agree re-baseline.
+// last passed frame is rejected too (also after a gap). 3 consecutive rejected frames that agree re-baseline.
 // E02: fuelOn, the current sample is over and at least 2 of the last 3 samples were over ("over" = c > egtMaxC or
 // (c > 100 and projected3s > pegtMaxC)); every 2nd sample reading low cannot hide a hot engine. Votes count with fuel off.
 // E03: fuelOn and (!ok() for >= 1000 ms, or more than half (>= 13) of the last 24 reads (2.9 s) since fuel came on
-// were FAULT/INVALID frames). Exact alternation (12 of 24) does not trip: E02 still works on the good half.
+// were FAULT/INVALID frames, or no CONFIRMED sample for >= 1800 ms since fuel came on: restart samples that never get
+// confirmed cannot complete E02). Exact alternation (12 of 24) does not trip: E02 still works on the good half.
 // Limits: pass validated values; a non-finite limit falls back to 800 C / 740 C. Frames read faster than 100 ms
 // abort the MAX31855 conversion (CS low stops it): keep the 120 ms period.
 #ifndef EGT_GUARD_H
@@ -117,15 +120,18 @@ struct EgtOverTemp {
 
 // ---------------- E03 timer: call every loop ----------------
 struct EgtInvalidTimer {
-  bool active = false, fired = false;
+  bool active = false, fired = false, unconfirmed = false;  // unconfirmed: only the no-confirmed-sample rule tripped
   uint32_t sinceMs = 0;
-  void reset() { active = false; fired = false; sinceMs = 0; }
-  // badReads = FAULT/INVALID reads among the last 24 since fuel came on
-  bool poll(uint32_t nowMs, bool fuelOn, bool egtOk, uint8_t badReads) {
+  void reset() { active = false; fired = false; unconfirmed = false; sinceMs = 0; }
+  // badReads = FAULT/INVALID reads among the last 24 since fuel came on; noConfirmed = no confirmed sample for 1800 ms
+  bool poll(uint32_t nowMs, bool fuelOn, bool egtOk, uint8_t badReads, bool noConfirmed = false) {
     if (!fuelOn) { reset(); return false; }
     if (egtOk) active = false;
     else if (!active) { active = true; sinceMs = nowMs; }
-    if ((active && (uint32_t)(nowMs - sinceMs) >= 1000u) || badReads >= 13) fired = true;  // latched while fuel on
+    if (!fired) {                                                    // latched while fuel on
+      fired = (active && (uint32_t)(nowMs - sinceMs) >= 1000u) || badReads >= 13;
+      if (!fired && noConfirmed) fired = unconfirmed = true;
+    }
     return fired;
   }
 };
@@ -136,6 +142,7 @@ class EgtGuard {
   enum : uint8_t { EV_SAMPLE = 1, EV_E02 = 2 };
   static const uint32_t STALE_MS = 600;      // ok window and restart gap
   static const uint32_t GRAD_WIN_MS = 1000;  // gradient window
+  static const uint32_t NO_CONF_MS = 1800;   // E03: fuel on without a confirmed sample
   static const uint32_t READ_WIN_MASK = 0xFFFFFFu;  // E03 read window: last 24 reads
 
   void reset() { *this = EgtGuard(); }
@@ -169,7 +176,7 @@ class EgtGuard {
       out = med3(win_[0], win_[1], win_[2]);
       confirmed = true;
     }
-    if (confirmed) { pushHist(out, nowMs); gradOk_ = lsqSlope(nowMs, grad_); }
+    if (confirmed) { pushHist(out, nowMs); gradOk_ = lsqSlope(nowMs, grad_); noConfFromMs_ = nowMs; }
     else gradOk_ = false;
     c_ = out; proj_ = gradOk_ ? out + 3.0f * grad_ : out;
     sampleMs_ = nowMs; hasSample_ = true;
@@ -185,10 +192,13 @@ class EgtGuard {
   bool e03(uint32_t nowMs, bool fuelOn) {
     expire(nowMs);
     if (!fuelOn) readBits_ = 0;  // only reads made while fuel is on count
+    if (!fuelOn || !fuelWas_) noConfFromMs_ = nowMs;  // = later of fuel-on and the newest confirmed sample
+    fuelWas_ = fuelOn;
     uint8_t bad = 0;
     for (uint32_t b = readBits_; b; b &= b - 1u) bad++;
-    return it_.poll(nowMs, fuelOn, ok(nowMs), bad);
+    return it_.poll(nowMs, fuelOn, ok(nowMs), bad, fuelOn && (uint32_t)(nowMs - noConfFromMs_) >= NO_CONF_MS);
   }
+  const char* e03Text() const { return it_.unconfirmed ? "UNCONFIRMED" : faultText(); }
   const char* faultText() const {
     static const char* const k[8] = {"SPI/WIRING", "OPEN", "SHORT_GND", "OPEN SHORT_GND", "SHORT_VCC",
                                      "OPEN SHORT_VCC", "SHORT_GND SHORT_VCC", "OPEN SHORT_GND SHORT_VCC"};
@@ -222,7 +232,7 @@ class EgtGuard {
       float tol = 0.5f + 0.25f * fabsf(ref);
       if (tol > 4.0f) tol = 4.0f;
       bool cjBad = fabsf(f.cjC - ref) > tol;
-      bool tcBad = fabsf(ref) < 3.0f && haveGood_ && !gapSeen_ && fabsf(f.tcC - lastTc_) > 100.0f;  // no gap
+      bool tcBad = fabsf(ref) < 3.0f && haveGood_ && fabsf(f.tcC - lastTc_) > 100.0f;  // also right after a gap
       if (cjBad || tcBad) {
         if (candN_ > 0 && fabsf(f.cjC - candCj_) <= tol && fabsf(f.tcC - candTc_) <= 100.0f) candN_++;
         else candN_ = 1;
@@ -270,10 +280,10 @@ class EgtGuard {
   float histC_[5] = {0, 0, 0, 0, 0};
   uint32_t histT_[5] = {0, 0, 0, 0, 0};
   float c_ = 0.0f, grad_ = 0.0f, proj_ = 0.0f, candCj_ = 0.0f, candTc_ = 0.0f, lastTc_ = 0.0f;
-  uint32_t sampleMs_ = 0, lastGoodMs_ = 0, readBits_ = 0;
+  uint32_t sampleMs_ = 0, lastGoodMs_ = 0, readBits_ = 0, noConfFromMs_ = 0;
   uint32_t goodN_ = 0, faultN_ = 0, invalidN_ = 0;
   uint8_t nWin_ = 0, nCj_ = 0, candN_ = 0, nHist_ = 0, badText_ = 0;
-  bool primed_ = false, haveGood_ = false, gapSeen_ = false, hasSample_ = false, gradOk_ = false;
+  bool primed_ = false, haveGood_ = false, gapSeen_ = false, hasSample_ = false, gradOk_ = false, fuelWas_ = false;
 };
 
 #endif  // EGT_GUARD_H
