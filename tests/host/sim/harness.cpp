@@ -52,6 +52,8 @@ std::vector<SimHttpReq> simHttpReqs;
 bool HTTPClient::simFollowedRedirect = false;
 int simHttpUpdateFlashed = 0, simHttpUpdateTimeoutMs = 0;
 bool simHttpUpdateReboot = true;
+UpdateClass Update;
+int simUpdateForceErr = 0, simUpdateBytesWritten = 0; bool simUpdateStall = false; uint64_t simUpdateStallUs = 0;
 uint32_t simFreeSketchSpace = 1310720;
 std::string simSketchMd5 = "0123456789abcdef0123456789abcdef";
 EspClass ESP;
@@ -508,8 +510,10 @@ static const Scenario scenarios[] = {
   {"tel_tail",                sc_telemetry_tail,       "WEB_DATA appended keys in final order in several states"},
   {"tel_single_write",        sc_tel_single_write,     "WEB_DATA/status: one UART write per line, strict grammar, every state (boot..WiFi time-out)"},
   {"tel_config_build",        sc_tel_config_build,     "CONFIG_DATA grammar + BUILD, EV:BOOT BUILD, MD5 read once with outputs safe, unknown = 00000000"},
-  {"tel_sd_priority",         sc_tel_sd_priority,      "SD queue full: EVENT rows keep 7 reserved slots, drops counted, SD=-, sdstatus"},
+  {"tel_sd_priority",         sc_tel_sd_priority,      "SD queue full: EVENT rows keep 7 slots, the last 4 only trip/E-STOP/ACK/BOOT; drops counted, SD=-, sdstatus"},
+  {"tel_refuse_flood",        sc_tel_refuse_flood,     "refusal SD rows: first per reason+keyword per second + one REPEAT row; estop row always written"},
   {"tel_sd_remount",          sc_tel_sd_remount,       "SD write failures -> unmount, re-mount every 10 s, resume (same/new card), SD=- meanwhile"},
+  {"tel_sd_swap",             sc_tel_sd_swap,          "re-mount: own file continued; another card (same-named old file / every name used) -> new file / separator + header"},
   {"tel_logidx",              sc_tel_logidx,           "log index in NVS: survives reboots, skips existing files, gaps, wrap, full, no full scan"},
   {"tel_estop_rows",          sc_tel_estop_rows,       "E-stop / all-off SD rows: cause + outputs before the cut; EV row before the ERR row"},
   {"tel_event_rows",          sc_tel_event_rows,       "trip, refusal, boot and ack SD EVENT rows; long event text keeps 15 columns"},
@@ -522,7 +526,7 @@ static const Scenario scenarios[] = {
   {"cmd_stop_bad_crc",        sc_cmd_stop_bad_crc,     "STOP commands with a wrong/mangled CRC accepted"},
   {"cmd_nonstop_bad_crc",     sc_cmd_nonstop_bad_crc,  "non-STOP lines with a wrong CRC dropped; '#'+non-hex parsed strictly"},
   {"cmd_rx_limits",           sc_cmd_rx_limits,        "255-char limit, overflow drop, 250 ms partial line, CR LF, non-printable bytes, hb silent"},
-  {"cmd_rx_rescue",           sc_cmd_rx_rescue,        "control byte in a line: the STOP after it runs once (pump/status/estop merged), CRC-valid glitch line runs"},
+  {"cmd_rx_rescue",           sc_cmd_rx_rescue,        "control byte in a line: the STOP after the last one (else before the first) runs once, CRC-valid glitch line runs"},
   {"cmd_link_fuel",           sc_cmd_link_fuel,        "hb arms; hb/CRC lines feed; loss with fuel on -> ERR:E04 + latch + EV:LINK|DISARMED"},
   {"cmd_link_idle",           sc_cmd_link_idle,        "loss with nothing on -> only a disarm; starter alone -> E04, starter kept"},
   {"cmd_link_timeout",        sc_cmd_link_timeout,     "set linktimeout range, 0 disables, custom timeout, NVS 'linkto'"},
@@ -538,10 +542,14 @@ static const Scenario scenarios[] = {
   {"cmd_wrap",                sc_cmd_wrap,             "millis() wrap: checksum mode, link watchdog, esccal hold, NVS save gap"},
   {"ota_check_answers",       sc_ota_check_answers,    "ota check: 304/200+MD5/no MD5/30x/text/404/-1... -> EV:OTA_*, only new firmware is pending"},
   {"ota_https_verified",      sc_ota_https_verified,   "https via CA bundle (never setInsecure), time-outs, no redirects, client lifetime; http warns; bad URL"},
-  {"ota_url_typo",            sc_ota_url_typo,         "old default URL typo (Adru_ECU) from NVS / set ota url corrected with a CFG notice"},
+  {"ota_url_typo",            sc_ota_url_typo,         "old repository default URLs from NVS / file -> empty with one notice; empty URL: no auto check, NO_URL"},
   {"ota_update",              sc_ota_update,           "ota confirm: success reboots; every failure keeps the firmware with one EV:OTA_ERR|<reason>"},
+  {"ota_update_unverified",   sc_ota_update_unverified, "confirm after an unverified check; Updater errors -> NETWORK/FLASH/TOO_BIG/NOT_FIRMWARE; checked MD5 enforced"},
+  {"ota_stall",               sc_ota_stall,            "download whose connection goes silent: NETWORK within ~2 min (http) / ~30 s (https)"},
   {"ota_refusals",            sc_ota_refusals,         "check/confirm refused while live; confirm refused EGT invalid/hot unless force"},
-  {"ota_auto_check",          sc_ota_auto_check,       "automatic check once per boot, never while live at WiFi connect"},
+  {"ota_auto_check",          sc_ota_auto_check,       "automatic check once per boot: only stopped, EGT valid <= 100 C, after power-on/software reset; no x-MD5 -> NO_MD5"},
+  {"wifi_connect",            sc_wifi_connect,         "connected line on every association; driver retries off after the connect time-out"},
+  {"wifi_scan",               sc_wifi_scan,            "WIFISCAN: SSID bytes % | , control and non-ASCII as %XX, one write, capped, NONE"},
   {"ota_pending_window",      sc_ota_pending_window,   "30 s confirm window (also across the millis wrap), URL change / ota cancel"},
   {"ota_block_wdt",           sc_ota_block_wdt,        "12 s check / 20 s download: no TWDT trip, stale lines dropped, STOP runs"},
   {"egt_boot",                sc_egt_boot,             "EGT pins set up before the first frame, frames >= 100 ms apart, first valid EGT <= 0.5 s; DO open at boot"},
@@ -569,6 +577,7 @@ static const Scenario scenarios[] = {
   {"rpm_rpmdetail",           sc_rpm_rpmdetail,        "rpmdetail line + on/off, rpmreset, rpmcal no-op, rpmlearn removed, help"},
   {"rpm_tone_rest",           sc_rpm_tone_rest,        "2.6 kHz tone at rest: UNTRUSTED, NO_ROTATION, W08 rate limits, W07, never qualified"},
   {"rpm_tone_e06",            sc_rpm_tone_e06,         "2.8 kHz tone (168k) with fuel -> ERR:E06"},
+  {"rpm_tone_recorded",       sc_rpm_tone_recorded,    "recorded bench interference: at rest never trusted + W08; with fuel E06 above the limit; SD row RNOISE"},
   {"rpm_asym_ppr2",           sc_rpm_asym_ppr2,        "asymmetric ppr-2 train: AMBIG, SIG=LOST, RPM=0; E06 at the true limit"},
   {"rpm_chatter",             sc_rpm_chatter,          "comparator chatter ppr 1: CHATTER, VALID, RNOISE=WARN"},
   {"rpm_duty10",              sc_rpm_duty10,           "duty 10 % ramp into over-speed on a qualified engine: E06 or E07, never unprotected"},

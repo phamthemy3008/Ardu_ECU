@@ -16,6 +16,7 @@ class File {
   File() {}
   operator bool() const { return ok; }
   int available() { return ok ? (int)(sdFiles[path].size() - pos) : 0; }
+  size_t size() { return ok ? sdFiles[path].size() : 0; }
   String readStringUntil(char t) {
     std::string& d = sdFiles[path]; std::string r;
     while (pos < d.size()) { char c = d[pos++]; if (c == t) break; r += c; }

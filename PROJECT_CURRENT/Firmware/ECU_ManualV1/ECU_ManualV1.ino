@@ -52,7 +52,7 @@ void allOff(const char* cause);
 bool sendWebStatus();
 bool sdLogEvent(const char* evt);
 void applyOutputs();
-void tripEngine(uint8_t code, const char* detail);
+void tripEngine(uint8_t code, const char* detail, const char* sdMore = "");
 bool fuelOn();
 bool tripFuelOn();
 bool engineLive();
@@ -381,6 +381,7 @@ static bool rxLineStale = false;    // line has bytes that arrived during a bloc
 static char rxSeg[24];              // text after the last non-printable byte (STOP rescue)
 static uint8_t rxSegLen = 0;
 static bool rxSegOver = false;
+static uint16_t rxFirstLen = 0;     // text length before the first non-printable byte (second STOP rescue)
 static uint32_t rxLastByteMs = 0, rxLastPollMs = 0;
 static int rxStaleBytes = 0;        // pending UART bytes that arrived during a blocking operation
 static bool csSeen = false;         // checksum mode: a valid CRC line was seen at csLastMs
@@ -553,7 +554,7 @@ static bool rxDispatch(char* s, size_t n, bool stale, bool stopOnly) {
   return !cmdWasUnknown;
 }
 
-static void rxResetLine() { rxLen = 0; rxOverflow = false; rxSawCtl = false; rxLineStale = false; rxSegLen = 0; rxSegOver = false; }
+static void rxResetLine() { rxLen = 0; rxOverflow = false; rxSawCtl = false; rxLineStale = false; rxSegLen = 0; rxSegOver = false; rxFirstLen = 0; }
 
 // Bytes pending now (and a partial line) arrived while the loop was blocked: only STOP commands may run from them.
 void rxMarkStale() {
@@ -566,6 +567,8 @@ void rxSetupDone() { rxMarkStale(); rxLastPollMs = millis(); }
 static void rxLine() {
   uint32_t t0 = millis();
   bool stale = rxLineStale, lineStop = false;
+  char pre[24]; size_t preLen = 0;              // text before the first control byte (dispatch may change rxBuf)
+  if (rxSawCtl && rxFirstLen && rxFirstLen < sizeof(pre)) { preLen = rxFirstLen; memcpy(pre, rxBuf, preLen); }
   if (rxOverflow) { if (txRoom(26)) TX_LIT("-> [RX OVERFLOW DROPPED]\r\n"); }
   else if (rxLen) {
     size_t sl = rxLen;
@@ -574,8 +577,12 @@ static void rxLine() {
     rxDispatch(rxBuf, rxLen, stale, false);
   }
   // A control byte splits the line: a STOP command after the last one runs whatever happened to the text before it
-  // (not when the whole line already was a STOP command: one action, one EV line)
-  if (!lineStop && rxSawCtl && rxSegLen && !rxSegOver) rxDispatch(rxSeg, rxSegLen, stale, true);
+  // (not when the whole line already was a STOP command: one action, one EV line). Otherwise a STOP command before the
+  // first control byte runs. At most one STOP per line; text between control bytes is ignored.
+  if (!lineStop && rxSawCtl) {
+    const bool done = rxSegLen && !rxSegOver && rxDispatch(rxSeg, rxSegLen, stale, true);
+    if (!done && preLen) rxDispatch(pre, preLen, stale, true);
+  }
   rxResetLine();
   if (millis() - t0 > RX_STALE_GAP_MS) rxStaleBytes = Serial.available();   // buffered while the command blocked
 }
@@ -606,7 +613,7 @@ void processSerialRx() {
     if (rxStaleBytes > 0) { rxStaleBytes--; rxLineStale = true; }
     if (b == '\n') { rxLine(); continue; }
     if (b == '\r') continue;
-    if (b < 32 || b > 126) { rxSawCtl = true; rxSegLen = 0; rxSegOver = false; continue; }
+    if (b < 32 || b > 126) { if (!rxSawCtl) rxFirstLen = rxLen; rxSawCtl = true; rxSegLen = 0; rxSegOver = false; continue; }
     if (rxLen < RX_MAX_LINE) rxBuf[rxLen++] = (char)b; else rxOverflow = true;
     if (rxSegLen < sizeof(rxSeg) - 1) rxSeg[rxSegLen++] = (char)b; else rxSegOver = true;
   }
@@ -663,7 +670,9 @@ void rpmService() {
   if (e06 && !rpmE06Was) {
     char d[40];
     snprintf(d, sizeof(d), "RPM=%ld|LIMIT=%ld", rpmL(rpmV2.tripRpm()), rpmL(rpmV2.maxRpm()));
-    tripEngine(6, d);
+    char n[24];                                        // SD row only: was the value trusted (interference or shaft)
+    snprintf(n, sizeof(n), "RNOISE=%s", rpmV2.noiseName());
+    tripEngine(6, d, n);
   }
   if (e07 && !rpmE07Was) {
     char d[40];
@@ -750,6 +759,7 @@ void connectWifi() {
   }
   Serial.printf("WIFI: Connecting to '%s'...\n", wifiSsid);
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);       // off again after a connect time-out
   WiFi.begin(wifiSsid, wifiPass);
   wifiConnecting = true;
   wifiConnectStartMs = millis();
@@ -760,6 +770,7 @@ void updateWifiConnect() {
   if (!wifiConnecting || WiFi.status() == WL_CONNECTED) return;
   if (millis() - wifiConnectStartMs < WIFI_CONNECT_TIMEOUT_MS) return;
   wifiConnecting = false;
+  WiFi.setAutoReconnect(false);      // a late "reconnectable" driver event must not restart the retries
   WiFi.disconnect(false, false, 0);
   Serial.println("WIFI: connect timeout");
   sendWebStatus();
@@ -796,9 +807,11 @@ void validateConfig(const char* src) {
   if (pumpStepUs < 1 || pumpStepUs > 100)   { pumpStepUs = CFG_DEF_STEP_US;  cfgNotice(src, "pumpstep", "invalid -> default", CFG_DEF_STEP_US); }
   if (!linkTimeoutValid((long)linkTimeoutMs)) { linkTimeoutMs = LINK_TO_DEF_MS; cfgNotice(src, "linktimeout", "invalid -> default", LINK_TO_DEF_MS); }
   wifiSsid[sizeof(wifiSsid) - 1] = '\0'; wifiPass[sizeof(wifiPass) - 1] = '\0'; otaUrl[sizeof(otaUrl) - 1] = '\0';
-  char* typo = strstr(otaUrl, "/Adru_ECU/");   // repository name typo of the old default URL (saved in NVS by older firmware)
-  if (typo && strncmp(otaUrl, "https://raw.githubusercontent.com/", 34) == 0) {
-    memcpy(typo + 1, "Ardu", 4); cfgNotice(src, "otaurl", "repository name Adru_ECU -> Ardu_ECU");
+  // Earlier default URLs (repository file host, also with the old name typo) saved in NVS / an exported file: that host
+  // sends neither x-MD5 nor 304, so the ECU cannot tell its file from the running one -> no URL
+  if (strcmp(src, "set") != 0 && strncmp(otaUrl, "https://raw.githubusercontent.com/", 34) == 0 &&
+      (strstr(otaUrl, "/Adru_ECU/") || strstr(otaUrl, "/Ardu_ECU/"))) {
+    otaUrl[0] = '\0'; cfgNotice(src, "otaurl", "old repository default -> empty (set ota url <your server>)");
   }
   rpmApplyConfig();   // the RPM module always runs the validated config
 }
@@ -970,26 +983,51 @@ bool loadConfigFromSd() {
 }
 
 // ---------------- WiFi / OTA ----------------
-// HTTP(S) OTA: "ota check" (or once per boot when WiFi first connects while nothing runs) asks the server whether it has
-// other firmware; "ota confirm" within 30 s flashes it. HTTPS is verified against the IDF root CA bundle, redirects are
-// never followed (a login page is not firmware), every network step has a time-out.
+// HTTP(S) OTA: "ota check" (or once per boot when WiFi first connects on a cold, stopped engine) asks the server whether
+// it has other firmware; "ota confirm" within 30 s flashes it - only the file the check reported when the server sent its
+// x-MD5. HTTPS is verified against the IDF root CA bundle, redirects are never followed (a login page is not firmware),
+// every network step has a time-out.
 extern const uint8_t ecuCaBundleStart[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t ecuCaBundleEnd[]   asm("_binary_x509_crt_bundle_end");
 static const int32_t  OTA_CONNECT_MS = 3000;     // TCP connect
 static const uint32_t OTA_TLS_S      = 8;        // TLS handshake (seconds)
 static const uint16_t OTA_READ_MS    = 5000;     // waiting for response data
 static const uint32_t OTA_PENDING_MS = 30000;    // confirmation window after a check found new firmware
+static const uint32_t OTA_STALL_MS   = 250;      // plain http download: wait per read (core retries 300 x, + 100 ms each)
 
-char otaUrl[192] = "https://raw.githubusercontent.com/phamthemy3008/Ardu_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin";
+char otaUrl[192] = "";                           // no default: the server must send x-MD5 / 304 (set ota url <url>)
 bool otaBootCheckDone = false;
 bool otaUpdatePending = false;
 uint32_t otaNoticeStartMs = 0;
+static char otaPendingMd5[33] = "";              // x-MD5 of the pending file ("" = UNVERIFIED check)
+static char otaPendingUrl[sizeof(otaUrl)];       // URL the pending file was found at
+static char otaGotMd5[33];                       // x-MD5 of the confirm answer
+static volatile uint8_t otaStartFail = 0;        // confirm after a verified check: 1 = answer without x-MD5, 2 = other x-MD5
 
-// One readable line + one EV line per check / update attempt
+// One readable line (only with TX room) + one EV line per check / update attempt, in one write
 static void otaResult(const char* ev, const char* msg) {
-  Serial.print("HTTP OTA: "); Serial.println(msg);
-  Serial.println(ev);
+  char b[300];
+  int n = snprintf(b, sizeof(b), "HTTP OTA: %s\r\n", msg);
+  if (n >= (int)sizeof(b) - 48 || !txRoom((size_t)n + strlen(ev) + 2)) n = 0;
+  n += snprintf(b + n, sizeof(b) - (size_t)n, "%s\r\n", ev);
+  Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
   sdLogEvent(ev);
+}
+
+// "HTTP OTA: <a><b>" in one write, only with TX room (informational)
+static void otaSay(const char* a, const char* b = "") {
+  char t[240];
+  const int n = snprintf(t, sizeof(t), "HTTP OTA: %s%s\r\n", a, b);
+  if (n > 0 && n < (int)sizeof(t) && txRoom((size_t)n)) Serial.write((const uint8_t*)t, (size_t)n);
+}
+
+// A pending update belongs to the URL it was found at: any change of otaUrl (set ota url/host, loadcfg) cancels it
+static void otaCancelOnUrlChange() {
+  if (!otaUpdatePending || strcmp(otaUrl, otaPendingUrl) == 0) return;
+  otaUpdatePending = false;
+  if (txRoom(52)) TX_LIT("HTTP OTA: pending update canceled (URL changed).\r\n");
+  TX_LIT("EV:OTA_CANCELED\r\n");
+  sendWebStatus();
 }
 
 // WiFi up and a usable URL; returns 1 = https, 0 = http, -1 = not possible (already reported)
@@ -998,7 +1036,7 @@ static int otaPrecheck() {
   if (otaUrl[0] == '\0') { otaResult("EV:OTA_ERR|NO_URL", "OTA URL empty (set ota url <url>)."); return -1; }
   if (strncmp(otaUrl, "https://", 8) == 0) return 1;
   if (strncmp(otaUrl, "http://", 7) == 0) {
-    Serial.println("HTTP OTA: WARNING - plain http:// URL, the server cannot be authenticated. Prefer https://");
+    otaSay("WARNING - plain http:// URL, the server cannot be authenticated. Prefer https://");
     return 0;
   }
   otaResult("EV:OTA_ERR|BAD_URL", "OTA URL must start with https:// or http://");
@@ -1024,11 +1062,13 @@ static bool isMd5Hex(const String& s) {
 }
 
 // Check only: one GET with x-ESP32-sketch-md5 (a server that knows the MD5 answers 304), headers read, body not downloaded.
-void checkHttpOta() {
+// automatic (boot check): a file without x-MD5 is not offered (it may be the running or an OLDER build).
+void checkHttpOta(bool automatic) {
   otaUpdatePending = false;                    // the newest answer decides
   int scheme = otaPrecheck();
   if (scheme < 0) return;
-  Serial.print("HTTP OTA: checking "); Serial.println(otaUrl);
+  otaPendingMd5[0] = '\0';
+  otaSay("checking ", otaUrl);
   String own = ESP.getSketchMD5();             // computed once, cached by the core
   int code, len;
   String md5, ctype;
@@ -1075,13 +1115,18 @@ void checkHttpOta() {
     } else if ((uint32_t)len > ESP.getFreeSketchSpace()) {
       snprintf(msg, sizeof(msg), "file of %d bytes does not fit the OTA slot - no update.", len);
       otaResult("EV:OTA_ERR|TOO_BIG", msg);
+    } else if (md5.length() == 0 && automatic) {
+      otaResult("EV:OTA_ERR|NO_MD5", "server sent no x-MD5 - cannot tell its file from the running firmware (may be OLDER), "
+                "nothing offered. Send 'ota check' to see it anyway.");
     } else {
-      bool verified = md5.length() > 0;
+      bool verified = md5.length() > 0;        // 32 hex digits (checked above)
       if (verified) snprintf(msg, sizeof(msg), "NEW firmware on the server (%d bytes, MD5 %s). Send 'ota confirm' within 30 s "
                              "(engine stopped, EGT valid and <= 100 C).", len, md5.c_str());
       else snprintf(msg, sizeof(msg), "NEW firmware on the server (%d bytes) - UNVERIFIED: no x-MD5 from the server. "
                     "Send 'ota confirm' within 30 s (engine stopped, EGT valid and <= 100 C).", len);
       otaResult(verified ? "EV:OTA_NEW_VER" : "EV:OTA_NEW_VER|UNVERIFIED", msg);
+      snprintf(otaPendingMd5, sizeof(otaPendingMd5), "%s", md5.c_str());
+      memcpy(otaPendingUrl, otaUrl, sizeof(otaUrl));
       otaUpdatePending = true;
       otaNoticeStartMs = millis();
       sendWebStatus();
@@ -1100,30 +1145,34 @@ void checkHttpOta() {
 static const char* otaUpdateErrToken(int e, bool redirected) {
   if (e == HTTP_UE_SERVER_WRONG_HTTP_CODE && redirected) return "REDIRECT";
   switch (e) {
-    case HTTP_UE_BIN_VERIFY_HEADER_FAILED: return "NOT_FIRMWARE";   // first byte is not the ESP image magic (e.g. a web page)
+    case HTTP_UE_BIN_VERIFY_HEADER_FAILED:                         // first byte is not the ESP image magic (e.g. a web page)
+    case HTTP_UE_BIN_FOR_WRONG_FLASH: case UPDATE_ERROR_MAGIC_BYTE: return "NOT_FIRMWARE";
     case HTTP_UE_SERVER_FAULTY_MD5:        return "BAD_MD5";
     case UPDATE_ERROR_MD5:                 return "MD5_MISMATCH";
     case HTTP_UE_SERVER_NOT_REPORT_SIZE:   return "NO_SIZE";
-    case HTTP_UE_TOO_LESS_SPACE:           return "TOO_BIG";
+    case HTTP_UE_TOO_LESS_SPACE: case UPDATE_ERROR_SPACE: case UPDATE_ERROR_SIZE: return "TOO_BIG";
     case HTTP_UE_SERVER_FILE_NOT_FOUND:    return "HTTP_404";
     case HTTP_UE_SERVER_FORBIDDEN:         return "HTTP_403";
     case HTTP_UE_SERVER_WRONG_HTTP_CODE:   return "HTTP_CODE";
+    case UPDATE_ERROR_STREAM: case UPDATE_ERROR_ABORT: return "NETWORK";   // download stalled / ended early
     default: break;
   }
-  return (e < 0 && e > -100) ? "NETWORK" : "FLASH";
+  return (e < 0 && e > -100) ? "NETWORK" : "FLASH";               // FLASH: write / erase / read / activate
 }
 
-// Called by "ota confirm" (engine not live). The library enforces the server's x-MD5 and the image checks; the running
-// firmware stays unchanged unless the whole image was written and verified.
+// Called by "ota confirm" (engine not live). After a verified check only the checked file is flashed (its MD5 is enforced;
+// an answer without that x-MD5 is refused before anything is written); the running firmware stays unchanged unless the
+// whole image was written and verified.
 void performHttpOtaUpdate() {
   int scheme = otaPrecheck();
   if (scheme < 0) return;
   allOff("OTA");
-  Serial.print("HTTP OTA: outputs safe - downloading and flashing "); Serial.println(otaUrl);
+  otaSay("outputs safe - downloading and flashing ", otaUrl);
   t_httpUpdate_return ret;
   int err;
   bool redirected;
   String errText;
+  otaStartFail = 0; otaGotMd5[0] = '\0';
   {
     LoopWdtPause wdtPause;
     WiFiClientSecure tls; WiFiClient plain;    // declared before http: destroyed after it
@@ -1133,16 +1182,38 @@ void performHttpOtaUpdate() {
     if (!http.begin(otaClient(scheme == 1, tls, plain), otaUrl)) { otaResult("EV:OTA_ERR|BAD_URL", "cannot parse the OTA URL."); return; }
     upd.rebootOnUpdate(false);
     upd.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    if (otaPendingMd5[0]) upd.setMD5sum(otaPendingMd5);   // Update.end() accepts only the checked file
+    // Headers read, nothing downloaded yet (same task): a dead plain connection now ends after 300 x (OTA_STALL_MS +
+    // 100 ms) instead of 300 x 5.1 s; the answer must carry the checked x-MD5.
+    upd.onStart([&http, &plain]() {
+      plain.setTimeout(OTA_STALL_MS);
+      String m = http.header("x-MD5"); m.trim();
+      snprintf(otaGotMd5, sizeof(otaGotMd5), "%s", m.c_str());
+      if (otaPendingMd5[0]) otaStartFail = m.length() == 0 ? 1 : (strcasecmp(m.c_str(), otaPendingMd5) != 0 ? 2 : 0);
+    });
+    // First progress call comes from HTTPUpdate before writeStream(): an abort here writes nothing. Captures nothing
+    // (the Updater keeps this callback after the update).
+    upd.onProgress([](int done, int) { if (done == 0 && otaStartFail) Update.abort(); });
     ret = upd.update(http);
     err = upd.getLastError();
     errText = upd.getLastErrorString();
     redirected = http.getLocation().length() > 0;
   }
+  const uint8_t refused = otaStartFail;
+  otaStartFail = 0;
   if (ret == HTTP_UPDATE_OK) {
-    Serial.println("HTTP OTA: SUCCESS - new firmware written and verified. Rebooting...");
+    char b[120];
+    const int n = snprintf(b, sizeof(b), "HTTP OTA: SUCCESS - new firmware written and verified (MD5 %s). Rebooting...\r\n",
+                           otaPendingMd5[0] ? otaPendingMd5 : otaGotMd5[0] ? otaGotMd5 : "none, image checks only");
+    if (txRoom((size_t)n)) Serial.write((const uint8_t*)b, (size_t)n);
     sdLogEvent("OTA_UPDATED");
     delay(200);                                // let the SD task write the event
     ESP.restart();                             // shutdown hook forces every output low
+    return;
+  }
+  if (refused) {
+    if (refused == 1) otaResult("EV:OTA_ERR|NO_MD5", "update FAILED (server sent no x-MD5 now - send ota check again) - running firmware unchanged.");
+    else otaResult("EV:OTA_ERR|CHANGED", "update FAILED (server offers another file than the checked one - send ota check again) - running firmware unchanged.");
     return;
   }
   if (ret == HTTP_UPDATE_NO_UPDATES) { otaResult("EV:OTA_NO_NEW_VER", "server says the running firmware is current - nothing flashed."); return; }
@@ -1153,6 +1224,7 @@ void performHttpOtaUpdate() {
 }
 
 void updateOtaNotice() {
+  otaCancelOnUrlChange();
   if (!otaUpdatePending) return;
 
   uint32_t elapsed = millis() - otaNoticeStartMs;
@@ -1225,12 +1297,15 @@ void updateArduinoOta() {
 // ---------------- SD logging (writer task on Core 0) ----------------
 // loop() builds every CSV row and queues it; the SD task is the only writer of the log file and never prints.
 // EVENT rows have priority: a DATA row is queued only while >= SD_DATA_MIN_FREE slots are free and the card is not
-// failed; a row that cannot be queued is counted (sdDroppedRows). A failed write is retried; after SD_MAX_CONSEC_FAIL
-// failures in a row the card is unmounted and a re-mount is tried every SD_REMOUNT_MS. Logging then resumes in the
-// same file (with a header if the file is new on that card), starting with the row that failed.
+// failed; the last SD_PRIO_SLOTS free slots take only trip, E-STOP / all-off, ACK and BOOT rows; a row that cannot be
+// queued is counted (sdDroppedRows). A failed write is retried; after SD_MAX_CONSEC_FAIL
+// failures in a row the card is unmounted and a re-mount is tried every SD_REMOUNT_MS. Logging then resumes, starting
+// with the row that failed, in the same file if it is this boot's (it exists and holds at least what this boot wrote),
+// else in a new file with a header. When every log name is used, /ECU999.CSV gets a separator line and the header.
 static const char* const SD_CSV_HEADER = "ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip";
+static const char* const SD_CSV_SEPARATOR = "# ---- next log (all 1000 log names used) ----";
 static const uint32_t SD_LOG_PERIOD_MS = 500;        // DATA row every 500 ms
-static const uint8_t  SD_QUEUE_SIZE = 32, SD_DATA_MIN_FREE = 8, SD_MAX_CONSEC_FAIL = 5;
+static const uint8_t  SD_QUEUE_SIZE = 32, SD_DATA_MIN_FREE = 8, SD_PRIO_SLOTS = 4, SD_MAX_CONSEC_FAIL = 5;
 static const uint32_t SD_RETRY_MS = 100, SD_REMOUNT_MS = 10000;
 static const uint16_t SD_LOG_SLOTS = 1000;           // /ECU000.CSV .. /ECU999.CSV
 static const uint16_t SD_PROBE_FILES = 8;            // slots tried from the NVS index before a binary search
@@ -1255,6 +1330,23 @@ static SdLogMsg sdRow;                               // row being written, kept 
 static bool sdRowHeld = false;
 static bool sdRemounted = false;                     // re-mounted after a failure, no row written since
 static uint8_t sdConsecFail = 0;
+static int16_t sdSlot = -1;                          // slot of sdLogPath (-1 = every name used: /ECU999.CSV)
+static uint32_t sdBootBytes = 0;                     // bytes this boot wrote to sdLogPath
+static int sdPickLogSlot(uint16_t start);
+static void sdLogName(uint16_t i);
+
+// Card mutex held: start the log file of `slot` (separator first when every name is used) with the header
+static bool sdStartFile(int slot) {
+  sdSlot = (int16_t)slot;
+  sdLogName(slot >= 0 ? (uint16_t)slot : SD_LOG_SLOTS - 1);
+  File f = SD.open(sdLogPath, FILE_APPEND);
+  if (!f) { sdBootBytes = 0; return false; }
+  const size_t sep = slot >= 0 ? 0 : f.println(SD_CSV_SEPARATOR);
+  const size_t hdr = f.println(SD_CSV_HEADER);
+  f.close();
+  sdBootBytes = (uint32_t)(sep + hdr);
+  return hdr > 0;
+}
 
 // 1 = written, 0 = card error, -1 = bus busy (config I/O holds the card)
 static int sdWriteLine(const char* line) {
@@ -1262,7 +1354,7 @@ static int sdWriteLine(const char* line) {
   int ok = 0;
   if (sdMounted) {
     File f = SD.open(sdLogPath, FILE_APPEND);
-    if (f) { ok = f.println(line) > 0; f.close(); }
+    if (f) { const size_t w = f.println(line); ok = w > 0; f.close(); sdBootBytes += (uint32_t)w; }
   }
   xSemaphoreGive(sdMutex);
   return ok;
@@ -1272,10 +1364,11 @@ static bool sdRemount() {
   if (xSemaphoreTake(sdMutex, pdMS_TO_TICKS(500)) != pdTRUE) return false;
   sdMounted = false;
   bool ok = mountSd(true);
-  if (ok && !SD.exists(sdLogPath)) {                 // another card: the file starts with a header
-    File f = SD.open(sdLogPath, FILE_APPEND);
-    ok = false;
-    if (f) { ok = f.println(SD_CSV_HEADER) > 0; f.close(); }
+  if (ok) {
+    File f = SD.open(sdLogPath, FILE_READ);
+    const bool own = f && f.size() >= sdBootBytes;    // this boot's file (the same card back)
+    if (f) f.close();
+    if (!own) ok = sdStartFile(sdPickLogSlot(sdSlot >= 0 ? (uint16_t)sdSlot : 0));   // another card: new file
   }
   xSemaphoreGive(sdMutex);
   return ok;
@@ -1342,17 +1435,44 @@ static void sdCsvRow(char* out, size_t cap, bool event, const char* text) {
 
 static bool sdDrop() { sdDroppedRows++; sdDropRecent = true; sdLastDropMs = millis(); return false; }
 
-// loop task only. Returns true if the row was queued.
-static bool sdQueueRow(bool event, const char* text) {
+// loop task only. Returns true if the row was queued. prio: trip / E-STOP / all-off / ACK / BOOT row.
+static bool sdQueueRow(bool event, const char* text, bool prio = false) {
   if (sdQueue == NULL || !sdLoggingEnabled) return false;
   const unsigned freeSlots = (unsigned)uxQueueSpacesAvailable(sdQueue);
-  if (event ? freeSlots == 0 : (freeSlots < SD_DATA_MIN_FREE || sdLogState == SDL_FAIL)) return sdDrop();
+  const unsigned need = !event ? SD_DATA_MIN_FREE : prio ? 1u : SD_PRIO_SLOTS + 1u;
+  if (freeSlots < need || (!event && sdLogState == SDL_FAIL)) return sdDrop();
   static SdLogMsg m;                                 // kept off the loop stack
   sdCsvRow(m.line, sizeof(m.line), event, text);
   return xQueueSend(sdQueue, &m, 0) == pdTRUE || sdDrop();
 }
 
 bool sdLogEvent(const char* msg) { return msg != NULL && sdQueueRow(true, msg); }
+static bool sdLogPrio(const char* msg) { return sdQueueRow(true, msg, true); }
+
+// Refusal rows: the first per reason + keyword per second; the repeats of that second become one row
+// "REFUSED <reason> <keyword> REPEAT=<n>" when the second is over (refusals of fuel commands stay in the log).
+struct SdRefuseRow {
+  char row[64]; uint32_t ms; uint16_t n;            // row as refuse() builds it (char[64])
+  void flush() {                                     // the count row of the repeats, if any
+    if (!n) return;
+    char b[80];
+    snprintf(b, sizeof(b), "%s REPEAT=%u", row, (unsigned)n);
+    n = 0;
+    sdLogEvent(b);
+  }
+};
+static SdRefuseRow sdRefRows[4];
+static void sdLogRefusal(const char* row) {
+  const uint32_t now = millis();
+  SdRefuseRow* r = NULL;
+  for (SdRefuseRow& e : sdRefRows) if (strcmp(e.row, row) == 0) { r = &e; break; }
+  if (r && now - r->ms < 1000) { if (r->n < 0xFFFF) r->n++; return; }
+  if (!r) { r = &sdRefRows[0]; for (SdRefuseRow& e : sdRefRows) if (now - e.ms > now - r->ms || !e.row[0]) r = &e; }
+  r->flush();
+  snprintf(r->row, sizeof(r->row), "%s", row);
+  r->ms = now;
+  sdLogEvent(row);
+}
 
 // SD= in telemetry: OK = logger running, writes succeed, no row lost in the last 2 s; OFF = "set sdlog off";
 // - = no card / not started / failing / rows being dropped
@@ -1379,6 +1499,7 @@ void updateSdTelemetry() {
   }
   if (sdQueue == NULL || !sdLoggingEnabled) return;
   const uint32_t now = millis();
+  for (SdRefuseRow& r : sdRefRows) if (r.n && now - r.ms >= 1000) r.flush();
   if (now - lastSdTelemetryMs < SD_LOG_PERIOD_MS) return;
   lastSdTelemetryMs = now;
   sdQueueRow(false, "");
@@ -1416,9 +1537,7 @@ void initSdLogging() {
     slot = sdPickLogSlot(start);
     if (slot >= 0) preferences.putUShort("logidx", (uint16_t)((slot + 1) % SD_LOG_SLOTS));
     preferences.end();
-    sdLogName(slot >= 0 ? (uint16_t)slot : SD_LOG_SLOTS - 1);   // every slot used: append to /ECU999.CSV
-    File f = SD.open(sdLogPath, FILE_APPEND);
-    if (f) { fileOk = slot < 0 || f.println(SD_CSV_HEADER) > 0; f.close(); }
+    fileOk = sdStartFile(slot);                      // every slot used: separator + header appended to /ECU999.CSV
   }
   xSemaphoreGive(sdMutex);
   if (!mounted) { Serial.println("SD LOG: card not available. ECU continues without SD logging."); return; }
@@ -1433,7 +1552,7 @@ void initSdLogging() {
   }
   if (fileOk) { Serial.print("SD LOG: OK (Async Core 0) file="); Serial.println(sdLogPath); }
   else Serial.printf("SD LOG: cannot write %s - re-mount tried every 10 s.\n", sdLogPath);
-  sdLogEvent(slot >= 0 ? "BOOT SD_LOG_READY" : "BOOT SD_LOG_READY (slots full)");
+  sdLogPrio(slot >= 0 ? "BOOT SD_LOG_READY" : "BOOT SD_LOG_READY (slots full)");
 }
 
 void printSdStatus() {
@@ -1526,7 +1645,7 @@ void emergencyStop(const char* cause) {
   Serial.println(ev);
   char row[96];
   snprintf(row, sizeof(row), "%s|CAUSE=%s|PUMP=%d|IGN=%d|V1=%d|V2=%d", ev, cause, pumpWas, (int)ignWas, (int)v1Was, (int)v2Was);
-  sdLogEvent(row);
+  sdLogPrio(row);
 }
 
 // cause: "CMD", "BUTTON" or "OTA". The caller prints EV:A05 (OTA does not).
@@ -1541,7 +1660,7 @@ void allOff(const char* cause) {
   purgeActive = false;
   applyOutputs();
   startEstopHold();
-  sdLogEvent(row);
+  sdLogPrio(row);
 }
 
 // ALL-OFF with its EV:A05 line; while the engine may be hot one warning line follows (nothing cools it now)
@@ -1560,7 +1679,8 @@ void allOffReport(const char* cause) {
 // A different cause while a trip is latched (fuel is already off): one EV:TRIP2|E0n line + SD row per code and latch
 // episode, TRIP= unchanged, no side effect except: link loss (E04) arms the purge timer of a running starter.
 static uint8_t trip2Logged = 0;   // bit n: E0n already reported as EV:TRIP2 in this latch episode
-void tripEngine(uint8_t code, const char* detail) {
+// sdMore: extra fields for the SD row only (the ERR line keeps its format)
+void tripEngine(uint8_t code, const char* detail, const char* sdMore) {
   if (tripCode != 0 && code != tripCode) {
     if (code == 4 && startTargetUs > ESC_SAFE_US) purgeArm();   // link lost: an unattended starter is bounded
     const uint8_t bit = (uint8_t)(1u << (code & 7u));
@@ -1570,7 +1690,7 @@ void tripEngine(uint8_t code, const char* detail) {
       snprintf(ev, sizeof(ev), "EV:TRIP2|E%02u", (unsigned)code);
       snprintf(row, sizeof(row), "%s|%s", ev, detail);
       Serial.println(ev);
-      sdLogEvent(row);
+      sdLogPrio(row);
     }
     return;
   }
@@ -1579,9 +1699,10 @@ void tripEngine(uint8_t code, const char* detail) {
   snprintf(cause, sizeof(cause), "E%02u", (unsigned)code);
   emergencyStop(cause);
   char line[96];
-  snprintf(line, sizeof(line), "ERR:E%02u|%s", (unsigned)code, detail);
+  const int n = snprintf(line, sizeof(line), "ERR:E%02u|%s", (unsigned)code, detail);
   Serial.println(line);
-  sdLogEvent(line);
+  if (sdMore[0] && n > 0 && (size_t)n < sizeof(line) - 1) snprintf(line + n, sizeof(line) - (size_t)n, "|%s", sdMore);
+  sdLogPrio(line);
   sendWebStatus();
 }
 
@@ -1625,11 +1746,14 @@ void refuse(const char* reason, const char* kw) {
   const int n = snprintf(b, sizeof(b), "ERR:REFUSED|%s|%s\r\n", reason, kw);
   Serial.write((const uint8_t*)b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
   snprintf(b, sizeof(b), "REFUSED %s %s", reason, kw);
-  sdLogEvent(b);
+  sdLogRefusal(b);
 }
 
 // Commands that add fuel/ignition are refused while a trip is latched or during the estop hold.
 bool refuseEnergise(const char* kw) {
+#if ECU_ENABLE_ARDUINO_OTA
+  if (otaBusy) { refuse("OTA_BUSY", kw); return true; }   // network upload: loop() keeps every output off
+#endif
   if (tripCode != 0) { refuse("TRIP_LATCHED", kw); return true; }
   if (estopHoldNow()) { refuse("ESTOP_HOLD", kw); return true; }
   return false;
@@ -1851,7 +1975,7 @@ static const char HELP_TEXT[] =
     "esccal start | esccal cancel -> both ESCs 2000 us for 5 s, then 1000 us\r\n"
     "savecfg -> NVS + export /ECUCFG.TXT (no WiFi password) | loadcfg -> import /ECUCFG.TXT to RAM + NVS\r\n"
     "set wifi <ssid> <password> | set wifi \"<ssid>\" <password> | set wifi off | wifi scan\r\n"
-    "ota check | ota confirm [force] (30 s window; force skips the EGT check) | ota cancel | set ota url <url>\r\n"
+    "ota check [force] | ota confirm [force] (30 s window; force skips the EGT check) | ota cancel | set ota url <url>\r\n"
 #if ECU_ENABLE_ARDUINO_OTA
     "set ota on|off -> ArduinoOTA network upload (bench build, password)\r\n"
 #endif
@@ -2194,25 +2318,23 @@ void handleCommand(String cmd) {
     return;
   }
 
-  if (cmd == "ota check" || cmd == "set ota check" || cmd == "check ota") {
-    if (refuseLive("ota check")) return;
-    Serial.println("HTTP OTA: Manual check requested by user...");
-    checkHttpOta();
-    return;
-  }
-  if (cmd == "ota confirm" || cmd == "set ota confirm" || cmd == "ota confirm force" || cmd == "set ota confirm force") {
-    if (refuseLive("ota confirm")) return;
+  // ota check / ota confirm [force]: both block loop() for seconds. Refused while live; with the EGT invalid or above
+  // 100 C refused unless "force" (the operator may need the cooling purge meanwhile).
+  const bool otaChk = cmd == "ota check" || cmd == "set ota check" || cmd == "check ota" || cmd == "ota check force" || cmd == "set ota check force";
+  if (otaChk || cmd == "ota confirm" || cmd == "set ota confirm" || cmd == "ota confirm force" || cmd == "set ota confirm force") {
+    const char* kw = otaChk ? "ota check" : "ota confirm";
+    if (refuseLive(kw)) return;
     if (!cmd.endsWith(" force")) {   // "force" skips only the EGT check, never the live check
       egtRefresh();
-      if (!egt.ok) { refuse("EGT_INVALID", "ota confirm"); return; }
-      if (egt.c > 100.0f) { refuse("ENGINE_HOT", "ota confirm"); return; }
+      if (!egt.ok) { refuse("EGT_INVALID", kw); return; }
+      if (egt.c > 100.0f) { refuse("ENGINE_HOT", kw); return; }
     }
-    if (!otaUpdatePending) {
-      Serial.println("HTTP OTA: No update pending to confirm.");
-      return;
-    }
+    if (otaChk) { otaSay("Manual check requested by user..."); checkHttpOta(false); return; }
+    otaCancelOnUrlChange();
+    if (!otaUrl[0]) { otaResult("EV:OTA_ERR|NO_URL", "OTA URL empty (set ota url <url>)."); return; }
+    if (!otaUpdatePending) { otaSay("No update pending to confirm."); return; }
     otaUpdatePending = false;
-    Serial.println("HTTP OTA: User CONFIRMED! Starting update...");
+    otaSay("User CONFIRMED! Starting update...");
     performHttpOtaUpdate();
     return;
   }
@@ -2251,11 +2373,7 @@ void handleCommand(String cmd) {
     if (h.length() >= sizeof(otaUrl)) { refuse("RANGE", kw); return; }
     if (h.length() > 0) {
       h.toCharArray(otaUrl, sizeof(otaUrl));
-      if (otaUpdatePending) {                   // the pending update was found at the old URL
-        otaUpdatePending = false;
-        Serial.println("HTTP OTA: pending update canceled (URL changed).");
-        Serial.println("EV:OTA_CANCELED");
-      }
+      otaCancelOnUrlChange();                   // a pending update was found at the old URL
       configChanged("set");
       Serial.println("HTTP OTA: Host URL set to -> " + String(otaUrl));
       sendWebConfig();
@@ -2271,6 +2389,9 @@ void handleCommand(String cmd) {
     if (!argIntInRange(arg, ESC_MIN_US, ESC_MAX_US, v)) { refuse("RANGE", "starter"); return; }
     if (refuseDuringCal("starter")) return;
     int us = (int)v;
+#if ECU_ENABLE_ARDUINO_OTA
+    if (us > ESC_SAFE_US && otaBusy) { refuse("OTA_BUSY", "starter"); return; }
+#endif
     purgeActive = false;
     setStartTargetUs(us); applyOutputs();
     char ev[24]; snprintf(ev, sizeof(ev), "STARTER %d", us); sdLogEvent(ev);
@@ -2366,7 +2487,7 @@ void handleCommand(String cmd) {
     tripCode = 0; trip2Logged = 0;
     rpmV2.clearTrips();
     Serial.println(ev);
-    sdLogEvent(ev);
+    sdLogPrio(ev);
     sendWebStatus();
     return;
   }
@@ -2462,7 +2583,7 @@ void setup() {
   char boot[80];
   snprintf(boot, sizeof(boot), "EV:BOOT|RST=%s|VER=%s|PROTO=2|BUILD=%s", resetReasonName(), ECU_FW_VERSION, buildId);
   Serial.println(boot);
-  sdLogEvent(boot);
+  sdLogPrio(boot);
 
   initButtonState();
   rxSetupDone();
@@ -2521,6 +2642,35 @@ static void buttonSupervisorCut() {
   btnRawLast = btnStable = raw; btnRawChangeMs = now;
 }
 
+// "wifi scan" result: one line in one write, "WIFISCAN: <ssid>,<rssi>,<OPEN|SEC>|..." (as many networks as fit tline).
+// SSID bytes '%', '|', ',', < 0x20 and > 0x7e are sent as %XX (upper-case hex): a network name cannot start a protocol
+// line or break the list. Written only with TX room (the scan result is kept until then).
+static void updateWifiScan() {
+  const int res = WiFi.scanComplete();
+  if (res < 0 && millis() - wifiScanStartMs <= 10000) return;   // still scanning
+  LineBuf& t = tline;
+  t.n = 0; t.add("WIFISCAN: ");
+  for (int i = 0; i < res; ++i) {
+    char e[112]; size_t k = 0;
+    const String ssid = WiFi.SSID(i);
+    for (unsigned int j = 0; j < ssid.length() && j < 32; j++) {
+      const uint8_t c = (uint8_t)ssid[j];
+      if (c == '%' || c == '|' || c == ',' || c < 0x20 || c > 0x7e) k += (size_t)snprintf(e + k, sizeof(e) - k, "%%%02X", c);
+      else e[k++] = (char)c;
+    }
+    k += (size_t)snprintf(e + k, sizeof(e) - k, ",%d,%s", (int)WiFi.RSSI(i), WiFi.encryptionType(i) == 0 ? "OPEN" : "SEC");
+    if (t.n + k + 3 >= sizeof(t.b)) break;   // keep the line within the buffer
+    if (i) t.b[t.n++] = '|';
+    memcpy(t.b + t.n, e, k); t.n += k;
+  }
+  if (res <= 0) t.add("NONE");
+  t.add("\r\n");
+  if (!txRoom(t.n)) { t.n = 0; return; }   // tried again next pass
+  t.send();
+  wifiScanRequested = false;
+  WiFi.scanDelete();
+}
+
 void loop() {
   {
     uint32_t now = millis();
@@ -2546,45 +2696,28 @@ void loop() {
   updateLink();
   updateButton();
 
-  if (wifiScanRequested) {
-    int scanRes = WiFi.scanComplete();
-    if (scanRes >= 0) {
-      wifiScanRequested = false;
-      if (scanRes == 0) {
-        Serial.println("WIFISCAN: NONE");
-      } else {
-        Serial.print("WIFISCAN: ");
-        for (int i = 0; i < scanRes; ++i) {
-          if (i > 0) Serial.print("|");
-          Serial.print(WiFi.SSID(i));
-          Serial.print(",");
-          Serial.print(WiFi.RSSI(i));
-          Serial.print(",");
-          Serial.print(WiFi.encryptionType(i) == 0 ? "OPEN" : "SEC");
-        }
-        Serial.println();
-      }
-      WiFi.scanDelete();
-    } else if (millis() - wifiScanStartMs > 10000) {
-      wifiScanRequested = false;
-      Serial.println("WIFISCAN: NONE");
-      WiFi.scanDelete();
-    }
-  }
+  if (wifiScanRequested) updateWifiScan();
 
   updateWifiConnect();
-  if (WiFi.status() == WL_CONNECTED) {
-    if (wifiConnecting) {
-      wifiConnecting = false;
-      Serial.print("WIFI: Connected! Local IP: ");
-      Serial.println(WiFi.localIP());
-      sendWebStatus();
-    }
-    if (!otaBootCheckDone) {   // once per boot, never from a running engine (blocking network call)
-      otaBootCheckDone = true;
-      if (engineLive()) Serial.println("HTTP OTA: automatic check skipped (engine live) - send 'ota check' when stopped.");
-      else { Serial.println("HTTP OTA: automatic check after WiFi connect..."); checkHttpOta(); }
-    }
+  static bool wifiUp = false;
+  const bool up = WiFi.status() == WL_CONNECTED;
+  if (up && !wifiUp) {                       // every transition to connected (also a late association)
+    wifiConnecting = false;
+    char b[48]; const IPAddress ip = WiFi.localIP();
+    const int n = snprintf(b, sizeof(b), "WIFI: Connected! Local IP: %u.%u.%u.%u\r\n", ip[0], ip[1], ip[2], ip[3]);
+    if (txRoom((size_t)n)) Serial.write((const uint8_t*)b, (size_t)n);
+    sendWebStatus();
+  }
+  wifiUp = up;
+  if (up && !otaBootCheckDone) {             // once per boot, only cold and stopped (blocking network call), never deferred
+    otaBootCheckDone = true;
+    egtRefresh();
+    const esp_reset_reason_t rr = esp_reset_reason();
+    const char* why = engineLive() ? "engine live" : !egt.ok ? "EGT invalid" : egt.c > 100.0f ? "EGT > 100 C"
+                    : (rr != ESP_RST_POWERON && rr != ESP_RST_SW) ? "abnormal reset" : NULL;
+    if (!otaUrl[0]) otaSay("no OTA URL set - automatic check skipped.");
+    else if (why) { char b[96]; snprintf(b, sizeof(b), "automatic check skipped (%s) - send ota check when cold.", why); otaSay(b); }
+    else { otaSay("automatic check after WiFi connect..."); checkHttpOta(true); }
   }
 
   updateOtaNotice();

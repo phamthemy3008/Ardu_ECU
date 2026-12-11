@@ -16,6 +16,7 @@ struct SimHttpAnswer {
   int size = -1;                                   // Content-Length (-1 = not sent)
   uint8_t firstByte = 0xE9;                        // first body byte (ESP image magic)
   bool flashMd5Mismatch = false;                   // the downloaded image does not match the x-MD5 (Update.end fails)
+  std::string fileMd5;                             // MD5 of the image served ("" = equal to its x-MD5 header)
 };
 // What the firmware asked for (recorded at GET time)
 struct SimHttpReq {
@@ -70,6 +71,7 @@ class HTTPClient {
     r.connectMs = connectMs; r.readMs = readMs; r.follow = follow; r.http10 = http10; r.wdtSubscribed = simLoopWdtSubscribed;
     simHttpReqs.push_back(r);
     simHttpGets++; simHttpGetWdtSubscribed = simLoopWdtSubscribed;
+    if (cl && clientAlive()) cl->streamTimeoutMs = (unsigned long)readMs;   // core: _client->setTimeout(_tcpTimeout) at connect
     if (simHttpGetHook) simHttpGetHook();
     got.clear(); size = -1; location = String("");
     const SimHttpAnswer& a = simHttpAnswer;
@@ -82,6 +84,7 @@ class HTTPClient {
     return a.code;
   }
   int getSize() { return size; }
+  WiFiClient* simClient() { return clientAlive() ? cl : nullptr; }
   String header(const char* name) { std::string v = simHdr(got, name); return String(v); }
   const String& getLocation() { return location; }
   void end() { if (cl) { cl->stop(); cl = nullptr; } }

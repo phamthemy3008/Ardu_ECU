@@ -101,8 +101,7 @@ static void sc_ota_check_answers() {
 // ---- https: verified client (CA bundle, never setInsecure), time-outs, no redirects, client outlives HTTPClient; http warns ----
 static void sc_ota_https_verified() {
   boot();
-  CHECK(strstr(otaUrl, "/Ardu_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin") != nullptr && strstr(otaUrl, "Adru") == nullptr &&
-        starts(otaUrl, "https://"), "default URL: https, repository name spelled Ardu_ECU");
+  CHECK(otaUrl[0] == '\0', "no default URL ('%s')", otaUrl);
   strcpy(otaUrl, SIM_OTA_URL); waitEgtOk(); runMs(100);
   answer(304); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
   CHECK(simHttpReqs.size() == 1, "one request (%zu)", simHttpReqs.size());
@@ -156,19 +155,35 @@ static void sc_ota_https_verified() {
   });
 }
 
-// ---- the default URL typo saved in NVS / imported by older firmware is corrected (exact host + path segment only) ----
+// ---- earlier repository default URLs (also with the name typo) from NVS / an imported file become "" with one notice ----
 static void sc_ota_url_typo() {
-  std::string def = otaUrl, typo = def; size_t p = typo.find("/Ardu_ECU/"); typo.replace(p, 10, "/Adru_ECU/");
-  subCase("NVS holds the old default URL", [&] {
-    nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = typo;
+  const std::string tail = "_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin";
+  const std::string typo = "https://raw.githubusercontent.com/someone/Adru" + tail, raw = "https://raw.githubusercontent.com/someone/Ardu" + tail;
+  for (const std::string& u : {typo, raw}) subCase("NVS holds " + u, [&u] {
+    nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = u; nvsStore["wifissid"] = "BootNet"; nvsStore["wifipass"] = "pw12345678";
     boot();
-    CHECK(std::string(otaUrl) == def && hasLine(0, "CFG(NVS): otaurl repository name Adru_ECU -> Ardu_ECU"), "fixed in RAM with a notice ('%s')", otaUrl);
+    CHECK(otaUrl[0] == '\0' && countSince(0, "CFG(NVS): otaurl old repository default -> empty (set ota url <your server>)") == 1,
+          "emptied in RAM with one notice ('%s')", otaUrl);
+    runMs(1500);
+    CHECK(nvsStore["otaurl"] == "" && countSince(0, "NVS: Saved") == 1, "written back once");
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; runMs(100);
+    CHECK(simHttpGets == 0 && hasLine(m, "HTTP OTA: no OTA URL set - automatic check skipped.") && countSince(m, "EV:OTA") == 0,
+          "automatic check skipped with one informational line, no EV, no window");
+    m = lines.size(); cmd("ota check");
+    CHECK(oneEv(m, "EV:OTA_ERR|NO_URL") && simHttpGets == 0, "ota check -> NO_URL");
+    m = lines.size(); cmd("ota confirm");
+    CHECK(oneEv(m, "EV:OTA_ERR|NO_URL") && simHttpUpdates == 0, "ota confirm -> NO_URL");
   });
-  subCase("set ota url with the typo, other hosts untouched", [&] {
+  subCase("loadcfg of an exported file with the old default", [&raw] {
+    boot(); waitEgtOk(); strcpy(otaUrl, SIM_OTA_URL);
+    sdFiles["/ECUCFG.TXT"] = "otaurl=" + raw + "\n";
+    size_t m = lines.size(); cmd("loadcfg");
+    CHECK(otaUrl[0] == '\0' && hasLine(m, "CFG(SD): otaurl old repository default -> empty (set ota url <your server>)"), "emptied with a notice");
+  });
+  subCase("set ota url keeps what the operator typed", [&typo] {
     boot(); runMs(50);
     size_t m = lines.size(); cmd("set ota url " + typo);
-    CHECK(std::string(otaUrl) == def && hasLine(m, "CFG(set): otaurl repository name Adru_ECU -> Ardu_ECU") &&
-          hasLine(m, "HTTP OTA: Host URL set to -> " + def), "fixed");
+    CHECK(std::string(otaUrl) == typo && countSince(m, "CFG(") == 0 && hasLine(m, "HTTP OTA: Host URL set to -> " + typo), "left as typed");
     m = lines.size(); cmd("set ota url https://ecu.example/Adru_ECU/fw.bin");
     CHECK(std::string(otaUrl) == "https://ecu.example/Adru_ECU/fw.bin" && countSince(m, "CFG(") == 0, "another host is left as typed");
   });
@@ -186,7 +201,7 @@ static void sc_ota_update() {
     size_t m = lines.size(); cmd("ota confirm");
     CHECK(hasLine(m, "HTTP OTA: User CONFIRMED! Starting update...") &&
           hasLine(m, "HTTP OTA: outputs safe - downloading and flashing " + std::string(SIM_OTA_URL)) &&
-          hasLine(m, "HTTP OTA: SUCCESS - new firmware written and verified. Rebooting..."), "readable lines");
+          hasLine(m, "HTTP OTA: SUCCESS - new firmware written and verified (MD5 " + SIM_MD5_OTHER + "). Rebooting..."), "readable lines, flashed MD5");
     CHECK(simHttpUpdates == 1 && simHttpUpdateFlashed == 1 && simRestarts == 1 && sdHas("OTA_UPDATED"), "flashed, logged, restarted");
     CHECK(safeAtGet, "outputs safe while downloading");
     CHECK(simLoopWdtSubscribed && !simPanicked, "no TWDT trip");
@@ -195,9 +210,11 @@ static void sc_ota_update() {
   std::vector<Case> cases = {
     {"302 to a login page", 302, {{"Location", "https://ecu.example/login"}}, 0, 0xE9, false, "EV:OTA_ERR|REDIRECT"},
     {"301 without Location", 301, {}, 0, 0xE9, false, "EV:OTA_ERR|HTTP_CODE"},
-    {"200 web page (first byte '<')", 200, {{"Content-Type", "application/octet-stream"}}, 5120, '<', false, "EV:OTA_ERR|NOT_FIRMWARE"},
+    {"200 web page (first byte '<')", 200, SIM_OTA_BIN, 5120, '<', false, "EV:OTA_ERR|NOT_FIRMWARE"},
     {"image does not match x-MD5", 200, SIM_OTA_BIN, 1000000, 0xE9, true, "EV:OTA_ERR|MD5_MISMATCH"},
-    {"invalid x-MD5", 200, {{"x-MD5", "abc"}}, 1000000, 0xE9, false, "EV:OTA_ERR|BAD_MD5"},
+    {"answer without x-MD5 after a verified check", 200, {{"Content-Type", "application/octet-stream"}}, 1000000, 0xE9, false, "EV:OTA_ERR|NO_MD5"},
+    {"other x-MD5 than the checked file", 200, {{"x-MD5", "00112233445566778899aabbccddeeff"}}, 1000000, 0xE9, false, "EV:OTA_ERR|CHANGED"},
+    {"invalid x-MD5 after a verified check", 200, {{"x-MD5", "abc"}}, 1000000, 0xE9, false, "EV:OTA_ERR|CHANGED"},
     {"no size", 200, SIM_OTA_BIN, -1, 0xE9, false, "EV:OTA_ERR|NO_SIZE"},
     {"too big", 200, SIM_OTA_BIN, 1310721, 0xE9, false, "EV:OTA_ERR|TOO_BIG"},
     {"404", 404, {}, 9, 0xE9, false, "EV:OTA_ERR|HTTP_404"},
@@ -212,6 +229,8 @@ static void sc_ota_update() {
       answer(c.code, c.h, c.size, c.first, c.md5Bad);
       size_t m = lines.size(); cmd("ota confirm");
       CHECK(simHttpUpdates == 1 && simHttpUpdateFlashed == 0 && simRestarts == 0, "%s: nothing flashed, no restart", c.what);
+      if (strstr(c.ev, "NO_MD5") || strstr(c.ev, "CHANGED"))
+        CHECK(simUpdateBytesWritten == 0 && Update.aborts == 1, "%s: refused before anything is written", c.what);
       CHECK(oneEv(m, c.ev), "%s -> %s (got %s)", c.what, c.ev, firstEv(m).c_str());
       if (std::string(c.ev) != "EV:OTA_NO_NEW_VER") {
         bool unchanged = false; for (auto& l : since(m, "HTTP OTA: update FAILED (")) unchanged = l.s.find(") - running firmware unchanged.") != std::string::npos;
@@ -222,6 +241,68 @@ static void sc_ota_update() {
       CHECK(hasLine(m, "HTTP OTA: No update pending to confirm.") && simHttpUpdates == 1, "%s: a second confirm does nothing", c.what);
     });
   }
+}
+
+// ---- UNVERIFIED pending (manual check, no x-MD5): the confirm answer's own x-MD5 is used; Updater errors -> tokens ----
+static void sc_ota_update_unverified() {
+  otaReady();
+  auto pendingUnverified = [] {
+    size_t m = otaCheckAnswer(200, {{"Content-Type", "application/octet-stream"}}, 1000000);
+    CHECK(oneEv(m, "EV:OTA_NEW_VER|UNVERIFIED") && otaUpdatePending, "manual check: NEW_VER|UNVERIFIED + window (%s)", firstEv(m).c_str());
+  };
+  subCase("confirm answer without x-MD5: flashed, success line says so", [&] {
+    pendingUnverified();
+    answer(200, {{"Content-Type", "application/octet-stream"}}, 1000000);
+    size_t m = lines.size(); cmd("ota confirm");
+    CHECK(simHttpUpdateFlashed == 1 && hasLine(m, "HTTP OTA: SUCCESS - new firmware written and verified (MD5 none, image checks only). Rebooting..."),
+          "flashed, no MD5 printed");
+  });
+  subCase("confirm answer with x-MD5: enforced and printed", [&] {
+    pendingUnverified();
+    answer(200, SIM_OTA_BIN, 1000000);
+    size_t m = lines.size(); cmd("ota confirm");
+    CHECK(simHttpUpdateFlashed == 1 && hasLine(m, "HTTP OTA: SUCCESS - new firmware written and verified (MD5 " + SIM_MD5_OTHER + "). Rebooting..."),
+          "flashed, MD5 printed");
+  });
+  subCase("confirm answer with an invalid x-MD5", [&] {
+    pendingUnverified();
+    answer(200, {{"x-MD5", "abc"}}, 1000000);
+    size_t m = lines.size(); cmd("ota confirm");
+    CHECK(simHttpUpdateFlashed == 0 && oneEv(m, "EV:OTA_ERR|BAD_MD5"), "BAD_MD5 (%s)", firstEv(m).c_str());
+  });
+  struct E { int err; const char* ev; };
+  for (E e : {E{UPDATE_ERROR_STREAM, "EV:OTA_ERR|NETWORK"}, E{UPDATE_ERROR_ABORT, "EV:OTA_ERR|NETWORK"}, E{UPDATE_ERROR_WRITE, "EV:OTA_ERR|FLASH"},
+              E{UPDATE_ERROR_ERASE, "EV:OTA_ERR|FLASH"}, E{UPDATE_ERROR_READ, "EV:OTA_ERR|FLASH"}, E{UPDATE_ERROR_ACTIVATE, "EV:OTA_ERR|FLASH"},
+              E{UPDATE_ERROR_SPACE, "EV:OTA_ERR|TOO_BIG"}, E{UPDATE_ERROR_SIZE, "EV:OTA_ERR|TOO_BIG"}, E{UPDATE_ERROR_MAGIC_BYTE, "EV:OTA_ERR|NOT_FIRMWARE"}})
+    subCase(std::string("Updater error ") + std::to_string(e.err), [e] {
+      otaPendingNow();
+      simUpdateForceErr = e.err; answer(200, SIM_OTA_BIN, 1000000);
+      size_t m = lines.size(); cmd("ota confirm");
+      CHECK(simHttpUpdateFlashed == 0 && oneEv(m, e.ev), "Updater error %d -> %s (got %s)", e.err, e.ev, firstEv(m).c_str());
+    });
+  subCase("server serves another image under the checked x-MD5", [] {
+    otaPendingNow();
+    answer(200, SIM_OTA_BIN, 1000000); simHttpAnswer.fileMd5 = "00112233445566778899aabbccddeeff";
+    size_t m = lines.size(); cmd("ota confirm");
+    CHECK(simHttpUpdateFlashed == 0 && oneEv(m, "EV:OTA_ERR|MD5_MISMATCH"), "the checked MD5 is enforced by the Updater (%s)", firstEv(m).c_str());
+  });
+}
+
+// ---- a download whose connection goes silent ends in bounded time (plain http and https) ----
+static void sc_ota_stall() {
+  struct V { const char* url; double maxS; };
+  for (V v : {V{"http://ecu.example/fw/ECU_ManualV1.bin", 120.0}, V{SIM_OTA_URL, 35.0}})
+    subCase(v.url, [v] {
+      otaReady(); strcpy(otaUrl, v.url);
+      otaPendingNow();
+      simUpdateStall = true; answer(200, SIM_OTA_BIN, 1000000);
+      const uint64_t t0 = sim_us; size_t m = lines.size(); cmd("ota confirm");
+      const double s = (sim_us - t0) / 1e6;
+      printf("      [%s] silent connection: confirm returned after %.1f s\n", v.url, s);
+      CHECK(oneEv(m, "EV:OTA_ERR|NETWORK") && simHttpUpdateFlashed == 0, "stall reported as a network problem (%s)", firstEv(m).c_str());
+      CHECK(s <= v.maxS, "the call ends within %.0f s (%.1f s)", v.maxS, s);
+      CHECK(!simPanicked && simLoopWdtSubscribed, "no task-WDT reset, loop WDT back");
+    });
 }
 
 // ---- engine live: no check, no confirm (also with force); EGT invalid / hot: confirm refused unless force ----
@@ -247,14 +328,20 @@ static void sc_ota_refusals() {
   subCase("EGT invalid: refused, force flashes", [] {
     simEgtFault = MAX31855_FAULT_OPEN;
     for (int i = 0; i < 40 && egt.ok; i++) runMs(50);
-    size_t m = lines.size(); cmd("ota confirm");
+    int g = simHttpGets; size_t m = lines.size(); cmd("ota check");
+    CHECK(hasLine(m, "ERR:REFUSED|EGT_INVALID|ota check") && simHttpGets == g, "ota check refused");
+    answer(200, SIM_OTA_BIN, 1000000); m = lines.size(); cmd("ota check force");
+    CHECK(simHttpGets == g + 1 && oneEv(m, "EV:OTA_NEW_VER") && otaUpdatePending, "ota check force: checked");
+    m = lines.size(); cmd("ota confirm");
     CHECK(hasLine(m, "ERR:REFUSED|EGT_INVALID|ota confirm") && simHttpUpdates == 0 && otaUpdatePending, "refused, still pending");
     answer(200, SIM_OTA_BIN, 1000000); m = lines.size(); cmd("ota confirm force");
     CHECK(hasLine(m, "HTTP OTA: User CONFIRMED! Starting update...") && simHttpUpdateFlashed == 1, "force: flashed");
   });
   subCase("EGT hot: refused, force flashes", [] {
     simEgtC = 150; runMs(1500);
-    size_t m = lines.size(); cmd("ota confirm");
+    size_t m = lines.size(); cmd("ota check");
+    CHECK(hasLine(m, "ERR:REFUSED|ENGINE_HOT|ota check"), "ota check refused while hot");
+    m = lines.size(); cmd("ota confirm");
     CHECK(hasLine(m, "ERR:REFUSED|ENGINE_HOT|ota confirm") && simHttpUpdates == 0 && otaUpdatePending, "refused, still pending");
     answer(200, SIM_OTA_BIN, 1000000); m = lines.size(); cmd("set ota confirm force");
     CHECK(hasLine(m, "HTTP OTA: User CONFIRMED! Starting update...") && simHttpUpdateFlashed == 1, "force: flashed");
@@ -265,14 +352,16 @@ static void sc_ota_refusals() {
   });
 }
 
-// ---- automatic check: once per boot, only if nothing runs when WiFi first connects ----
+// ---- automatic check: once per boot, only after a power-on / software reset, stopped and cold (EGT valid <= 100 C) ----
+static const char* const AUTO_SKIP = "HTTP OTA: automatic check skipped (%s) - send ota check when cold.";
+static std::string autoSkip(const char* why) { char b[128]; snprintf(b, sizeof(b), AUTO_SKIP, why); return b; }
 static void sc_ota_auto_check() {
   subCase("engine live at WiFi connect: skipped for this boot", [] {
     boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk();
     cmd("starter 1300"); runMs(1500);
     answer(200, SIM_OTA_BIN, 1000000);
     size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
-    CHECK(simHttpGets == 0 && hasLine(m, "HTTP OTA: automatic check skipped (engine live) - send 'ota check' when stopped."), "no request while live");
+    CHECK(simHttpGets == 0 && hasLine(m, autoSkip("engine live")), "no request while live");
     CHECK(near(us(PIN_ESC_START), 1300), "starter untouched");
     cmd("starter off"); runMs(3000);
     WiFi.st = WL_DISCONNECTED; runMs(50); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
@@ -286,6 +375,58 @@ static void sc_ota_auto_check() {
     WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
     CHECK(simHttpGets == 0 && valve1Cmd, "no request, valve untouched");
   });
+  subCase("EGT above 100 C at WiFi connect: skipped, one line, no event", [] {
+    boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk(); simEgtC = 150; runMs(1500);
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+    CHECK(simHttpGets == 0 && hasLine(m, autoSkip("EGT > 100 C")) && countSince(m, "HTTP OTA:") == 1 && countSince(m, "EV:OTA") == 0,
+          "skipped with one line");
+    simEgtC = 25; runMs(2000); WiFi.st = WL_DISCONNECTED; runMs(50); WiFi.st = WL_CONNECTED; runMs(50);
+    CHECK(simHttpGets == 0, "not deferred: no check after cooling down / reconnecting");
+  });
+  subCase("EGT invalid at WiFi connect: skipped", [] {
+    boot(); strcpy(otaUrl, SIM_OTA_URL); simEgtFault = MAX31855_FAULT_OPEN; runMs(1500);
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+    CHECK(simHttpGets == 0 && hasLine(m, autoSkip("EGT invalid")), "skipped");
+  });
+  for (esp_reset_reason_t rr : {ESP_RST_PANIC, ESP_RST_TASK_WDT, ESP_RST_INT_WDT, ESP_RST_BROWNOUT, ESP_RST_EXT, ESP_RST_UNKNOWN})
+    subCase("reset reason " + std::to_string((int)rr) + ": skipped", [rr] {
+      simResetReason = rr;
+      boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk();
+      size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+      CHECK(simHttpGets == 0 && hasLine(m, autoSkip("abnormal reset")), "skipped after reset reason %d", (int)rr);
+    });
+  subCase("software reset (after an update): checked", [] {
+    simResetReason = ESP_RST_SW;
+    boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk(); answer(304);
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+    CHECK(simHttpGets == 1 && oneEv(m, "EV:OTA_NO_NEW_VER"), "checked");
+  });
+  subCase("hot reboot: no network call, STOP works at once", [] {
+    simResetReason = ESP_RST_PANIC; simEgtC = 450;
+    boot(); strcpy(otaUrl, SIM_OTA_URL); runMs(600);
+    answer(200, SIM_OTA_BIN, 1000000);
+    simHttpGetHook = [] { sim_advance_us(15000000); };
+    WiFi.st = WL_CONNECTED; wifiConnecting = true;
+    const uint64_t t0 = sim_us; size_t m = lines.size(); sendRaw("coolstop"); runMs(20);
+    CHECK(simHttpGets == 0 && (sim_us - t0) < 100000, "no request, loop not blocked");
+    CHECK(hasLine(m, autoSkip("EGT > 100 C")) || hasLine(m, autoSkip("engine live")) || hasLine(m, autoSkip("abnormal reset")), "skip line");
+    CHECK(hasLine(m, "-> [RX Received]: coolstop") && purgeActive, "coolstop executed within 20 ms (purge running)");
+    simHttpGetHook = nullptr;
+  });
+  subCase("automatic check: 200 without x-MD5 is not offered", [] {
+    boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk();
+    answer(200, {{"Content-Type", "application/octet-stream"}}, 1000000);
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+    CHECK(simHttpGets == 1 && oneEv(m, "EV:OTA_ERR|NO_MD5") && !otaUpdatePending && countSince(m, "EV:OTA_NEW_VER") == 0, "NO_MD5, no window (%s)", firstEv(m).c_str());
+    m = lines.size(); cmd("ota check");
+    CHECK(oneEv(m, "EV:OTA_NEW_VER|UNVERIFIED") && otaUpdatePending, "manual check still shows it as UNVERIFIED with a window");
+  });
+  subCase("automatic check: 200 with another x-MD5 is offered", [] {
+    boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk();
+    answer(200, SIM_OTA_BIN, 1000000);
+    size_t m = lines.size(); WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);
+    CHECK(oneEv(m, "EV:OTA_NEW_VER") && otaUpdatePending, "NEW_VER + window");
+  });
   subCase("stopped at WiFi connect: one check per boot", [] {
     boot(); strcpy(otaUrl, SIM_OTA_URL); waitEgtOk();
     answer(304);
@@ -297,6 +438,72 @@ static void sc_ota_auto_check() {
   subCase("WiFi never connects: nothing", [] {
     boot(); waitEgtOk(); runMs(5000);
     CHECK(simHttpGets == 0 && countSince(0, "EV:OTA") == 0, "no request, no OTA event");
+  });
+}
+
+// ---- WiFi: connected line on every association, driver retries off after the connect time-out ----
+static void sc_wifi_connect() {
+  subCase("association after the time-out: reported, no retries in between", [] {
+    boot(); waitEgtOk(); strcpy(otaUrl, SIM_OTA_URL);
+    size_t m = lines.size(); cmd("set wifi testnet secretpw");
+    CHECK(!WiFi.autoReconnectCalls.empty() && WiFi.autoReconnectCalls.back() && WiFi.autoReconnect, "connect: driver retries on");
+    runMs(20500);
+    CHECK(hasLine(m, "WIFI: connect timeout") && !wifiConnecting && !WiFi.autoReconnect, "time-out: retries off before the disconnect");
+    m = lines.size(); cmd("starter 1300"); runMs(1500);
+    WiFi.st = WL_CONNECTED; runMs(50);
+    CHECK(hasLine(m, "WIFI: Connected! Local IP: 192.168.1.77") && simHttpGets == 0 && hasLine(m, autoSkip("engine live")),
+          "late association: connected line, no check while live");
+    cmd("starter off"); runMs(3000);
+    m = lines.size(); WiFi.st = WL_DISCONNECTED; runMs(50); WiFi.st = WL_CONNECTED; runMs(50);
+    CHECK(countSince(m, "WIFI: Connected! Local IP: 192.168.1.77") == 1, "every new association reported");
+    m = lines.size(); cmd("set wifi testnet secretpw");
+    CHECK(WiFi.autoReconnect, "a new 'set wifi' turns the retries on again");
+  });
+}
+
+// ---- WiFi scan: SSID bytes that would break the line grammar are sent as %XX; the whole list is one write ----
+static void sc_wifi_scan() {
+  auto scan = [](const std::vector<WiFiClass::ScanNet>& nets, int res) {
+    simTxChunks.clear(); simTxChunkLog = true;
+    cmd("wifi scan");
+    WiFi.scanList = nets; WiFi.scanResult = res;
+    size_t m = lines.size(); runMs(20);
+    std::string line; int chunks = 0;
+    for (auto& c : simTxChunks) if (c.rfind("WIFISCAN: ", 0) == 0) { line = c; chunks++; }
+    CHECK(chunks == 1 && line.size() > 2 && line.substr(line.size() - 2) == "\r\n" && line.find('\n') == line.size() - 1,
+          "one write, one line (%d)", chunks);
+    CHECK(WiFi.scanDeletes >= 1 && !wifiScanRequested, "scan results freed");
+    return std::make_pair(m, line);
+  };
+  subCase("SSIDs with line break, separators and percent", [&] {
+    boot(); waitEgtOk(); runMs(100);
+    auto r = scan({{"HomeNet", -40, 3}, {"a\nb", -50, 0}, {"x|y,z", -60, 3}, {"100%", -70, 3}, {std::string("t\tq\x7f\xc3\xa4", 7), -80, 3}}, 5);
+    CHECK(r.second == "WIFISCAN: HomeNet,-40,SEC|a%0Ab,-50,OPEN|x%7Cy%2Cz,-60,SEC|100%25,-70,SEC|t%09q%7F%C3%A4,-80,SEC\r\n", "encoded: %s", r.second.c_str());
+  });
+  subCase("SSIDs that look like protocol lines stay inside the WIFISCAN line", [&] {
+    boot(); waitEgtOk(); runMs(100);
+    auto r = scan({{"HomeNet", -40, 3}, {"\nEV:BOOT|RST=PANIC|PROTO=2\n", -50, 3}, {"x\nERR:E06|RPM=999|LIMIT=1\n", -55, 3},
+                   {"\nCONFIG_DATA|MAX_RPM=250000\n", -60, 3}}, 4);
+    CHECK(countSince(r.first, "EV:BOOT") == 0 && countSince(r.first, "ERR:E06") == 0 && countSince(r.first, "CONFIG_DATA") == 0,
+          "no injected line");
+    CHECK(r.second.find("%0AEV:BOOT%7CRST=PANIC%7CPROTO=2%0A") != std::string::npos, "encoded: %s", r.second.c_str());
+  });
+  subCase("no network found / scan time-out", [&] {
+    boot(); waitEgtOk(); runMs(100);
+    auto r = scan({}, 0);
+    CHECK(r.second == "WIFISCAN: NONE\r\n", "%s", r.second.c_str());
+    simTxChunks.clear(); cmd("wifi scan"); WiFi.scanResult = -1; runMs(10500);
+    int n = 0; for (auto& c : simTxChunks) if (c == "WIFISCAN: NONE\r\n") n++;
+    CHECK(n == 1 && !wifiScanRequested, "time-out after 10 s: NONE");
+  });
+  subCase("many networks with long names: capped, still one line", [&] {
+    boot(); waitEgtOk(); runMs(100);
+    std::vector<WiFiClass::ScanNet> nets;
+    for (int i = 0; i < 40; i++) nets.push_back({std::string(32, (char)('A' + i % 26)), -30 - i, 3});
+    nets[1].ssid = std::string(32, '|');
+    auto r = scan(nets, (int)nets.size());
+    CHECK(r.second.size() <= 640 && r.second.find(std::string(32, 'A')) != std::string::npos && r.second.find(std::string(96, '%') ) == std::string::npos,
+          "%zu bytes", r.second.size());
   });
 }
 
@@ -329,6 +536,19 @@ static void sc_ota_pending_window() {
     CHECK(hasLine(m, "HTTP OTA: pending update canceled (URL changed).") && oneEv(m, "EV:OTA_CANCELED") && !otaUpdatePending, "canceled");
     m = lines.size(); cmd("ota confirm");
     CHECK(hasLine(m, "HTTP OTA: No update pending to confirm.") && simHttpUpdates == 0, "nothing flashed from the unchecked URL");
+  });
+  subCase("loadcfg that changes the URL cancels a pending update", [] {
+    otaReady(); otaPendingNow();
+    sdFiles["/ECUCFG.TXT"] = "otaurl=https://ecu.example/other/firmware.bin\n";
+    size_t m = lines.size(); sendRaw("loadcfg"); sendRaw("ota confirm"); runMs(5);   // same loop pass
+    CHECK(!otaUpdatePending && hasLine(m, "HTTP OTA: pending update canceled (URL changed).") && countSince(m, "EV:OTA_CANCELED") == 1,
+          "canceled once (pending=%d)", (int)otaUpdatePending);
+    CHECK(hasLine(m, "HTTP OTA: No update pending to confirm.") && simHttpUpdates == 0, "nothing flashed from a URL that was never checked");
+  });
+  subCase("set ota url with the same URL keeps the window", [] {
+    otaReady(); otaPendingNow();
+    size_t m = lines.size(); cmd(std::string("set ota url ") + SIM_OTA_URL);
+    CHECK(otaUpdatePending && countSince(m, "EV:OTA_CANCELED") == 0, "still pending");
   });
   subCase("ota cancel", [] {
     otaReady(); otaPendingNow();
@@ -391,8 +611,15 @@ static void sc_ota_arduino_ota() {
   CHECK(otaBusy && otaProgressPct == 50, "progress 50 %% (total 0 ignored)");
   m = lines.size(); runMs(20);
   CHECK(hasLine(m, "OTA: network upload started - all outputs off.") && hasLine(m, "OTA Progress: 50%"), "loop prints start + progress");
-  cmd("starter 1300"); runMs(20);
-  CHECK(near(us(PIN_ESC_START), 1000), "starter forced off while an upload runs");
+  struct R { const char* c; const char* reply; };
+  for (R r : {R{"starter 1300", "ERR:REFUSED|OTA_BUSY|starter"}, R{"pump 1200", "ERR:REFUSED|OTA_BUSY|pump"}, R{"valve1 on", "ERR:REFUSED|OTA_BUSY|valve1 on"},
+              R{"valve2 on", "ERR:REFUSED|OTA_BUSY|valve2 on"}, R{"ign on", "ERR:REFUSED|OTA_BUSY|ign on"}, R{"esccal start", "ERR:REFUSED|OTA_BUSY|esccal start"}}) {
+    m = lines.size(); cmd(r.c); runMs(20);
+    CHECK(hasLine(m, r.reply), "'%s' during an upload -> %s", r.c, r.reply);
+  }
+  CHECK(near(us(PIN_ESC_START), 1000) && near(us(PIN_ESC_PUMP), 1000) && !valve1Cmd && !valve2Cmd && !ignCmd, "all outputs stay off while an upload runs");
+  m = lines.size(); cmd("starter off"); cmd("estop");
+  CHECK(hasLine(m, "STARTER OFF") && countSince(m, "ERR:REFUSED") == 0, "STOP commands still accepted");
   m = lines.size(); cmd("set ota off");
   CHECK(hasLine(m, "OTA: upload in progress - listener stops after it."), "off during an upload");
   ArduinoOTA.progressCb(1000, 1000); ArduinoOTA.endCb();

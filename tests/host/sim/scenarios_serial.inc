@@ -50,13 +50,17 @@ static void serBothModes(const std::string& tag, const std::function<void()>& fn
 
 // ---- burst of pasted lines while the engine runs on fuel: the loop never waits for the UART ----
 static void sc_ser_burst() {
-  struct V { const char* tag; std::string text; bool stopBurst; };
+  // STOP floods (thousands of identical STOP lines, each one prints its EV line) have their own limits: a write may wait
+  // for ring room up to 3 ms and a loop pass up to 5 ms; every other burst: no write waits longer than 2 ms
+  struct V { const char* tag; std::string text; bool stopBurst; double writeLimUs = 2000, passLimUs = 0; };
   std::string mixed;
   for (int i = 0; i < 20; i++) mixed += "status\nshowcfg\nx\ngetcfg\nhelp\nrpmdetail\nsdstatus\ncfg\nset maxrpm 160000\nhb\n";
   std::string cfg; for (int i = 0; i < 250; i++) cfg += (i % 50 == 49) ? "hb\n" : "cfg\n";   // dashboard heartbeat in the paste
   const V vs[] = {{"cfg x250", cfg, false}, {"showcfg x120", serRepeat("showcfg", 120), false}, {"help x200", serRepeat("help", 200), false},
                   {"x x300", serRepeat("x", 300), false}, {"pump off x100", serRepeat("pump off", 100), true},
-                  {"valve2 off x100", serRepeat("valve2 off", 100), true}, {"mixed paste", mixed, false}};
+                  {"valve2 off x100", serRepeat("valve2 off", 100), true}, {"mixed paste", mixed, false},
+                  {"off x3000", serRepeat("off", 3000), true, 3000, 5000}, {"estop x1500", serRepeat("estop", 1500), true, 3000, 5000},
+                  {"alloff x1500", serRepeat("alloff", 1500), true, 3000, 5000}};
   for (const V& v : vs) {
     serBothModes(v.tag, [v] {
       boot(); engStart(100000); cmd("valve2 on"); sendRaw("hb"); runMs(5);
@@ -76,7 +80,8 @@ static void sc_ser_burst() {
              simTxMaxBlockUs / 1e3, rpmSvcGapMaxUs / 1e3, (Serial.txBytes - tx0) / 1e3, executed, dropped, countSince(m, "EV:RX_BUSY"),
              (unsigned long long)serRxLost, countSince(m, "ERR:E05"), countSince(m, "ERR:E04"), (int)simPanicked);
       CHECK(!simPanicked && countSince(m, "ERR:E05") == 0 && countSince(m, "ERR:E04") == 0 && tripCode == 0, "no E05 / E04 / task-WDT reset");
-      CHECK(simTxMaxBlockUs <= 2000, "longest wait inside one serial write %.2f ms <= 2 ms", simTxMaxBlockUs / 1e3);
+      CHECK(simTxMaxBlockUs <= v.writeLimUs, "longest wait inside one serial write %.2f ms <= %.0f ms", simTxMaxBlockUs / 1e3, v.writeLimUs / 1e3);
+      if (v.passLimUs > 0) CHECK(serLoopMaxUs <= v.passLimUs, "longest loop pass %.2f ms <= %.0f ms", serLoopMaxUs / 1e3, v.passLimUs / 1e3);
       CHECK(rpmSvcGapMaxUs <= 10000, "RPM service gap %.2f ms <= 10 ms", rpmSvcGapMaxUs / 1e3);
       CHECK(serRxLost == 0, "RX ring never overflows (%llu bytes lost)", (unsigned long long)serRxLost);
       if (!v.stopBurst) {

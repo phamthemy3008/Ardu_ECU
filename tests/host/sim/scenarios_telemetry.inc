@@ -39,6 +39,7 @@ static const std::regex STATUS_RE(
     " \\| SD=(OK|-|OFF) \\| TRIP=(NONE|E0[2-7]) \\| LINK=(OFF|IDLE|ARMED) \\| PURGE=[01] \\| LIVE=[01]"
     " \\| WIFI=(OFF|CONNECTING|[0-9.]+) \\| BUILD=[0-9a-f]{8} \\| txmin=[0-9]+ \\| rxdrop=[0-9]+\r\n");
 static const char* const CSV_HEADER = "ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event,sig,trip";
+static const char* const CSV_SEPARATOR = "# ---- next log (all 1000 log names used) ----";
 
 // UART writes since index `from` that contain `key`: n = how many, bad = first one that is not exactly one line matching re
 static int chunksMatching(size_t from, const char* key, const std::regex& re, std::string& bad) {
@@ -178,11 +179,18 @@ static void sc_tel_sd_priority() {
   CHECK(webField(lastWebData(), "SD") == "-", "SD=- while rows are dropped");
   size_t m = lines.size();
   for (int i = 0; i < 10; i++) cmd("sdtest");
-  CHECK(countSince(m, "SD test mark logged.") == (int)freeNow && countSince(m, "SD test: not logged (SD log off, not running or queue full).") == 10 - (int)freeNow &&
-        uxQueueSpacesAvailable(sdQueue) == 0, "EVENT rows use the reserved slots (%u queued), then are dropped too", freeNow);
-  CHECK(sdDroppedRows >= dropData + 10 - freeNow, "dropped events counted (%u)", (unsigned)sdDroppedRows);
+  const int marks = (int)freeNow - SD_PRIO_SLOTS;
+  CHECK(countSince(m, "SD test mark logged.") == marks && countSince(m, "SD test: not logged (SD log off, not running or queue full).") == 10 - marks &&
+        uxQueueSpacesAvailable(sdQueue) == SD_PRIO_SLOTS, "EVENT rows use the slots above the last %u (%d queued), then are dropped", (unsigned)SD_PRIO_SLOTS, marks);
+  CHECK(sdDroppedRows >= dropData + 10 - marks, "dropped events counted (%u)", (unsigned)sdDroppedRows);
+  cmd("estop"); runMs(100);
+  CHECK(uxQueueSpacesAvailable(sdQueue) == SD_PRIO_SLOTS - 1 && sdEventsContaining("EV:A04|CAUSE=CMD") == 1, "the last slots take the E-STOP row");
+  runMs(2000); cmd("ack");
+  for (int i = 0; i < 5; i++) cmd("sdtest");
+  CHECK(sdEventsContaining("EV:ACK|NONE") == 1 && uxQueueSpacesAvailable(sdQueue) == SD_PRIO_SLOTS - 2, "... and the ACK row, never other events");
   simSdTaskOff = false; runMs(3000);
-  CHECK(fileRowsWith("/ECU000.CSV", "SD_TEST_MARK") == (int)freeNow && uxQueueSpacesAvailable(sdQueue) == SD_QUEUE_SIZE, "queued rows reach the card when the task runs again");
+  CHECK(fileRowsWith("/ECU000.CSV", "SD_TEST_MARK") == marks && fileRowsWith("/ECU000.CSV", "EV:A04|CAUSE=CMD") == 1 &&
+        uxQueueSpacesAvailable(sdQueue) == SD_QUEUE_SIZE, "queued rows reach the card when the task runs again");
   const int data0 = fileRowsWith("/ECU000.CSV", ",DATA,");
   runMs(5000);
   CHECK(fileRowsWith("/ECU000.CSV", ",DATA,") >= data0 + 9 && webField(lastWebData(), "SD") == "OK", "DATA rows continue, SD=OK again");
@@ -190,6 +198,44 @@ static void sc_tel_sd_priority() {
   std::regex st("writeFails=0 \\| remounts=0 \\| dropped=" + std::to_string(sdDroppedRows) + " \\| queueFree=[0-9]+/32");
   bool ok = false; for (auto& l : since(m)) if (std::regex_match(l.s, st)) ok = true;
   CHECK(ok && hasLine(m, "state=OK | logging=ON | file=/ECU000.CSV | SD=OK"), "sdstatus prints state, file and the dropped count");
+}
+
+// ---- refusal rows: first per reason + keyword per second, then one count row; the E-STOP row is never pushed out ----
+static void sc_tel_refuse_flood() {
+  for (int n : {10, 40, 80})
+    subCase("latched, starter on, " + std::to_string(n) + " x pump 1300 then estop in one paste", [n] {
+      simTxUsPerByte = 1e6 / 11520.0;
+      boot(); waitEgtOk(); runMs(300);
+      cmd("starter 1300"); runMs(1500);
+      tripCode = 4; runMs(100);                                             // latch set directly: only the refusal path matters here
+      std::string b; for (int i = 0; i < n; i++) b += "pump 1300\n"; b += "estop\n";
+      const size_t q0 = sdQueueLines.size(); size_t m = lines.size();
+      for (char c : b) Serial.rx.push_back(c);
+      runMs(3000);
+      const int printed = countSince(m, "ERR:REFUSED|TRIP_LATCHED|pump");
+      int first = 0, count = 0, estopRows = 0; std::string countRow;
+      for (size_t i = q0; i < sdQueueLines.size(); i++) {
+        const std::string& l = sdQueueLines[i];
+        if (l.find("\"REFUSED TRIP_LATCHED pump\"") != std::string::npos) first++;
+        if (l.find("\"REFUSED TRIP_LATCHED pump REPEAT=") != std::string::npos) { count++; countRow = l; }
+        if (l.find("CAUSE=CMD") != std::string::npos) estopRows++;
+      }
+      const std::string rep = "REPEAT=" + std::to_string(printed - 1) + "\"";
+      printf("      n=%d: refusals printed %d, SD rows: first %d, count %d (%s), estop %d\n", n, printed, first, count,
+             countRow.empty() ? "-" : countRow.substr(countRow.find("REFUSED")).c_str(), estopRows);
+      CHECK(printed >= 1 && first == 1, "one refusal row for the first second (%d printed)", printed);
+      CHECK(printed < 2 || (count == 1 && countRow.find(rep) != std::string::npos), "one count row with the folded refusals (%s)", rep.c_str());
+      CHECK(estopRows == 1 && fileRowsWith(sdLogPath, "CAUSE=CMD") == 1 && fileRowsWith(sdLogPath, "REFUSED TRIP_LATCHED pump") == 1 + (printed > 1),
+            "the estop row reaches the card");
+      CHECK(!fuelOn() && countSince(m, "EV:A0") == 1, "estop executed");
+    });
+  subCase("fuel-command refusals: first row per second, repeats counted, other keys their own row", [] {
+    boot(); waitEgtOk(); runMs(300);
+    cmd("valve1 on"); cmd("pump 1300"); cmd("ign on"); cmd("ign on"); cmd("ota check");
+    runMs(1100); cmd("ign on"); runMs(1500);
+    CHECK(sdEventsContaining("\"REFUSED NO_ROTATION ign on\"") == 2 && sdEventsContaining("\"REFUSED NO_ROTATION ign on REPEAT=1\"") == 1 &&
+          sdEventsContaining("\"REFUSED ENGINE_LIVE ota check\"") == 1, "2 rows + 1 count row for ign on, 1 row for ota check");
+  });
 }
 
 // ---- A3: write failures -> unmount -> re-mount every 10 s -> logging resumes (same / other card); SD=- meanwhile ----
@@ -257,6 +303,44 @@ static void sc_tel_sd_remount() {
   });
 }
 
+// ---- re-mount: the logger continues only in this boot's own file; another card gets a new file with its header ----
+static void sc_tel_sd_swap() {
+  auto pullAndBack = [](const std::function<void()>& swap) {
+    boot(); runMs(3000);
+    CHECK(std::string(sdLogPath) == "/ECU000.CSV" && fileRowsWith("/ECU000.CSV", ",DATA,") >= 4, "logging to /ECU000.CSV");
+    sdCardPresent = false; runMs(15000);
+    CHECK(sdLogState == SDL_FAIL, "card pulled: failed");
+    swap();
+    sdCardPresent = true; runMs(12000);
+    CHECK(sdLogState == SDL_OK && webField(lastWebData(), "SD") == "OK", "logging again, SD=OK");
+  };
+  auto headers = [](const std::string& p) { int n = 0; for (auto& l : fileLines(p)) if (l == CSV_HEADER) n++; return n; };
+  subCase("another card with an old file of the same name", [&] {
+    const std::string old = "ms,type,egtC,dEgtCps,rpm,fRpm,rRpm,pumpUs,starterUs,ign,valve1,valve2,event\r\n1,EVENT,,,0,0,0,1000,1000,0,0,0,\"OLD\"\r\n";
+    pullAndBack([&] { sdFiles.clear(); sdFiles["/ECU000.CSV"] = old; });
+    auto fl = fileLines("/ECU001.CSV");
+    CHECK(sdFiles["/ECU000.CSV"] == old, "the old file is not touched");
+    CHECK(std::string(sdLogPath) == "/ECU001.CSV" && !fl.empty() && fl[0] == CSV_HEADER && headers("/ECU001.CSV") == 1 &&
+          fileRowsWith("/ECU001.CSV", "SD_LOG_RESUMED|DROPPED=") == 1 && fileRowsWith("/ECU001.CSV", ",DATA,") >= 10,
+          "new file /ECU001.CSV with its header (%s)", sdLogPath);
+    CHECK(countSince(0, "SD LOG: card back - logging resumed in /ECU001.CSV") == 1, "the resume line names the new file");
+    CHECK(simSdTaskPrints == 0, "the SD task never printed");
+  });
+  subCase("the same card back", [&] {
+    pullAndBack([] {});
+    CHECK(std::string(sdLogPath) == "/ECU000.CSV" && headers("/ECU000.CSV") == 1 && !sdFiles.count("/ECU001.CSV") &&
+          fileRowsWith("/ECU000.CSV", "SD_LOG_RESUMED|DROPPED=") == 1 && fileRowsWith("/ECU000.CSV", "BOOT SD_LOG_READY") == 1,
+          "appends to its own file, no second header");
+  });
+  subCase("another card where every log name is used", [&] {
+    pullAndBack([] { sdFiles.clear(); for (int i = 0; i < 1000; i++) sdFiles[logName(i)] = "old\r\n"; });
+    auto fl = fileLines("/ECU999.CSV");
+    CHECK(std::string(sdLogPath) == "/ECU999.CSV" && fl.size() > 4 && fl[0] == "old" && fl[1] == CSV_SEPARATOR && fl[2] == CSV_HEADER &&
+          fileRowsWith("/ECU999.CSV", "SD_LOG_RESUMED|DROPPED=") == 1 && sdFiles["/ECU000.CSV"] == "old\r\n",
+          "separator + header appended to /ECU999.CSV (%zu lines)", fl.size());
+  });
+}
+
 // ---- log index in NVS (logidx): survives reboots, skips existing files, no 1000-file scan ----
 static void sc_tel_logidx() {
   rebootKeep("first boot, empty card", [] {
@@ -290,9 +374,10 @@ static void sc_tel_logidx() {
   sdFiles.clear(); for (int i = 0; i < 1000; i++) sdFiles[logName(i)] = "old\r\n";
   rebootKeep("every slot used", [] {
     boot(); runMs(500);
+    auto fl = fileLines("/ECU999.CSV");
     CHECK(std::string(sdLogPath) == "/ECU999.CSV" && hasLine(0, "SD LOG: WARNING - all 1000 slots full! Appending to ECU999.CSV.") &&
-          nvsGet<uint16_t>("logidx", 0) == 5 && starts(sdFiles["/ECU999.CSV"], "old\r\n") && fileLines("/ECU999.CSV")[1].find(CSV_HEADER) == std::string::npos,
-          "slots full: append to /ECU999.CSV without a header, index unchanged");
+          nvsGet<uint16_t>("logidx", 0) == 5 && starts(sdFiles["/ECU999.CSV"], "old\r\n") && fl.size() > 3 && fl[1] == CSV_SEPARATOR && fl[2] == CSV_HEADER,
+          "slots full: separator + header appended to /ECU999.CSV, index unchanged");
   });
   nvsStore["logidx"] = std::string("\x10\x27", 2);       // 10000: out of range
   sdFiles.clear();
@@ -409,13 +494,13 @@ static void sc_tel_help_cfg() {
                         "set maxrpm <5000..250000>", "set startset|pumpset <1000..2000>", "set startstep|pumpstep <1..100>",
                         "set linktimeout <0|1000..10000>", "set pumpramp on|off", "set starterramp on|off", "set sdlog on|off", "esccal start",
                         "esccal cancel", "savecfg", "loadcfg", "set wifi <ssid> <password>", "set wifi \"<ssid>\" <password>", "set wifi off",
-                        "wifi scan", "ota check", "ota confirm [force]", "ota cancel", "set ota url <url>", "hb ->", "Refused while the engine runs"})
+                        "wifi scan", "ota check [force]", "ota confirm [force]", "ota cancel", "set ota url <url>", "hb ->", "Refused while the engine runs"})
     CHECK(h.find(k) != std::string::npos, "help mentions '%s'", k);
   CHECK((h.find("set ota on|off") != std::string::npos) == (ECU_ENABLE_ARDUINO_OTA != 0), "'set ota on|off' listed only in the ArduinoOTA build");
   m = lines.size(); cmd("showcfg");
   std::string s; for (auto& l : since(m)) if (!starts(l.s, "WEB_DATA|")) s += l.s + "\n";
   for (const char* k : {"pegtmax=740.0 C | egtmax=800.0 C | maxrpm=160000 | linktimeout=3000 ms", "startset=1200 us | pumpset=1200 us",
-                        "rpmfilter=40 us (effective 40 us)", "rpmedge=RISING", "wifi ssid=- | ota url=https://", "SD=OK | BUILD=01234567 | VER=8.0 | NVS up to date"})
+                        "rpmfilter=40 us (effective 40 us)", "rpmedge=RISING", "wifi ssid=- | ota url=-", "SD=OK | BUILD=01234567 | VER=8.0 | NVS up to date"})
     CHECK(s.find(k) != std::string::npos, "showcfg shows '%s'", k);
   // UART model: a burst of 'help' fills the TX ring -> the next ones are refused or get one short line, never block
   simTxUsPerByte = 1e6 / 11520.0; simTxMaxBlockUs = 0;
@@ -432,11 +517,11 @@ static void sc_tel_help_cfg() {
 
 // ---- a config repaired at the NVS load (old URL typo, old rpmfilter default) is written back once; a clean one is not ----
 static void sc_tel_cfg_repair() {
-  subCase("old URL typo + old rpmfilter default in NVS", [] {
+  subCase("old repository default URL + old rpmfilter default in NVS", [] {
     nvsPut<float>("pegtLimit", 740.0f); nvsPut<uint32_t>("rpmfilter", 450);
     nvsStore["otaurl"] = "https://raw.githubusercontent.com/someone/Adru_ECU/main/f.bin";
     boot(); runMs(1500);
-    CHECK(nvsStore["otaurl"] == "https://raw.githubusercontent.com/someone/Ardu_ECU/main/f.bin" && nvsGet<uint32_t>("rpmfilter", 0) == 250 &&
+    CHECK(nvsStore["otaurl"] == "" && nvsGet<uint32_t>("rpmfilter", 0) == 250 &&
           countSince(0, "NVS: Saved safety & setup config to ESP32 Flash NVS.") == 1, "repaired values written back once");
   });
   subCase("valid config", [] {

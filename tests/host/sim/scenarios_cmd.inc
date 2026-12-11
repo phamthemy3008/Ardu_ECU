@@ -266,7 +266,7 @@ static void sc_cmd_link_timeout() {
 // ---- every refusal reason with its exact reply ----
 static void sc_cmd_refusals() {
   sdFiles["/ECUCFG.TXT"] = "egtmax=700\npump=1800\n";
-  boot(); waitEgtOk(); runMs(100);
+  boot(); waitEgtOk(); runMs(100); strcpy(otaUrl, "https://ecu.example/fw/ECU_ManualV1.bin");
   auto only = [&](const std::string& c, const std::string& reply) {
     size_t m = lines.size(); cmd(c);
     auto nl = nonTelemetry(m);
@@ -283,7 +283,8 @@ static void sc_cmd_refusals() {
     {"set rpmedge falling", "ERR:REFUSED|ENGINE_LIVE|set rpmedge"}, {"esccal start", "ERR:REFUSED|ENGINE_LIVE|esccal start"},
     {"set wifi LiveNet LivePw9", "ERR:REFUSED|ENGINE_LIVE|set wifi"}, {"set wifi off", "ERR:REFUSED|ENGINE_LIVE|set wifi"},
     {"wifi scan", "ERR:REFUSED|ENGINE_LIVE|wifi scan"}, {"scan wifi", "ERR:REFUSED|ENGINE_LIVE|wifi scan"},
-    {"ota check", "ERR:REFUSED|ENGINE_LIVE|ota check"}, {"ota confirm", "ERR:REFUSED|ENGINE_LIVE|ota confirm"},
+    {"ota check", "ERR:REFUSED|ENGINE_LIVE|ota check"}, {"ota check force", "ERR:REFUSED|ENGINE_LIVE|ota check"},
+    {"ota confirm", "ERR:REFUSED|ENGINE_LIVE|ota confirm"},
     {"ota confirm force", "ERR:REFUSED|ENGINE_LIVE|ota confirm"}, {"set ota confirm", "ERR:REFUSED|ENGINE_LIVE|ota confirm"},
 #if ECU_ENABLE_ARDUINO_OTA
     {"set ota on", "ERR:REFUSED|ENGINE_LIVE|set ota on"},
@@ -330,8 +331,11 @@ static void sc_cmd_refusals() {
   CHECK(!egt.ok, "EGT invalid");
   only("valve1 on", "ERR:REFUSED|EGT_INVALID|valve1 on"); only("valve2 on", "ERR:REFUSED|EGT_INVALID|valve2 on");
   only("pump 1300", "ERR:REFUSED|EGT_INVALID|pump"); only("ota confirm", "ERR:REFUSED|EGT_INVALID|ota confirm");
+  only("ota check", "ERR:REFUSED|EGT_INVALID|ota check"); only("check ota", "ERR:REFUSED|EGT_INVALID|ota check");
   m = lines.size(); cmd("ota confirm force");
   CHECK(hasLine(m, "HTTP OTA: No update pending to confirm."), "'ota confirm force' skips the EGT check");
+  m = lines.size(); cmd("ota check force");
+  CHECK(hasLine(m, "HTTP OTA: Manual check requested by user...") && hasLine(m, "EV:OTA_ERR|NO_WIFI"), "'ota check force' skips the EGT check");
   CHECK(!valve1Cmd && !valve2Cmd && pumpTargetUs == 1000, "nothing energised while EGT invalid");
   simEgtFault = 0; waitEgtOk();
   cmd("valve1 on"); cmd("pump 1300"); runMs(1600);
@@ -343,6 +347,9 @@ static void sc_cmd_refusals() {
   // ENGINE_HOT
   simEgtC = 150; runMs(1500);
   only("ota confirm", "ERR:REFUSED|ENGINE_HOT|ota confirm"); only("set ota confirm", "ERR:REFUSED|ENGINE_HOT|ota confirm");
+  only("ota check", "ERR:REFUSED|ENGINE_HOT|ota check"); only("set ota check", "ERR:REFUSED|ENGINE_HOT|ota check");
+  m = lines.size(); cmd("set ota check force");
+  CHECK(hasLine(m, "HTTP OTA: Manual check requested by user...") && hasLine(m, "EV:OTA_ERR|NO_WIFI"), "'set ota check force' skips the hot check");
   m = lines.size(); cmd("ota confirm force");
   CHECK(hasLine(m, "HTTP OTA: No update pending to confirm."), "'ota confirm force' skips the hot check");
   simEgtC = 25; runMs(1500);
@@ -644,6 +651,7 @@ static void sc_cmd_stale_rx() {
   });
   boot(); waitEgtOk(); runMs(100);
   subCase("blocking automatic OTA check (2 s) in loop()", [] {
+    strcpy(otaUrl, "https://ecu.example/fw/ECU_ManualV1.bin");
     settleEgt(120); settleEgt(25);   // a valid EGT >= 80 C seen since boot: with the EGT invalid the engine may be hot
     simHttpGetHook = [] { sendRaw("set pumpstep 33"); sendRaw("estop"); sendRaw("hb"); sendRaw("status"); sendRaw("ign off"); sim_advance_us(2000000); };
     WiFi.st = WL_CONNECTED; wifiConnecting = true;
@@ -661,6 +669,7 @@ static void sc_cmd_stale_rx() {
     CHECK(!purgeActive && hasLine(m, "EV:A06|COOL_DONE|EGT=25.0"), "cold engine: the fail-closed purge ends 5 s after the EGT is valid again");
   });
   subCase("blocking command ('ota check', 1 s)", [] {
+    strcpy(otaUrl, "https://ecu.example/fw/ECU_ManualV1.bin");
     WiFi.st = WL_CONNECTED; wifiConnecting = true; runMs(50);   // the automatic check (no hook)
     simHttpGetHook = [] { sendRaw("set pumpstep 36"); sendRaw("alloff"); sim_advance_us(1000000); };
     size_t m = lines.size(); sendRaw("ota check"); sendRaw("set pumpstep 35"); runMs(5);
@@ -772,6 +781,34 @@ static void sc_cmd_rx_rescue() {
     sendRaw(std::string("e\x01") + "stop"); runMs(5);
     CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && purgeActive && startTargetUs == 1300,
           "estop with its purge; no alloff after it (no EV:A05: %d)", countSince(m, "EV:A05"));
+  });
+  subCase("estop <ctl> status: the STOP before the control byte runs", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("estop\x01") + "status"); runMs(5);
+    CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && fuelPadsOff() && purgeActive, "estop runs once (one EV line, fuel off, purge)");
+    int st = 0; for (auto& l : nonTelemetry(m)) if (l.s.find(" | LIVE=") != std::string::npos) st++;
+    CHECK(countSince(m, "-> [RX Received]: status") == 0 && st == 0, "status not executed (%d status lines)", st);
+  });
+  subCase("pump off <ctl> garbage", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("pump off\x01") + "garbage"); runMs(5);
+    CHECK(pumpTargetUs == ESC_SAFE_US && !valve1Cmd && pinState[PIN_VALVE_1] == 0 && padOut(PIN_ESC_PUMP) <= ESC_SAFE_US + 2 && countSince(m, "EV:A01") == 1,
+          "pump off runs once (valves closed, pump at 1000 us, EV:A01)");
+  });
+  subCase("estop <ctl> alloff: the STOP after the control byte wins", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("estop\x01") + "alloff"); runMs(5);
+    CHECK(countSince(m, "EV:A05") == 1 && countSince(m, "EV:A03") == 0 && countSince(m, "EV:A0") == 1 && fuelPadsOff(), "alloff only (one EV line)");
+  });
+  subCase("estop <ctl> x <ctl> alloff: middle text ignored, one STOP", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("estop\x01") + "pump 1500\x02" + "alloff"); runMs(5);
+    CHECK(countSince(m, "EV:A05") == 1 && countSince(m, "EV:A0") == 1 && fuelPadsOff(), "alloff only");
+  });
+  subCase("estop #a1 <ctl> x#b2: '#' handled as on a STOP line", [&] {
+    hotRun(); size_t m = lines.size();
+    sendRaw(std::string("estop #a1\x01") + "x#b2"); runMs(5);
+    CHECK(hasLine(m, "EV:A03|EGT=300.0") && countSince(m, "EV:A0") == 1 && fuelPadsOff(), "estop runs once");
   });
   subCase("CRC-valid line with a leading glitch byte", [] {
     boot(); waitEgtOk(); runMs(100);

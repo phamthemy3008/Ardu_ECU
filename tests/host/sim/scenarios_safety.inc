@@ -196,7 +196,7 @@ static void sc_hooks() {
 
 // S2e: blocking OTA check runs with the loop task unsubscribed from the TWDT, re-subscribed afterwards
 static void sc_ota_check_wdt() {
-  boot();
+  boot(); strcpy(otaUrl, "https://ecu.example/fw/ECU_ManualV1.bin");
   runMs(100);
   WiFi.st = WL_CONNECTED; wifiConnecting = true;
   runMs(100);

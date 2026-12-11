@@ -403,6 +403,56 @@ static void sc_rpm_tone_e06() {
   CHECK(e.size() == 1 && e[0].s.find("|LIMIT=160000") != std::string::npos && tripCode == 6 && fuelPadsOff(), "ERR:E06 (%s)", e.empty() ? "" : e[0].s.c_str());
 }
 
+// ---- interference recorded on the bench: the raw edge-rate column of two SD logs (shaft RPM, raw RPM-equivalent) replayed
+//      as a tone that owns the RPM input while it is above 3 x the shaft speed and above 100k. Pins the behaviour: never a
+//      trusted VALID value from the tone at rest, EV:W08 at rest, E06 with fuel once the tone is above the limit ----
+struct RecRow { double ms, shaft, raw; };
+static const RecRow REC_REST[] = {     // engine at rest, outputs off
+  {9199, 0, 115800}, {9698, 0, 161985}, {10198, 0, 159595}, {10698, 0, 161402}, {11198, 0, 159603}, {11698, 0, 162006}, {12198, 0, 159614},
+  {12698, 0, 160819}, {13198, 0, 160184}, {13698, 0, 161389}, {14198, 0, 159598}, {14698, 0, 161419}, {15198, 0, 160222}, {15698, 0, 162008}};
+static const RecRow REC_FUEL[] = {     // starter 1220, pump 1045..1050, ign + valves on, the shaft running down
+  {60230, 3595, 4201}, {60730, 3446, 15602}, {61230, 3228, 2400}, {61730, 2743, 58209}, {62230, 2867, 118796}, {62606, 2037, 152403},
+  {62730, 1709, 190777}, {63230, 1702, 9601}, {63730, 1612, 169202}, {64230, 624, 187806}, {64730, 212, 183606}, {65230, 70, 188406},
+  {65730, 0, 187804}, {66230, 0, 188391}, {66730, 0, 186574}};
+static double recRate(const RecRow* r, size_t n, double ms) {       // step function of the logged rows
+  size_t i = 0; while (i + 1 < n && r[i + 1].ms <= ms) i++;
+  return (r[i].raw > 100000.0 && r[i].raw > 3.0 * r[i].shaft) ? r[i].raw : r[i].shaft;
+}
+static double recT0 = 0;
+static void sc_rpm_tone_recorded() {
+  subCase("at rest: never trusted, no rotation proof, W08, no trip", [] {
+    boot(); waitEgtOk();
+    recT0 = sim_us / 1e3;
+    rpmFn = [](double t) { const double span = 15698 - 9199 + 500; double ms = fmod(t * 1e3 - recT0, span) + 9199; return recRate(REC_REST, 14, ms) ; };
+    size_t m = lines.size(); int proven = 0, okTrusted = 0;
+    sampleRun(40000, 10, [&] { if (rpmV2.rotationProven()) proven++; if (rpmV2.trusted()) okTrusted++; });
+    CHECK(proven == 0 && okTrusted == 0, "never a trusted value / rotation proof (%d, %d)", proven, okTrusted);
+    CHECK(countSince(m, "EV:W08|RPM_UNTRUSTED|RPM=") >= 1 && tripCode == 0 && countSince(m, "ERR:") == 0, "EV:W08 at rest, no trip (%d W08)",
+          countSince(m, "EV:W08|"));
+    m = lines.size(); cmd("valve1 on"); cmd("pump 1300"); cmd("ign on");
+    CHECK(hasLine(m, "ERR:REFUSED|NO_ROTATION|ign on") && !ignCmd && tripCode == 0, "priming: the tone is no rotation proof for the igniter");
+  });
+  subCase("with fuel: E06 once the tone is above the limit", [] {
+    boot(); waitEgtOk();
+    rpmFn = [](double) { return 3600.0; };
+    cmd("starter 1220"); runMs(500); cmd("valve1 on"); cmd("valve2 on"); cmd("pump 1045"); cmd("ign on"); runMs(1500);
+    CHECK(fuelOn() && ignCmd && tripCode == 0, "running on fuel (starter, ign, valves)");
+    recT0 = sim_us / 1e3 - 60230;
+    rpmFn = [](double t) { return recRate(REC_FUEL, 15, t * 1e3 - recT0); };
+    size_t m = lines.size();
+    runUntil([] { return tripCode != 0; }, 7000);
+    const double tripMs = sim_us / 1e3 - recT0;
+    auto e = since(m, "ERR:E06|RPM=");
+    long r = e.empty() ? 0 : atol(e[0].s.c_str() + 12);
+    printf("      recorded tone with fuel: E06 at log time %.0f ms (tone 190777 from 62730 ms): %s\n", tripMs, e.empty() ? "-" : e[0].s.c_str());
+    CHECK(tripCode == 6 && e.size() == 1 && tripMs >= 62730 && tripMs <= 62830 && fuelPadsOff(), "E06 within 100 ms of the tone crossing the limit");
+    CHECK(r >= 180000 && r <= 200000 && e[0].s.find("|LIMIT=160000") == e[0].s.size() - 13, "ERR:E06 line carries the RPM value (%ld), format unchanged", r);
+    int rows = 0; std::string row;
+    for (auto& l : sdQueueLines) if (l.find(",\"ERR:E06|RPM=" + std::to_string(r) + "|LIMIT=160000|RNOISE=") != std::string::npos) { rows++; row = l; }
+    CHECK(rows == 1 && row.find("|RNOISE=CLEAN\"") == std::string::npos, "SD row: RPM value and the trust state (%s)", row.c_str());
+  });
+}
+
 // ---- asymmetric ppr-2 train (narrow second pulse mid-period): AMBIG, LOST, RPM 0; E06 at the true limit ----
 static void sc_rpm_asym_ppr2() {
   boot(); cmd("set ppr 2"); cmd("set maxrpm 152000"); waitEgtOk();
