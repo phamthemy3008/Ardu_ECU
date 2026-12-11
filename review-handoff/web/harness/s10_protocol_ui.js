@@ -49,7 +49,8 @@ new Tester('s10').run(async (T) => {
   await sleep(300);
   T.check('cooling button sends coolstop', (await tx(page)).some(e => e.cmd === 'coolstop'));
   await page.click('#bootDismissBtn');
-  await st({ egt: 25 });
+  await st({ egt: 25, purge: 0, start: 1000 });   // the purge started by coolstop has ended, engine cold
+  await sleep(300);   // the page must have seen the cold, idle state: a POWERON boot right after hot / purging telemetry is reported as abnormal
   await page.evaluate(() => window.__ecu.emit('EV:BOOT|RST=POWERON|VER=8.1|PROTO=2|BUILD=deadbeef'));
   await sleep(300);
   T.check('EV:BOOT RST=POWERON -> no red banner, info only', !(await visible(page, '#bootBanner')) && (await toasts(page)).some(t => t.includes('RST=POWERON')));
@@ -64,7 +65,7 @@ new Tester('s10').run(async (T) => {
   await sleep(300);
   const tt = (await toasts(page)).filter(t => t.includes('ECU TỪ CHỐI'));
   T.check('ERR:REFUSED shown as Vietnamese toasts', tt.length >= 6, tt.length);
-  T.check('NO_ROTATION has its own text', tt.some(t => t.includes('động cơ chưa quay')), tt.slice(-1));
+  T.check('NO_ROTATION has its own text', tt.some(t => t.includes('chưa có bằng chứng trục quay')), tt.slice(-1));
   T.check('raw REASON tokens are not shown as the explanation', !tt.some(t => /lý do [A-Z_]+\./.test(t)));
 
   // SIG / EGT / chart

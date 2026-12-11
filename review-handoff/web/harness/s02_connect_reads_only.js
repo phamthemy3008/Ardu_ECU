@@ -19,7 +19,7 @@ new Tester('s02').run(async (T) => {
   const firstTele = await page.evaluate(() => window.__ecu.rx.find(r => r.line.startsWith('WEB_DATA|')).t);
   T.check('no hb before the first PROTO=2 telemetry line', t.filter(e => e.cmd === 'hb').every(e => e.t >= firstTele));
   const sig = await page.evaluate(() => window.__signals);
-  T.check('setSignals({dataTerminalReady:false, requestToSend:false}) called', sig.some(s => s.dataTerminalReady === false && s.requestToSend === false), sig);
+  T.check('DTR and RTS released with two calls, RTS first (never both in one call)', JSON.stringify(sig) === JSON.stringify([{ requestToSend: false }, { dataTerminalReady: false }]), sig);
   const oo = await page.evaluate(() => window.__openOpts[0]);
   T.check('port opened at 115200', oo && oo.baudRate === 115200, oo);
   const vals = await page.evaluate(() => ({ p: document.getElementById('cfgPegtMax').value, e: document.getElementById('cfgEgtMax').value, r: document.getElementById('cfgMaxRpm').value, src: document.getElementById('cfgSource').textContent, extra: document.getElementById('cfgExtra').textContent, ls: localStorage.getItem('ecu_safety_thresholds_v1') }));

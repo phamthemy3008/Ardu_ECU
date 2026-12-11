@@ -67,8 +67,12 @@ new Tester('s28').run(async (T) => {
   await sleep(300);
   n = await mark();
   await page.click('#otaConfirmBtn');
+  await sleep(300);
+  T.check('hot engine (EGT 150, PURGE=0): first confirm click only warns with the reason, nothing sent',
+    JSON.stringify(await since(n)) === '[]' && /Máy còn nóng - nạp firmware sẽ khởi động lại ECU/.test(await last(/Máy còn nóng/)), await since(n));
+  await page.click('#otaConfirmBtn');
   await sleep(500);
-  T.check('confirm -> exactly "ota confirm"', JSON.stringify(await since(n)) === '["ota confirm"]', await since(n));
+  T.check('second click -> exactly "ota confirm"', JSON.stringify(await since(n)) === '["ota confirm"]', await since(n));
   T.check('ENGINE_HOT refusal of ota confirm explained (cool down, 30 s)', /TỪ CHỐI "ota confirm".*còn nóng.*30 s/.test(await last(/TỪ CHỐI/)), await last(/TỪ CHỐI/));
   await page.evaluate(() => { window.__ecu.emit('ERR:REFUSED|EGT_INVALID|ota confirm'); });
   await sleep(300);

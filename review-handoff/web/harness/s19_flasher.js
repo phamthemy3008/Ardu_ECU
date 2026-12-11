@@ -67,6 +67,8 @@ new Tester('s19').run(async (T) => {
     T.check('chip went ROM -> reset into app afterwards', rom.resets[0] === 'rom' && rom.resets[rom.resets.length - 1] === 'app', rom.resets);
     T.check('success reported only after the library finished (MD5 line present)', /MD5 trên flash khớp file \(/.test(L) && /esptool: Hash of data verified/.test(L));
     T.check('ECU reported the new BUILD and the page confirmed it', /ECU đã khởi động bản vừa nạp \(BUILD/.test(L) && L.includes(FW_MD5.slice(0, 8)), L.split('\n').slice(-4));
+    // the firmware prints EV:BOOT at the end of setup(); its first telemetry frame follows from loop()
+    await page.waitForFunction(() => tele.fresh, null, { timeout: 1000 }).catch(() => {});
     const st = await page.evaluate(() => ({ open: !!port, proto: link.protoV2, fresh: tele.fresh, build: ecuBuildId, baud: window.__openOpts[window.__openOpts.length - 1].baudRate }));
     T.check('telemetry connection restored at 115200 with the new build', st.open && st.proto && st.fresh && st.build === FW_MD5.slice(0, 8) && st.baud === 115200, st);
     const bauds = await page.evaluate(() => window.__openOpts.map(o => o.baudRate));
@@ -175,6 +177,8 @@ new Tester('s19').run(async (T) => {
       cancelTried = (await toasts(page)).some(t => /KHÔNG hủy được/.test(t));
       await page.waitForFunction(() => !isFlashingInProgess, null, { timeout: 60000, polling: 200 });
     } else await flash(page);
+    // the fake chip boots 10 ms after EN rises (its own timer): wait for that event, not for wall-clock luck
+    await page.waitForFunction(() => { const r = window.__rom.resets; return r.length && r[r.length - 1].mode === 'app'; }, null, { timeout: 1000 }).catch(() => {});
     const L = await fwLog(page);
     const ts = await toasts(page);
     const rom = await page.evaluate(() => ({ writes: window.__rom.writes.length, resets: window.__rom.resets.map(r => r.mode) }));

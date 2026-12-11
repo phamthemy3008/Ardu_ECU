@@ -90,13 +90,25 @@ function harnessInit(cfg) {
   };
   window.__ecu = ecu;
   window.__signals = [];
+  window.__sigTimes = [];   // performance.now() of every setSignals call (parallel to __signals)
+  window.__lines = [];      // every modem-line change: { t, dtr, rts, why: 'open'|'setSignals'|'close' }
+  window.__resetSeen = [];  // every moment the lines were in the auto-reset state DTR=0 / RTS=1 (EN low)
+  window.__openAt = [];
   window.__openOpts = [];
   window.__requestPortCalls = 0;
 
   function live() { const s = ecu.st; return (s.pump > 1000 || s.v1 || s.v2 || s.ign || s.start > 1000) ? 1 : 0; }
   function rpm() { return ecu.fields.RPM !== undefined ? Number(ecu.fields.RPM) : (ecu.st.start > 1000 ? (ecu.st.start - 1000) * 20 : 0); }
+  // Firmware serial gate (cfg.txGate = { reserve, replyPad }): the ECU's TX ring (4096 bytes) drains at 115200 baud;
+  // while its free room is below `reserve` a non-STOP line is NOT executed (hb is always processed): the first one of
+  // an episode is answered ERR:REFUSED|BUSY|<first word>, and one EV:RX_BUSY|DROPPED=<n> follows when room returns.
+  // `replyPad` = extra reply bytes per executed command (the firmware's confirmation lines).
+  const gate = cfg.txGate ? Object.assign({ ring: 4096, reserve: 1900, replyPad: 32, used: 0, t: 0, dropped: 0, episode: false, maxUsed: 0, busy: 0 }, cfg.txGate) : null;
+  ecu.gate = gate;
+  function gateDrain() { const now = performance.now(); gate.used = Math.max(0, gate.used - (now - gate.t) * ecu.baud / 10000); gate.t = now; }
   function emit(line) {
     ecu.rx.push({ t: performance.now(), line });
+    if (gate) { gateDrain(); gate.used += line.length + 1; gate.maxUsed = Math.max(gate.maxUsed, gate.used); }
     port.feed(line + '\n');
   }
   ecu.mode = 'app';         // 'app' (firmware runs) | 'reset' (EN low) | 'rom' (download mode) | 'stub' | 'dead' (no app)
@@ -141,6 +153,14 @@ function harnessInit(cfg) {
       else emit(stopResponse());
       return;
     }
+    if (gate && c !== 'hb') {
+      gateDrain();
+      if (gate.ring - gate.used < gate.reserve) {
+        gate.dropped++; gate.busy++;
+        if (!gate.episode) { gate.episode = true; emit('ERR:REFUSED|BUSY|' + c.split(' ')[0]); }
+        return;
+      }
+    }
     if (c === 'hb') {
       if (ecu.oldFw) { emit('Unknown command. Type help'); return; }
       ecu.lastHb = now;
@@ -148,6 +168,8 @@ function harnessInit(cfg) {
       return;
     }
     emit('-> [RX OK]: ' + cmd);
+    if (gate && gate.replyPad > 0) emit('> ' + c.slice(0, 20) + ' '.repeat(Math.max(0, gate.replyPad - 3 - Math.min(20, c.length))));
+    if (c === 'help') { for (let i = 0; i < 30; i++) emit('HELP ' + String(i).padStart(2, '0') + ' ' + '.'.repeat(52)); return; }   // ~1.8 kB like HELP_TEXT
     const kw = c.split(' ')[0];
     if (isFuel(c)) {
       if (ecu.st.trip !== 'NONE') { emit('ERR:REFUSED|TRIP_LATCHED|' + kw); return; }
@@ -235,6 +257,14 @@ function harnessInit(cfg) {
     ops: [], resets: [], writes: [], md5Asked: [], blocks: 0
   };
   window.__rom = rom;
+  function lineSet(dtr, rts, why) {
+    if (dtr !== undefined) rom.dtr = dtr;
+    if (rts !== undefined) rom.rts = rts;
+    const t = performance.now();
+    window.__lines.push({ t, dtr: rom.dtr, rts: rom.rts, why });
+    if (!rom.dtr && rom.rts) window.__resetSeen.push({ t, why });
+    romSignals();
+  }
   const enLevel = () => !(rom.rts && !rom.dtr);
   const io0Level = () => !(rom.dtr && !rom.rts);
   function romSignals() {
@@ -270,7 +300,8 @@ function harnessInit(cfg) {
     ecu.hbArmed = false; ecu.st.link = 'IDLE'; ecu.st.trip = 'NONE'; ecu.st.purge = 0; outputsOff(false);
     if (app) ecu.build = app.md5.slice(0, 8);      // = first 8 hex of ESP.getSketchMD5()
     port.feed('ets Jun  8 2016 00:22:57\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n');
-    RT.setTimeout(() => { if (ecu.mode === 'app') emit('EV:BOOT|RST=POWERON|VER=8.1|PROTO=2|BUILD=' + (ecu.build || 'deadbeef')); }, 300);
+    ecu.booting = true;      // setup() runs: no telemetry before EV:BOOT (it is printed at the end of setup)
+    RT.setTimeout(() => { ecu.booting = false; if (ecu.mode === 'app') emit('EV:BOOT|RST=POWERON|VER=8.1|PROTO=2|BUILD=' + (ecu.build || 'deadbeef')); }, 300);
   }
   function romInput(chunk) {
     if (port.baud !== rom.chipBaud) return;          // wrong baud: the chip sees garbage
@@ -371,21 +402,32 @@ function harnessInit(cfg) {
     getInfo() { return { usbVendorId: 0x10c4, usbProductId: 0xea60 }; }
     async open(o) {
       if (this.isOpen) throw new DOMException('The port is already open.', 'InvalidStateError');
-      window.__openOpts.push(o); this.isOpen = true; this.baud = o && o.baudRate; this._q = []; this._fatal = false;
+      window.__openOpts.push(o); window.__openAt.push(performance.now());
+      this.isOpen = true; this.baud = o && o.baudRate; this._q = []; this._fatal = false;
       this._r = null; this._mkR(); this._mkW();
-      ecu.hbArmed = false; ecu.st.link = 'IDLE';
+      // The OS asserts DTR and RTS when the port opens (Windows DTR/RTS_CONTROL_ENABLE, POSIX tty open), in one
+      // driver request. cfg.openReset models a driver that raises RTS before DTR (the board resets on open).
+      if (cfg.openReset) { lineSet(undefined, true, 'open'); lineSet(true, undefined, 'open'); }
+      else lineSet(true, true, 'open');
+      if (!cfg.ecuPersist) { ecu.hbArmed = false; ecu.st.link = 'IDLE'; }   // ecuPersist: the ECU keeps its state
     }
     async close() {
       if (!this.isOpen) throw new DOMException('The port is already closed.', 'InvalidStateError');
       if ((this._r && this._r.locked) || (this._w && this._w.locked)) throw new TypeError('Cannot cancel a locked stream');
       this.isOpen = false; this._rx = null; this._r = null; this._q = [];
+      if (rom.dtr || rom.rts) lineSet(false, false, 'close');   // HUPCL: both lines dropped in one request
     }
     async setSignals(s) {
       if (!this.isOpen) throw new DOMException('The port is closed.', 'InvalidStateError');
-      window.__signals.push(s);
-      if ('dataTerminalReady' in s) rom.dtr = !!s.dataTerminalReady;
-      if ('requestToSend' in s) rom.rts = !!s.requestToSend;
-      romSignals();
+      window.__signals.push(s); window.__sigTimes.push(performance.now());
+      // Current Chromium applies a dictionary with both members as two driver calls, DTR first, on every
+      // platform (Windows EscapeCommFunction; POSIX kSerialSplitDtrAndRts). cfg.atomicSignals = old POSIX behaviour.
+      if (cfg.atomicSignals) {
+        lineSet('dataTerminalReady' in s ? !!s.dataTerminalReady : undefined, 'requestToSend' in s ? !!s.requestToSend : undefined, 'setSignals');
+        return;
+      }
+      if ('dataTerminalReady' in s) lineSet(!!s.dataTerminalReady, undefined, 'setSignals');
+      if ('requestToSend' in s) lineSet(undefined, !!s.requestToSend, 'setSignals');
     }
     _mkR() {
       const self = this;
@@ -435,11 +477,17 @@ function harnessInit(cfg) {
   window.__serialDisconnect = () => { port.isOpen = false; (listeners.disconnect || []).forEach(fn => fn({ target: port, port })); };
   Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });
 
+  if (gate) RT.setInterval(() => {
+    if (!gate.episode) return;
+    gateDrain();
+    if (gate.ring - gate.used >= gate.reserve) { gate.episode = false; const n = gate.dropped; gate.dropped = 0; emit('EV:RX_BUSY|DROPPED=' + n); }
+  }, 5);
   // ECU periodic work (real timers: the ECU is another device, never throttled)
   RT.setInterval(() => {
-    if (!port.isOpen || ecu.mode !== 'app') return;
+    if (!port.isOpen || ecu.mode !== 'app' || ecu.booting) return;
     const now = performance.now();
-    if (ecu.hbArmed && live() && ecu.st.trip === 'NONE' && now - ecu.lastHb > ecu.linkTo) { trip('E04', 'LINK_LOST'); ecu.st.link = 'ARMED'; }
+    // LINK_TO=0: link watchdog off
+    if (ecu.hbArmed && ecu.linkTo > 0 && live() && ecu.st.trip === 'NONE' && now - ecu.lastHb > ecu.linkTo) { trip('E04', 'LINK_LOST'); ecu.st.link = 'ARMED'; }
     if (ecu.telemetry) emit(teleLine());
   }, ecu.teleMs);
 }

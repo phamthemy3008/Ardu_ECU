@@ -208,8 +208,9 @@
     @keyframes blinkWarning { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
 
     /* THANH AN TOÀN CỐ ĐỊNH: luôn nằm trên mọi modal / banner */
-    :root { --sbar-h: 58px; }
-    body { padding-top: calc(var(--sbar-h) + 14px); }
+    :root { --sbar-h: 58px; --bstack-h: 0px; }
+    /* Chừa chỗ cho cả chồng banner: banner không che các nút đầu trang (Kết nối, Demo...) */
+    body { padding-top: calc(var(--sbar-h) + var(--bstack-h) + 14px); }
     #safetyBar {
       position: fixed; top: 0; left: 0; right: 0;
       z-index: 2147483000;
@@ -220,7 +221,8 @@
     }
     .sb-btn {
       border: none; border-radius: 6px; color: #fff; font-weight: bold; cursor: pointer;
-      padding: 10px 14px; font-size: 15px; line-height: 1.1; touch-action: manipulation;
+      padding: 10px 14px; font-size: 15px; line-height: 1.1; touch-action: none;
+      -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
     }
     .sb-estop { background: #d00030; box-shadow: 0 0 10px rgba(255,46,99,0.6); flex: 0 1 auto; }
     .sb-estop:hover { background: #ff1744; }
@@ -477,12 +479,13 @@
   <!-- THANH AN TOÀN: luôn hiển thị, nằm trên mọi modal/banner -->
   <div id="safetyBar" role="region" aria-label="Điều khiển an toàn">
     <button id="sbEstop" type="button" class="sb-btn sb-estop" title="Ngắt nhiên liệu + đánh lửa; ECU tự thổi làm mát nếu máy nóng (phím Space)">🛑 DỪNG KHẨN CẤP <span class="sb-key">[Space]</span></button>
-    <button id="sbAllOff" type="button" class="sb-btn sb-alloff" title="Ngắt tất cả đầu ra kể cả mô-tơ đề (Shift+Space)">⚡ TẮT TOÀN BỘ <span class="sb-key">[Shift+Space]</span></button>
+    <button id="sbAllOff" type="button" class="sb-btn sb-alloff" title="Ngắt tất cả đầu ra kể cả mô-tơ đề (Shift+Space) — KHÔNG thổi làm mát; máy nóng thì dùng DỪNG KHẨN CẤP hoặc nút Thổi làm mát">⚡ TẮT TOÀN BỘ <span class="sb-key">[Shift+Space]</span></button>
     <div class="sb-status">
       <span id="sbLink" class="sb-chip">CHƯA KẾT NỐI</span>
       <span id="sbLive" class="sb-chip" style="display:none;"></span>
       <span id="sbTrip" class="sb-chip bad" style="display:none;"></span>
       <span id="sbPurge" class="sb-chip warn" style="display:none;">🌀 ĐANG THỔI LÀM MÁT</span>
+      <span id="sbRpm" class="sb-chip warn" style="display:none;">⚠️ RPM chưa xác minh</span>
       <span id="sbDemo" class="sb-chip sb-demo" style="display:none;">🎮 DEMO (giả lập, không điều khiển ECU)</span>
     </div>
   </div>
@@ -502,6 +505,13 @@
       <span class="bn-text" id="bootText"></span>
       <button type="button" id="bootCoolBtn" style="display:none;">🌀 Thổi làm mát (coolstop)</button>
       <button type="button" id="bootDismissBtn">Đã hiểu</button>
+    </div>
+    <div id="hotBanner" class="ecu-banner banner-warn" role="alert">
+      <span class="bn-text" id="hotText"></span>
+      <button type="button" id="hotCoolBtn">🌀 Thổi làm mát (coolstop)</button>
+    </div>
+    <div id="linkOffBanner" class="ecu-banner banner-warn" role="alert">
+      <span class="bn-text">⚠️ Bảo vệ mất kết nối của ECU đang TẮT (LINK_TO=0 / LINK=OFF): ECU sẽ KHÔNG tự dừng khi mất kết nối với trang (rút USB, đóng tab, treo trình duyệt) — hãy DỪNG trước khi ngắt. Bật lại bằng cấu hình linktimeout 1000–10000 ms.</span>
     </div>
     <div id="oldFwBanner" class="ecu-banner banner-warn">
       <span class="bn-text">⚠️ ECU đang chạy FIRMWARE CŨ (không có PROTO=2): không có heartbeat, không có chốt lỗi/ACK, không đọc được cấu hình (getcfg). ECU sẽ KHÔNG tự dừng khi mất kết nối — hãy nạp firmware mới.</span>
@@ -946,9 +956,9 @@
   <details class="card" style="margin-bottom: 20px; font-size: 13px; line-height: 1.6; color: #ddd;">
     <summary style="cursor: pointer; font-weight: bold; color: #00adb5;">❓ Hướng dẫn an toàn &amp; ý nghĩa trạng thái</summary>
     <ul style="margin: 8px 0 0 0; padding-left: 20px;">
-      <li><b>Space</b> = DỪNG KHẨN (cắt dầu + đánh lửa; ECU tự thổi làm mát nếu máy nóng). <b>Shift+Space</b> = TẮT TOÀN BỘ (cả mô-tơ đề). Phím hoạt động ở mọi nơi trừ khi đang gõ chữ trong ô nhập. Lệnh dừng luôn được gửi trước mọi lệnh khác và gửi lại mỗi 0,3 s tới khi ECU xác nhận; sau 5 lần không xác nhận trang báo động đỏ — dùng nút dừng cứng trên ECU / ngắt nguồn bơm.</li>
+      <li><b>Space</b> = DỪNG KHẨN (cắt dầu + đánh lửa; ECU tự thổi làm mát nếu máy nóng). <b>Shift+Space</b> = TẮT TOÀN BỘ (cả mô-tơ đề, KHÔNG thổi làm mát — giống nút cứng giữ 3 s; nút Tắt Bơm cũng không thổi). Máy còn nóng mà không thổi thì trang hiện cảnh báo "Máy còn nóng, chưa thổi nguội" kèm nút 🌀 Thổi làm mát. Phím hoạt động ở mọi nơi trừ khi đang gõ chữ trong ô nhập. Lệnh dừng luôn được gửi trước mọi lệnh khác và gửi lại mỗi 0,3 s tới khi ECU xác nhận; sau 5 lần không xác nhận trang báo động đỏ — dùng nút dừng cứng trên ECU / ngắt nguồn bơm.</li>
       <li>Sau mỗi lần dừng, ECU không nhận lệnh tăng dầu / đánh lửa trong 1,5 s (ESTOP_HOLD).</li>
-      <li><b>Liên kết (heartbeat)</b>: trang gửi tín hiệu sống mỗi 0,5 s (kể cả khi tab ở nền). Nếu ECU không nhận được trong thời gian LINK_TO khi động cơ đang hoạt động, ECU tự dừng khẩn (lỗi E04). Đóng tab, rút USB hay treo trình duyệt đều dẫn tới dừng.</li>
+      <li><b>Liên kết (heartbeat)</b>: trang gửi tín hiệu sống mỗi 0,5 s (kể cả khi tab ở nền). Chỉ khi ECU báo <b>LINK=ARMED</b> (chip "HB ARMED"): nếu ECU không nhận được trong thời gian LINK_TO khi động cơ đang hoạt động, ECU tự dừng khẩn (lỗi E04) — đóng tab, tải lại trang, rút USB hay treo trình duyệt đều dẫn tới dừng. Khi LINK=OFF (LINK_TO=0), LINK=IDLE hoặc firmware cũ, ECU sẽ KHÔNG tự dừng khi mất kết nối — hãy DỪNG trước khi ngắt. Hiện tại: <span id="helpLinkNow">chưa kết nối</span>. Khi động cơ hoạt động, phím F5 / Ctrl+R / Alt+← → bị chặn (không tải lại trang).</li>
       <li><b>Chốt lỗi (TRIP E02–E07)</b>: ECU tự dừng, băng đỏ ghi lý do. Chỉ xóa được bằng nút ACK khi động cơ đã dừng hẳn (LIVE=0). Lỗi phát sinh thêm trong lúc đã ngắt chỉ ghi một dòng log, không đổi băng lỗi.</li>
       <li><b>LIVE=1</b> (động cơ đang hoạt động hoặc chưa có telemetry mới): các nút cấu hình, Wi-Fi, OTA và nạp firmware bị khóa.</li>
       <li><b>RPM</b>: số chỉ hiện khi SIG=OK (STALE = số mờ, giá trị cũ). "---" = không có RPM hợp lệ, kể cả khi tín hiệu mập mờ (AMBIG). Số màu vàng có dấu "?" = RPM chưa đáng tin (UNTRUSTED) — không phải bằng chứng động cơ đang quay; trợ lý không dùng.</li>
@@ -1236,9 +1246,11 @@
     const STOP_MAX_RETRY = 5;        // tối đa 5 lần gửi lại, sau đó báo động
     const TELEMETRY_STALE_MS = 2000;
     const OLD_FW_DETECT_MS = 3000;
+    const SIGNAL_SETTLE_MS = 200;    // sau open(): chờ rồi mới nhả RTS, DTR (xem connectSerial)
     const link = {
       connecting: false, closing: false, keepReading: false, fatal: false, everConnected: false,
       protoV2: false, oldFw: false, firstTeleAt: 0, lastTeleAt: 0, connectedAt: 0, cfgRequested: false,
+      protoLessSince: 0, protoLost: false, notArmedSince: 0, cfgLinkOff: false,
       readDone: null, hbCount: 0
     };
     const TELE_INIT = {
@@ -1247,6 +1259,31 @@
       ign: false, v1: false, v2: false, trip: 'NONE', link: '', purge: false, live: null, proto: 0
     };
     const tele = Object.assign({}, TELE_INIT);
+    // Trạng thái động cơ cuối cùng từ telemetry thật: GIỮ qua mất kết nối / ngắt / tải lại trang (sessionStorage, 15 phút)
+    const KEPT_KEY = 'ecuLastState', KEPT_MAX_MS = 15 * 60 * 1000;
+    let kept = (() => { try { const k = JSON.parse(sessionStorage.getItem(KEPT_KEY) || 'null'); return (k && typeof k === 'object' && isFinite(k.at)) ? k : null; } catch (e) { return null; } })();
+    function keptValid() { return !!kept && Math.abs(Date.now() - Number(kept.at)) <= KEPT_MAX_MS; }
+    function noteKept() {
+      const liveSeen = !!(keptValid() && kept.liveSeen) || !!tele.live;
+      kept = { at: Date.now(), live: !!tele.live, purge: !!tele.purge, egtOk: !!tele.egtOk, egt: tele.egtOk ? Math.round(tele.egt * 10) / 10 : null,
+        trip: tele.trip || 'NONE', pump: tele.pump, start: tele.start, ign: !!tele.ign, v1: !!tele.v1, v2: !!tele.v2, liveSeen };
+      try { sessionStorage.setItem(KEPT_KEY, JSON.stringify(kept)); } catch (e) {}
+    }
+    const keptTrip = (k) => String(k.trip || 'NONE').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 8) || 'NONE';
+    const keptEgtHot = (k) => !!k.egtOk && Number(k.egt) > 100;
+    // LIVE / thổi làm mát / còn đầu ra bật
+    function keptActive(k) { return !!(k.live || k.purge || k.ign || k.v1 || k.v2 || Number(k.pump) > 1000 || Number(k.start) > 1000); }
+    // Không phải "đã dừng và nguội": đang chạy, đang thổi, EGT > 100 °C, hoặc EGT không hợp lệ sau khi động cơ đã chạy
+    function keptNotCold() { return keptValid() && (keptActive(kept) || keptEgtHot(kept) || (!kept.egtOk && !!kept.liveSeen)); }
+    function keptText(k) {
+      const p = [k.live ? 'động cơ ĐANG HOẠT ĐỘNG (LIVE=1)' : 'LIVE=0'];
+      if (k.purge) p.push('đang thổi làm mát (PURGE=1)');
+      p.push(k.egtOk && isFinite(Number(k.egt)) ? 'EGT ' + Math.round(Number(k.egt)) + ' °C' : 'EGT không hợp lệ');
+      if (keptTrip(k) !== 'NONE') p.push('chốt lỗi ' + keptTrip(k));
+      const s = Math.max(0, Math.round((Date.now() - Number(k.at)) / 1000));
+      p.push('cách đây ' + (s < 120 ? s + ' s' : Math.round(s / 60) + ' phút'));
+      return p.join(', ');
+    }
     // Ngưỡng an toàn ECU báo trong CONFIG_DATA (trợ lý dùng; chưa có -> trợ lý dùng ngưỡng giả định thấp)
     const ecuLimits = { pegtMax: NaN, egtMax: NaN, maxRpm: NaN, fromEcu: false };
 
@@ -1379,13 +1416,14 @@
       if (starterThrottleTimer) { clearTimeout(starterThrottleTimer); starterThrottleTimer = null; }
     }
 
-    function issueStop(cmd) {
+    // opts.converted: E-STOP đổi thành alloff ngay sau TẮT TOÀN BỘ — không kéo dài cửa sổ 2 s
+    function issueStop(cmd, opts) {
       const now = performance.now();
       const wrote = writer ? rawWrite(cmd) : null;       // 1) ghi ngay
       cancelThrottles();                                   // 2) bỏ lệnh thanh trượt đang chờ
       dropNormal(() => true);
       txq.fuelHoldUntil = now + ESTOP_HOLD_MS;
-      if (ALLOFF_LIKE.has(cmd)) txq.allOffAt = now;
+      if (ALLOFF_LIKE.has(cmd) && !(opts && opts.converted)) txq.allOffAt = now;
       lastPumpSendTime = 0; lastStarterSendTime = 0;      // thanh trượt lấy lại giá trị từ telemetry
       if (wrote) {
         stopReq = { cmd, t0: now, tries: 1, nextAt: now + STOP_RETRY_MS, confirmed: false, alarmed: false };
@@ -1450,7 +1488,7 @@
       // Ngay sau TẮT TOÀN BỘ: không để estop bật lại mô-tơ đề -> gửi lại alloff
       if (performance.now() - txq.allOffAt < 2000) {
         const sent = !!writer || isSimMode;
-        issueStop('alloff');
+        issueStop('alloff', { converted: true });
         if (sent) showToast('Vừa TẮT TOÀN BỘ < 2 s: gửi lại TẮT TOÀN BỘ (không bật lại đề).', 'danger', 4000);
         return;
       }
@@ -1475,6 +1513,7 @@
         tickWorker.onmessage = (ev) => {
           tickSeen = true;
           if (tickFallback) stopFallbackTicker();
+          if (tickWaiters.size) runTickWaiters();
           if (ev.data === 'hb') heartbeat(); else safetyTick();
         };
         tickWorker.onerror = (ev) => { if (ev && ev.preventDefault) ev.preventDefault(); startFallbackTicker('worker lỗi'); };
@@ -1513,8 +1552,10 @@
         const ref = link.lastTeleAt || link.connectedAt;
         tele.fresh = !!link.lastTeleAt && (now - link.lastTeleAt <= TELEMETRY_STALE_MS);
         if (now - ref > TELEMETRY_STALE_MS) {
-          showLinkLost(link.lastTeleAt ? 'không nhận được telemetry trong ' + ((now - ref) / 1000).toFixed(1) + ' s.'
-                                       : 'chưa nhận được telemetry nào sau khi kết nối.');
+          // cổng vẫn mở: heartbeat vẫn gửi (không tự dừng máy vì lỗi hiển thị), ECU có thể vẫn chạy
+          showLinkLost((link.lastTeleAt ? 'không nhận được telemetry trong ' + ((now - ref) / 1000).toFixed(1) + ' s.'
+                                        : 'chưa nhận được telemetry nào sau khi kết nối.') +
+            ' Không nhận được dữ liệu từ ECU - ECU có thể VẪN ĐANG CHẠY; nút DỪNG vẫn gửi lệnh; nếu không chắc hãy bấm nút dừng cứng.', true);
         } else {
           hideLinkLost();
         }
@@ -1522,6 +1563,13 @@
           link.oldFw = true;
           $('oldFwBanner').classList.add('show');
           logConsole('⚠️ Không thấy PROTO trong telemetry sau 3 s: firmware cũ — tắt hb/getcfg/ack.');
+        }
+        // Phiên đã thấy PROTO=2 mà telemetry mất PROTO >= 3 s (ECU vừa chạy firmware cũ?): chỉ cảnh báo, VẪN gửi hb
+        // (một khung hỏng không bao giờ được làm dừng heartbeat -> E04 giả trên động cơ đang chạy)
+        if (link.protoV2 && !link.protoLost && link.protoLessSince && tele.fresh && tele.proto < 2 && now - link.protoLessSince >= OLD_FW_DETECT_MS) {
+          link.protoLost = true;
+          $('oldFwBanner').classList.add('show');
+          logConsole('⚠️ Telemetry không còn PROTO=2 trong 3 s (ECU vừa khởi động firmware cũ?): ECU có thể KHÔNG tự dừng khi mất kết nối. Trang vẫn gửi heartbeat.');
         }
       }
       checkPendingDots(now);
@@ -1612,13 +1660,27 @@
         else setChip('sbLink', 'CHƯA KẾT NỐI', '');
       } else if (link.fatal) setChip('sbLink', 'MẤT KẾT NỐI USB', 'bad');
       else if (!tele.fresh) setChip('sbLink', 'KHÔNG CÓ TELEMETRY', 'bad');
-      else if (link.protoV2) setChip('sbLink', 'ĐÃ KẾT NỐI · HB ' + (tele.link || '?'), 'ok');
+      else if (link.protoLost) setChip('sbLink', 'ĐÃ KẾT NỐI · KHÔNG CÓ PROTO (FW CŨ?)', tele.live ? 'bad' : 'warn');
+      else if (link.protoV2) {
+        // LIVE=1 mà LINK chưa ARMED (bỏ qua trạng thái IDLE thoáng qua < 1 s sau khởi động / E04): ECU không tự dừng
+        const armed = tele.link === 'ARMED', now = performance.now();
+        if (tele.live && !armed) { if (!link.notArmedSince) link.notArmedSince = now; } else link.notArmedSince = 0;
+        const bad = !!link.notArmedSince && now - link.notArmedSince >= 1000;
+        setChip('sbLink', 'ĐÃ KẾT NỐI · HB ' + (tele.link || '?') + (bad ? ' · ECU KHÔNG TỰ DỪNG' : ''), bad ? 'bad' : tele.link === 'OFF' ? 'warn' : 'ok');
+      }
       else if (link.oldFw) setChip('sbLink', 'ĐÃ KẾT NỐI · FW CŨ', 'warn');
       else setChip('sbLink', 'ĐÃ KẾT NỐI', 'ok');
+      const linkOff = !!port && !link.fatal && (link.cfgLinkOff || (tele.fresh && tele.proto >= 2 && tele.link === 'OFF'));
+      $('linkOffBanner').classList.toggle('show', linkOff);
+      const hl = $('helpLinkNow'), ht = isSimMode && !port ? 'Demo (không có ECU)' : !port || link.fatal ? 'chưa kết nối'
+        : !tele.fresh ? 'chưa có telemetry mới' : autoStopPromised() ? 'LINK=ARMED — ECU sẽ tự dừng (E04) khi mất kết nối'
+        : 'LINK=' + (tele.link || 'không có') + ' — ECU sẽ KHÔNG tự dừng khi mất kết nối';
+      if (hl && hl.textContent !== ht) hl.textContent = ht;
       if (tele.fresh && tele.live !== null) setChip('sbLive', tele.live ? '🔥 ĐỘNG CƠ ĐANG HOẠT ĐỘNG' : 'ĐẦU RA AN TOÀN', tele.live ? 'bad' : 'ok');
       else setChip('sbLive', (port || isSimMode) ? 'TRẠNG THÁI ĐỘNG CƠ: ?' : null, 'warn');
       setChip('sbTrip', (tele.fresh && tele.trip && tele.trip !== 'NONE') ? 'CHỐT LỖI ' + tele.trip : null, 'bad');
       setChip('sbPurge', (tele.fresh && tele.purge) ? '🌀 ĐANG THỔI LÀM MÁT' : null, 'warn');
+      setChip('sbRpm', (tele.fresh && w07Chip()) ? '⚠️ RPM chưa xác minh' : null, 'warn');
       setChip('sbDemo', isSimMode ? '🎮 DEMO (giả lập, không điều khiển ECU)' : null, 'sb-demo');
       const cb = $('connectBtn');
       if (port && !link.fatal) {
@@ -1631,9 +1693,14 @@
       }
     }
 
-    function showLinkLost(detail) {
+    // ECU chỉ tự dừng (E04) khi mất kết nối nếu telemetry MỚI báo giao thức v2 và LINK=ARMED
+    function autoStopPromised() { return !!port && !link.fatal && tele.fresh && tele.proto >= 2 && tele.link === 'ARMED'; }
+
+    function showLinkLost(detail, portOpen) {
       const b = $('disconnectOverlay');
       $('linkLostDetail').textContent = detail;
+      const btn = $('linkLostReconnectBtn'), lbl = portOpen ? '🔌 Ngắt rồi kết nối lại' : '🔌 Kết nối lại';
+      if (btn.textContent !== lbl) btn.textContent = lbl;
       if (!b.classList.contains('show')) {
         b.classList.add('show');
         resetRxSamplingRate();
@@ -1650,27 +1717,90 @@
       E06: 'QUÁ TỐC ĐỘ: RPM vượt giới hạn — ECU đã dừng khẩn cấp.',
       E07: 'MẤT TÍN HIỆU RPM khi đang chạy bằng nhiên liệu — ECU đã dừng khẩn cấp.'
     };
+    // E06 khi khung telemetry cuối có RNOISE khác CLEAN hoặc SIG khác OK: có thể do nhiễu (không nới lỏng gì, chỉ giải thích)
+    let e06Info = null;   // { rpm, limit, rnoise, sig, suspect }
+    function noteE06(d) {
+      e06Info = { rpm: String(d.RPM || '?').slice(0, 10), limit: String(d.LIMIT || '?').slice(0, 10), rnoise: tele.rnoise || '?', sig: tele.sig || '?',
+        suspect: (!!tele.rnoise && tele.rnoise !== 'CLEAN') || (!!tele.sig && tele.sig !== 'OK') };
+    }
+    function e06Hint() {
+      const e = e06Info;
+      if (!e || !e.suspect) return '';
+      return ' Tín hiệu RPM không đáng tin - có thể do nhiễu, kiểm tra mạch RPM (RPM lúc ngắt ' + e.rpm + ', RNOISE=' + e.rnoise + ', SIG=' + e.sig + ').';
+    }
     function updateTripBanner() {
       const b = $('tripBanner');
       const code = tele.trip || 'NONE';
       if (!tele.fresh && !isSimMode) { b.classList.remove('show'); return; }
       if (code === 'NONE' || code === '') { b.classList.remove('show'); return; }
       $('tripCode').textContent = '⛔ CHỐT LỖI ' + code;
-      $('tripText').textContent = (TRIP_TEXT[code] || 'ECU báo lỗi ' + code + '.') + ' Kiểm tra nguyên nhân, rồi bấm ACK khi động cơ đã dừng hẳn.';
+      $('tripText').textContent = (TRIP_TEXT[code] || 'ECU báo lỗi ' + code + '.') + (code === 'E06' ? e06Hint() : '') + ' Kiểm tra nguyên nhân, rồi bấm ACK khi động cơ đã dừng hẳn.';
       const ack = $('tripAckBtn');
       const canAck = !tele.live && (isSimMode || (link.protoV2 && !!writer));
       ack.disabled = !canAck;
-      ack.title = canAck ? 'Gửi lệnh ack để xóa chốt lỗi' : 'Chỉ ACK được khi động cơ đã dừng hẳn (LIVE=0)';
+      ack.title = canAck ? 'Gửi lệnh ack để xóa chốt lỗi' : tele.purge ? 'Đợi thổi làm mát xong (PURGE=1) rồi mới xác nhận lỗi' : 'Chỉ ACK được khi động cơ đã dừng hẳn (LIVE=0)';
       b.classList.add('show');
     }
 
     let bootInfo = null;   // { rst, t }
+    let bootCheck = null;  // EV:BOOT bình thường vừa đến: telemetry đầu tiên sau đó còn được kiểm tra EGT
+    function showAbnormalBoot(rst, t, k, egtAfter) {
+      bootInfo = { rst, t };
+      let txt = '🔴 ECU VỪA KHỞI ĐỘNG LẠI ' + (ABNORMAL_RESET.has(rst) ? 'BẤT THƯỜNG ' : '') + '(RST=' + rst + ') lúc ' + t;
+      if (k) {
+        txt += ' khi động cơ chưa dừng hẳn / còn nóng — trạng thái cuối trước khi reset: ' + keptText(k) + '.';
+        if (keptTrip(k) !== 'NONE') txt += ' Chốt lỗi trước khi reset: ' + keptTrip(k) + ' (đã mất do ECU khởi động lại).';
+        txt += ' Nguyên nhân có thể: mạch tự reset DTR/RTS khi kết nối lại, nguồn chập chờn, nút reset.';
+      } else if (egtAfter !== undefined) {
+        txt += ' nhưng EGT sau khởi động là ' + Math.round(egtAfter) + ' °C — động cơ còn nóng.';
+      } else txt += '.';
+      txt += ' Mọi đầu ra đã bị ngắt, KHÔNG có thổi làm mát sau khởi động lại. Kiểm tra nguồn / nhiễu trước khi chạy tiếp.';
+      $('bootText').textContent = txt;
+      $('bootBanner').classList.add('show');
+      updateBootCool();
+      playBeepWarning();
+      logConsole(txt);
+      sessionEvent('BOOT:ABNORMAL');
+    }
+    // Gọi với telemetry thật đầu tiên sau một EV:BOOT bình thường: EGT hợp lệ > 100 °C -> khởi động lại khi máy còn nóng
+    function checkBootFirstTele() {
+      const b = bootCheck;
+      if (!b) return;
+      bootCheck = null;
+      if (tele.egtOk && tele.egt > 100) showAbnormalBoot(b.rst, b.t, null, tele.egt);
+    }
     function updateBootCool() {
       if (!bootInfo) return;
       const hot = !tele.egtOk || tele.egt > 100;
       $('bootCoolBtn').style.display = hot ? '' : 'none';
       $('bootCoolBtn').textContent = tele.egtOk ? '🌀 Thổi làm mát (EGT ' + tele.egt.toFixed(0) + ' °C)' : '🌀 Thổi làm mát (EGT không rõ)';
     }
+
+    // Máy còn nóng mà ECU KHÔNG thổi làm mát (TẮT TOÀN BỘ, Shift+Space, nút cứng giữ 3 s, Tắt Bơm...): cảnh báo cố định
+    // + nút thổi làm mát (chỉ gửi khi bấm). Hết khi đang thổi (PURGE=1) hoặc EGT hợp lệ < 80 °C. Không tự gửi lệnh nào.
+    const HOT_EGT_C = 80;
+    let hotWarnOn = false;
+    function engineHotNow() {
+      if (tele.egtOk) return tele.egt > HOT_EGT_C;
+      return !isSimMode && keptValid() && !!kept.liveSeen;   // EGT không hợp lệ sau khi động cơ đã chạy trong phiên
+    }
+    function hotHint() {
+      return engineHotNow() ? ' Máy còn nóng (' + (tele.egtOk ? 'EGT ' + Math.round(tele.egt) + ' °C' : 'EGT không hợp lệ') + '), chưa thổi nguội — bấm "🌀 Thổi làm mát" trên cảnh báo.' : '';
+    }
+    function updateHotWarning(sim) {
+      let on = hotWarnOn;
+      if (tele.live || tele.purge) on = false;
+      else if (tele.egtOk) { if (tele.egt > HOT_EGT_C) on = true; else if (tele.egt < HOT_EGT_C) on = false; }
+      else on = !sim && keptValid() && !!kept.liveSeen;
+      if (on) {
+        const t = '🌡️ Máy còn nóng, chưa thổi nguội — ' + (tele.egtOk ? 'EGT ' + Math.round(tele.egt) + ' °C' : 'EGT không hợp lệ sau khi động cơ đã chạy, không biết máy đã nguội chưa') +
+          ', ECU KHÔNG thổi làm mát (PURGE=0). Bấm "🌀 Thổi làm mát" để mô-tơ đề thổi nguội buồng đốt (không để ai ở gần cửa hút).';
+        if ($('hotText').textContent !== t) $('hotText').textContent = t;
+      }
+      $('hotBanner').classList.toggle('show', on);
+      hotWarnOn = on;
+    }
+    function hideHotWarning() { hotWarnOn = false; $('hotBanner').classList.remove('show'); }
 
     /* Chấm trạng thái chờ ECU xác nhận lệnh bật/tắt */
     const pendingDots = {};
@@ -2080,8 +2210,15 @@
       $('estopAlarmDismiss').addEventListener('click', () => { $('estopAlarm').classList.remove('show'); });
       $('tripAckBtn').addEventListener('click', sendAck);
       $('bootCoolBtn').addEventListener('click', () => { issueStop('coolstop'); });
+      $('hotCoolBtn').addEventListener('click', () => { issueStop('coolstop'); });
       $('bootDismissBtn').addEventListener('click', () => { bootInfo = null; $('bootBanner').classList.remove('show'); });
-      $('linkLostReconnectBtn').addEventListener('click', () => connectSerial());
+      $('linkLostReconnectBtn').addEventListener('click', async () => {
+        if (link.connecting || isFlashingInProgess) { connectSerial(); return; }
+        if (reconnectNeedsConfirm('reconnect')) return;
+        // Cổng còn mở nhưng ECU im lặng: ngắt rồi kết nối lại (không thì "đang kết nối rồi")
+        if (port && !link.fatal && !link.closing) await disconnectSerial(true);
+        connectSerial();
+      });
       ['pumpSlider', 'starterSlider'].forEach(id => { const el = $(id); if (el) el.addEventListener('change', () => el.blur()); });
       ['wifiSsidInput', 'otaHostInput'].forEach(id => { const el = $(id); if (el) el.addEventListener('input', () => { el.dataset.dirty = '1'; }); });
       $('adminTokenOk').addEventListener('click', () => finishAdminTokenAsk(true));
@@ -2091,9 +2228,15 @@
         else if (e.key === 'Escape') { e.preventDefault(); finishAdminTokenAsk(false); }
       });
       const bar = $('safetyBar');
-      const setBarH = () => document.documentElement.style.setProperty('--sbar-h', bar.offsetHeight + 'px');
+      const bstack = $('bannerStack');
+      const setBarH = () => {
+        document.documentElement.style.setProperty('--sbar-h', bar.offsetHeight + 'px');
+        const anyBanner = Array.prototype.some.call(bstack.children, (el) => el.offsetHeight > 0);
+        document.documentElement.style.setProperty('--bstack-h', (anyBanner ? bstack.offsetHeight : 0) + 'px');
+      };
       setBarH();
-      if (window.ResizeObserver) new ResizeObserver(setBarH).observe(bar); else window.addEventListener('resize', setBarH);
+      if (window.ResizeObserver) { const ro = new ResizeObserver(setBarH); ro.observe(bar); ro.observe(bstack); }
+      else { window.addEventListener('resize', setBarH); setInterval(setBarH, 500); }
       startTicker();
       updateSafetyBar();
       // Trang mở qua đường dẫn sâu (vd. /a/b): "vendor/..." tương đối không tới được -> thử /vendor/ của máy chủ
@@ -2165,14 +2308,27 @@
 
     function bindStopButton(el, fn) {
       if (!el) return;
-      let last = -1e9;
+      let last = -1e9, pressFired = false;
       const fire = () => { const n = performance.now(); if (n - last < 1000) return; last = n; fn(); };
-      el.addEventListener('pointerdown', (ev) => { if (ev.pointerType !== 'touch' && ev.button === 0) fire(); });
-      el.addEventListener('click', fire);
+      // Chuột (nút trái) / bút / cảm ứng: hành động ngay khi nhấn xuống (giữ lâu không làm chậm hay hủy lệnh dừng)
+      el.addEventListener('pointerdown', (ev) => {
+        pressFired = ev.pointerType === 'touch' || ev.button === 0;
+        if (pressFired) fire();
+      });
+      // Nhấn giữ trên màn hình cảm ứng / chuột phải: không mở menu; chuột phải / cử chỉ bị hủy cũng là lệnh dừng
+      el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); if (!pressFired) fire(); });
+      el.addEventListener('pointercancel', () => { if (!pressFired) fire(); });
+      el.addEventListener('click', (ev) => {
+        if (ev.detail !== 0 && pressFired) { pressFired = false; return; }   // click của chính lần nhấn đã gửi lệnh
+        fire();                                                            // bàn phím (Enter) / click không có pointerdown
+      });
     }
 
     /* ===== KẾT NỐI / NGẮT KẾT NỐI ===== */
-    document.getElementById('connectBtn').addEventListener('click', () => connectSerial());
+    document.getElementById('connectBtn').addEventListener('click', () => {
+      if ((!port || link.fatal) && !link.connecting && !isFlashingInProgess && reconnectNeedsConfirm('connect')) return;
+      connectSerial();
+    });
 
     function resetTelemetryState() {
       Object.assign(tele, TELE_INIT);
@@ -2180,6 +2336,7 @@
       resetAssistant();
       for (const id in pendingDots) { delete pendingDots[id]; const el = $(id); if (el) el.classList.remove('pending'); }
       $('tripBanner').classList.remove('show');
+      hideHotWarning();
     }
 
     // existingPort: cổng trình nạp firmware vừa dùng xong (mở lại telemetry, không hỏi chọn cổng). Trả về true nếu đã kết nối.
@@ -2197,11 +2354,11 @@
         if (port) await disconnectSerial(true);  // dọn cổng cũ đã hỏng
         const p = existingPort || await navigator.serial.requestPort();
         await p.open({ baudRate: 115200, bufferSize: 65536 });
-        try { await p.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) { /* không hỗ trợ: bỏ qua */ }
         port = p;
-        writer = p.writable.getWriter();
+        writer = p.writable.getWriter();         // lệnh DỪNG ghi được ngay, kể cả trong lúc chờ dưới đây
         Object.assign(link, { fatal: false, closing: false, keepReading: true, everConnected: true, protoV2: false, oldFw: false,
-          firstTeleAt: 0, lastTeleAt: 0, connectedAt: performance.now(), cfgRequested: false, hbCount: 0 });
+          firstTeleAt: 0, lastTeleAt: 0, connectedAt: performance.now(), cfgRequested: false, hbCount: 0,
+          protoLessSince: 0, protoLost: false, notArmedSince: 0, cfgLinkOff: false });
         resetTxQueue();
         resetTelemetryState();
         $('oldFwBanner').classList.remove('show');
@@ -2211,6 +2368,16 @@
         cb.style.backgroundColor = "#00ff87";
         cb.style.color = "#000";
         $('disconnectBtn').style.display = "inline-block";
+        // Nhả DTR/RTS (mở cổng thì hệ điều hành bật cả hai) để đóng cổng sau này không tạo xung reset. Trình duyệt đổi
+        // từng đường một (DTR trước) trên mọi hệ điều hành; DTR=0/RTS=1 là trạng thái reset (EN thấp) của mạch tự reset
+        // trên board ESP32 -> luôn nhả RTS TRƯỚC (trạng thái trung gian DTR=1/RTS=0 chỉ kéo IO0 thấp, EN vẫn cao), mỗi
+        // lần một đường. Chờ 200 ms sau open(): board bị driver reset lúc mở cổng phải đọc xong chân IO0 khi khởi động.
+        await sleepTicked(SIGNAL_SETTLE_MS);
+        if (port !== p || link.fatal || link.closing) return false;
+        try { await p.setSignals({ requestToSend: false }); } catch (e) { /* không hỗ trợ: bỏ qua */ }
+        try { await p.setSignals({ dataTerminalReady: false }); } catch (e) { /* không hỗ trợ: bỏ qua */ }
+        if (port !== p || link.fatal || link.closing) return false;
+        link.connectedAt = performance.now();
         logConsole('System -> Đã mở cổng COM 115200. Chỉ đọc cấu hình (getcfg) — trang không tự gửi cấu hình xuống ECU.');
         sessionEvent('USB:CONNECT');
         link.readDone = readLoop(p);
@@ -2227,9 +2394,9 @@
 
     document.getElementById('disconnectBtn').addEventListener('click', () => {
       if (port && engineMaybeLive()) {
-        const msg = link.protoV2
+        const msg = autoStopPromised()
           ? 'Động cơ đang hoạt động: ngắt kết nối thì ECU sẽ tự DỪNG KHẨN CẤP (E04) sau vài giây'
-          : 'Động cơ đang hoạt động và firmware cũ KHÔNG tự dừng khi mất kết nối — hãy DỪNG trước';
+          : 'Động cơ đang hoạt động: ECU sẽ KHÔNG tự dừng khi mất kết nối - hãy DỪNG trước khi ngắt';
         if (needsSecondClick('disconnect', msg)) return;
       }
       disconnectSerial();
@@ -2237,15 +2404,32 @@
 
     // Xác nhận không chặn trang: bấm lần 2 trong 5 s
     const confirmArm = {};
-    function needsSecondClick(key, message) {
+    function needsSecondClick(key, message, asIs) {
       const now = performance.now();
       if (confirmArm[key] && now - confirmArm[key] < 5000) { delete confirmArm[key]; return false; }
       confirmArm[key] = now;
-      showToast(message + ' — bấm lại lần nữa trong 5 giây để xác nhận.', 'warning', 5000);
+      showToast(asIs ? message : message + ' — bấm lại lần nữa trong 5 giây để xác nhận.', 'warning', 5000);
       return true;
+    }
+    // Mở cổng có thể reset ECU (mạch tự reset DTR/RTS, driver) -> bấm 2 lần khi trạng thái cuối chưa "đã dừng và nguội"
+    function reconnectNeedsConfirm(key) {
+      if (!keptNotCold()) return false;
+      return needsSecondClick(key, 'Kết nối lại có thể KHỞI ĐỘNG LẠI ECU (mạch tự reset DTR/RTS của board): máy đang chạy sẽ tắt đột ngột / đang thổi nguội sẽ dừng. Lần cuối: ' +
+        keptText(kept) + '. Bấm lần nữa để kết nối.', true);
     }
 
     const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
+    // Chờ cả theo nhịp của worker: tab nền bị bóp setTimeout (tới 10 s) không làm chậm việc kết nối
+    const tickWaiters = new Set();
+    function sleepTicked(ms) {
+      return new Promise((resolve) => {
+        const w = { until: performance.now() + ms, fin: null };
+        w.fin = () => { if (!tickWaiters.delete(w)) return; resolve(); };
+        tickWaiters.add(w);
+        setTimeout(w.fin, ms);
+      });
+    }
+    function runTickWaiters() { const n = performance.now(); for (const w of Array.from(tickWaiters)) if (n >= w.until) w.fin(); }
 
     async function disconnectSerial(silent) {
       const p = port;
@@ -2262,7 +2446,8 @@
       }
       writer = null; reader = null; port = null;
       if (p) { sessionEvent('USB:DISCONNECT'); try { await p.close(); } catch (e) {} }
-      Object.assign(link, { closing: false, fatal: false, protoV2: false, oldFw: false, firstTeleAt: 0, lastTeleAt: 0, cfgRequested: false });
+      Object.assign(link, { closing: false, fatal: false, protoV2: false, oldFw: false, firstTeleAt: 0, lastTeleAt: 0, cfgRequested: false,
+        protoLessSince: 0, protoLost: false, notArmedSince: 0, cfgLinkOff: false });
       resetTelemetryState();
       resetRxSamplingRate();
       hideLinkLost();
@@ -2421,7 +2606,9 @@
       ENGINE_HOT: 'động cơ còn nóng (EGT > 100 °C) — chưa cho cập nhật OTA.',
       RANGE: 'giá trị ngoài phạm vi cho phép.',
       DISABLED: 'tính năng này đã bị tắt trong firmware.',
-      NO_ROTATION: 'động cơ chưa quay (đề chưa chạy, RPM ≤ 1000) — không cho bật đánh lửa + nhiên liệu vào động cơ đứng yên. Chạy đề trước.'
+      NO_ROTATION: 'chưa có bằng chứng trục quay (đề ≤ 1000 µs và RPM chưa hợp lệ / chưa đáng tin) — không cho bật đánh lửa + nhiên liệu vào động cơ đứng yên. Chạy đề trước.',
+      BUSY: 'ECU đang bận gửi dữ liệu - lệnh CHƯA được thực hiện, gửi lại',
+      OTA_BUSY: 'ECU đang nhận firmware qua mạng (ArduinoOTA) — không cho bật bơm / van / đánh lửa / đề trong lúc nạp.'
     };
     // Văn bản riêng theo lệnh (cùng mã lý do nhưng ý nghĩa khác)
     function refuseText(reason, cmd) {
@@ -2436,10 +2623,16 @@
       if (reason === 'RANGE' && /^set ota (host|url)/.test(c)) return 'URL OTA quá dài (tối đa ' + OTA_URL_MAX + ' ký tự).';
       return REFUSE_TEXT[reason] || ('lý do ' + reason + '.');
     }
+    const recentRefusals = [];   // { t, reason, kw } — 20 lần từ chối gần nhất
+    let lastNoRotAt = -1e9;
+    function refusedSince(t0, kws) { return recentRefusals.some(r => r.t >= t0 && kws.includes(r.kw)); }
     function handleRefused(line) {
       const p = line.split('|');
       const reason = (p[1] || '').trim().toUpperCase();
       const cmd = p.slice(2).join('|').trim();
+      recentRefusals.push({ t: performance.now(), reason, kw: cmd.toLowerCase().split(' ')[0] });
+      if (recentRefusals.length > 20) recentRefusals.shift();
+      if (reason === 'NO_ROTATION') lastNoRotAt = performance.now();
       showToast('ECU TỪ CHỐI "' + cmd + '": ' + refuseText(reason, cmd), 'warning', 6000);
       playBeepWarning();
       if (cfgVerify && /^set /i.test(cmd)) { cfgVerify = null; showToast('Ngưỡng an toàn KHÔNG được ECU chấp nhận — giá trị trong ô là của ECU sau khi đọc lại.', 'danger', 6000); requestEcuConfig(false); }
@@ -2455,15 +2648,15 @@
         if (parseInt(d.PROTO, 10) >= 2) markProtoV2();
       }
       const t = new Date().toLocaleTimeString();
-      if (ABNORMAL_RESET.has(rst)) {
-        bootInfo = { rst, t };
-        $('bootText').textContent = '🔴 ECU VỪA KHỞI ĐỘNG LẠI BẤT THƯỜNG (RST=' + rst + ') lúc ' + t +
-          '. Mọi đầu ra đã bị ngắt, KHÔNG có thổi làm mát sau khởi động lại. Kiểm tra nguồn / nhiễu trước khi chạy tiếp.';
-        $('bootBanner').classList.add('show');
-        updateBootCool();
-        playBeepWarning();
+      // Bất thường theo lý do reset HOẶC theo trạng thái giữ lại từ trước (đang chạy / thổi / còn đầu ra / EGT > 100 °C),
+      // vì reset qua chân EN (mạch tự reset, nguồn, nút) cũng báo RST=POWERON. EGT không hợp lệ một mình không tính.
+      const k = (!sim && keptValid() && (keptActive(kept) || keptEgtHot(kept))) ? kept : null;
+      bootCheck = null;
+      if (ABNORMAL_RESET.has(rst) || k) {
+        showAbnormalBoot(rst, t, k);
       } else {
         showToast('ECU vừa khởi động (RST=' + rst + (d.VER ? ', VER=' + d.VER : '') + ').', 'info', 5000);
+        if (!sim) bootCheck = { rst, t };
       }
     }
 
@@ -2484,6 +2677,9 @@
     const RPM_UNTRUSTED_TEXT = 'RPM chưa đáng tin (không tăng lên từ tốc độ thấp / không giảm khi dừng)';
     const RPM_AMBIG_TEXT = 'Tín hiệu RPM mập mờ (xung đôi) - chưa dùng được';
     let lastW08ToastAt = -1e9;
+    const W07_TOAST_GAP_MS = 30000;
+    const w07 = { phase: 0, fuel: false, seenPhase: -1, toastPhase: -1, toastAt: -1e9 };   // phase: đợt cấp dầu (theo telemetry)
+    function w07Chip() { return w07.fuel && w07.seenPhase === w07.phase && !tele.rpmTrusted; }
     let lastNoiseToastAt = 0;
     function handleEventCode(line) {
       const m = /^(ERR:E\d\d|EV:[A-Z0-9_]+)/.exec(line);
@@ -2505,12 +2701,13 @@
       if (code.startsWith('ERR:E')) {
         const e = code.slice(4);
         type = (e === 'E01') ? 'warning' : 'danger';
+        if (e === 'E06') noteE06(d);
         msg = (e === 'E01') ? 'CẢNH BÁO AN TOÀN (E01): Cả 2 van nhiên liệu (V1 & V2) đều đang ĐÓNG! Mở ít nhất 1 van trước khi bật Bơm.'
-                            : ('LỖI ' + e + ': ' + (TRIP_TEXT[e] || 'ECU báo lỗi.') + (parts.length > 1 ? ' [' + parts.slice(1).join(' | ') + ']' : ''));
+                            : ('LỖI ' + e + ': ' + (TRIP_TEXT[e] || 'ECU báo lỗi.') + (parts.length > 1 ? ' [' + parts.slice(1).join(' | ') + ']' : '') + (e === 'E06' ? e06Hint() : ''));
       } else {
         switch (code) {
-          case 'EV:A01': msg = 'TỰ ĐỘNG KHÓA: Đã Tắt Bơm -> Tự động đóng cả 2 Van nhiên liệu (V1 & V2).'; break;
-          case 'EV:A02': msg = 'TỰ ĐỘNG KHÓA: Đã đóng cả 2 Van -> Tự động ngắt Bơm nhiên liệu.'; break;
+          case 'EV:A01': { const h = hotHint(); msg = 'TỰ ĐỘNG KHÓA: Đã Tắt Bơm -> Tự động đóng cả 2 Van nhiên liệu (V1 & V2).' + h; if (h) type = 'warning'; break; }
+          case 'EV:A02': { const h = hotHint(); msg = 'TỰ ĐỘNG KHÓA: Đã đóng cả 2 Van -> Tự động ngắt Bơm nhiên liệu.' + h; if (h) type = 'warning'; break; }
           case 'EV:A03':
             type = 'warning';
             if (d.EGT !== undefined) msg = 'ĐÃ DỪNG KHẨN CẤP — ECU đang thổi làm mát buồng đốt bằng mô-tơ đề (EGT ' + d.EGT + ' °C).';
@@ -2518,7 +2715,7 @@
             else msg = 'ĐÃ DỪNG KHẨN CẤP (ECU báo A03).';
             break;
           case 'EV:A04': msg = 'Đã dừng — máy nguội, không cần thổi làm mát'; break;
-          case 'EV:A05': type = 'warning'; msg = 'ĐÃ TẮT TOÀN BỘ: ECU đã ngắt tất cả đầu ra (bơm, đề, đánh lửa, van).'; break;
+          case 'EV:A05': type = 'warning'; msg = 'ĐÃ TẮT TOÀN BỘ: ECU đã ngắt tất cả đầu ra (bơm, đề, đánh lửa, van) — không thổi làm mát.' + hotHint(); break;
           case 'EV:A06':
             if ((parts[1] || '').trim() === 'COOL_TIMEOUT') { type = 'warning'; msg = 'Hết thời gian thổi làm mát tự động — đề đã tắt. Kiểm tra lại nhiệt độ động cơ!'; }
             else msg = 'Thổi làm mát xong' + (d.EGT !== undefined ? ' (EGT ' + d.EGT + ' °C)' : '') + ' — đề đã tắt.';
@@ -2532,7 +2729,17 @@
             if ((parts[1] || '').trim() === 'DISARMED') { type = 'warning'; msg = 'ECU tạm tắt giám sát liên kết (không nhận heartbeat).'; }
             else { logConsole('System -> ECU đã bật giám sát liên kết (heartbeat).'); }
             break;
-          case 'EV:W07': type = 'warning'; msg = 'CẢNH BÁO: đang cấp nhiên liệu > 3 s mà chưa có RPM hợp lệ (RPM chưa xác minh).'; break;
+          case 'EV:W07': {
+            // ECU nhắc mỗi 5 s; trang: thông báo lần đầu của mỗi đợt cấp dầu, sau đó tối đa 1 lần / 30 s (mọi dòng vẫn vào log)
+            const n = performance.now();
+            w07.seenPhase = w07.phase;
+            if (w07.toastPhase !== w07.phase || n - w07.toastAt >= W07_TOAST_GAP_MS) {
+              w07.toastPhase = w07.phase; w07.toastAt = n;
+              type = 'warning'; msg = 'CẢNH BÁO: đang cấp nhiên liệu > 3 s mà chưa có RPM hợp lệ (RPM chưa xác minh).';
+            }
+            updateSafetyBar();
+            break;
+          }
           case 'EV:W08': {
             // ECU tự giới hạn (30 s / 5 s); trang chỉ hiện tối đa 1 thông báo mỗi 30 s, các lần sau ghi log
             const n = performance.now();
@@ -2541,6 +2748,15 @@
               type = 'warning';
               msg = 'CẢNH BÁO (W08): ' + RPM_UNTRUSTED_TEXT + (d.RPM !== undefined ? ' — RPM=' + String(d.RPM).slice(0, 12) : '') + '.';
             }
+            break;
+          }
+          case 'EV:RX_BUSY': {
+            // ECU không thực hiện các dòng lệnh đến lúc cổng serial của nó bận (lệnh DỪNG luôn được thực hiện)
+            const n = parseInt(d.DROPPED, 10);
+            type = 'warning';
+            msg = 'ECU đã bỏ qua ' + (isFinite(n) ? n : '?') + ' lệnh do cổng serial bận - kiểm tra lại trạng thái rồi gửi lại';
+            logConsole('⚠️ ' + msg + '.');
+            if (cfgVerify) { cfgVerify = null; requestEcuConfig(false); showToast('Ngưỡng an toàn có thể CHƯA được ECU thực hiện — đang đọc lại cấu hình từ ECU.', 'warning', 6000); }
             break;
           }
           case 'EV:TRIP2':
@@ -2702,7 +2918,12 @@
     }
 
     // --- ĐIỀU KHIỂN ĐỒNG THỜI (DUAL SYNC: ĐỀ + BƠM) ---
+    const DUAL_CONFIRM_MS = 700;   // chờ ECU từ chối (nếu có) trước khi báo đã tăng/giảm
     function adjustDual(direction) {
+      // Bơm chưa chạy + IGN bật + đề chưa chạy (telemetry START ≤ 1000): ECU sẽ từ chối bơm (NO_ROTATION) -> chỉ tăng đề
+      const pumpNow = parseInt(document.getElementById('pumpSlider').value) || 1000;
+      const starterOnly = direction > 0 && pumpNow <= 1000 && tele.pump <= 1000 && tele.ign && tele.start <= 1000;
+      const t0 = performance.now();
       // 1. Tinh chỉnh Mô-tơ Đề (Starter)
       let currentStarter = parseInt(document.getElementById('starterSlider').value) || 1000;
       let stepStarter = parseInt(document.getElementById('starterStepVal').value) || 10;
@@ -2711,6 +2932,10 @@
       if (newStarter < 1000) newStarter = 1000;
       document.getElementById('starterSlider').value = newStarter;
       updateStarterFromSlider(newStarter);
+      if (starterOnly) {
+        showToast('⚡ ĐỒNG BỘ: chỉ tăng Đề (' + newStarter + 'µs). Bơm chưa tăng: đề chưa chạy - bấm lần nữa khi đề đã quay.', 'warning', 4000);
+        return;
+      }
 
       // 2. Tinh chỉnh Bơm nhiên liệu (Pump)
       let currentPump = parseInt(document.getElementById('pumpSlider').value) || 1000;
@@ -2722,7 +2947,16 @@
       updatePumpFromSlider(newPump);
 
       let actionText = direction > 0 ? "TĂNG" : "GIẢM";
-      showToast(`⚡🌊 ĐỒNG BỘ: Đã ${actionText} Đề (${newStarter}µs, ${direction > 0 ? '+' : ''}${direction * stepStarter}) & Bơm (${newPump}µs, ${direction > 0 ? '+' : ''}${direction * stepPump})`, "info", 2000);
+      const okText = `⚡🌊 ĐỒNG BỘ: Đã ${actionText} Đề (${newStarter}µs, ${direction > 0 ? '+' : ''}${direction * stepStarter}) & Bơm (${newPump}µs, ${direction > 0 ? '+' : ''}${direction * stepPump})`;
+      // Chỉ báo thành công khi ECU không từ chối đề/bơm trong thời gian xác nhận
+      if (!writer && !isSimMode) return;
+      // Trang đã chặn bơm (cả 2 van đóng: thanh trượt về 1000) hoặc lệnh tăng bị bỏ do vừa DỪNG: không báo "đã tăng"
+      if ((parseInt(document.getElementById('pumpSlider').value) || 1000) !== newPump) return;
+      if (direction > 0 && t0 < txq.fuelHoldUntil) return;
+      setTimeout(() => {
+        if (refusedSince(t0, ['starter', 'pump'])) return;
+        showToast(okText, "info", 2000);
+      }, DUAL_CONFIRM_MS);
     }
 
     function startPumpCustom() {
@@ -2759,7 +2993,7 @@
 
     async function loadSdConfig() {
       if (liveGuard('Tải cấu hình SD')) return;
-      if (needsSecondClick('loadcfg', 'Tải cấu hình từ thẻ SD sẽ GHI ĐÈ cấu hình đang lưu trong ECU (NVS)')) return;
+      if (needsSecondClick('loadcfg', (hotWarnOn ? 'Máy còn nóng, chưa thổi nguội. ' : '') + 'Tải cấu hình từ thẻ SD sẽ GHI ĐÈ cấu hình đang lưu trong ECU (NVS)')) return;
       const ok = await sendCmd('loadcfg');
       if (ok) requestEcuConfig(false);
     }
@@ -2767,12 +3001,32 @@
     /* ===== BÀN PHÍM: Space = DỪNG KHẨN CẤP (pha capture, mọi nơi trừ ô nhập chữ) ===== */
     function isTextEntry(el) {
       if (!el || el.nodeType !== 1) return false;
+      if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && (el.readOnly || el.disabled)) return false;
       if (el.isContentEditable) return true;
       if (el.tagName === 'TEXTAREA') return true;
       if (el.tagName === 'INPUT') return ['text', 'password', 'search', 'url', 'email', 'tel'].includes((el.type || 'text').toLowerCase());
       return false;
     }
     function isSpaceKey(e) { return e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar'; }
+    // Điều hướng do vô ý khi động cơ hoạt động (F5, Ctrl/Cmd+R, Alt+←/→, phím Back/Forward, nút chuột 4/5): chặn không
+    // dùng hộp thoại (hộp thoại beforeunload làm dừng heartbeat); đóng tab thì không chặn được — beforeunload còn đó.
+    function navGuardOn() { return !!port && engineMaybeLive(); }
+    function isNavKey(e) {
+      const k = e.key;
+      if (k === 'F5' || k === 'BrowserBack' || k === 'BrowserForward' || k === 'BrowserRefresh') return true;
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyR' || k === 'r' || k === 'R')) return true;
+      return e.altKey && (k === 'ArrowLeft' || k === 'ArrowRight');
+    }
+    let navToastAt = -1e9;
+    function navBlocked() {
+      const n = performance.now();
+      if (n - navToastAt < 2000) return;
+      navToastAt = n;
+      showToast('Máy đang chạy - không tải lại trang' + (autoStopPromised() ? ' (tải lại / đóng trang thì ECU tự dừng E04).' : ' (ECU sẽ KHÔNG tự dừng nếu trang bị đóng — hãy DỪNG trước).'), 'warning', 4000);
+    }
+    ['mousedown', 'mouseup', 'auxclick'].forEach((type) => window.addEventListener(type, (e) => {
+      if ((e.button === 3 || e.button === 4) && navGuardOn()) { e.preventDefault(); e.stopImmediatePropagation(); if (type === 'mouseup') navBlocked(); }
+    }, true));
     window.addEventListener('keydown', (e) => {
       const t = (e.target && e.target.nodeType === 1) ? e.target : document.activeElement;
       if (isSpaceKey(e)) {
@@ -2781,6 +3035,12 @@
         e.stopImmediatePropagation();
         if (e.repeat) return;                       // giữ phím không gửi lặp
         if (e.shiftKey) stopAllShutdown(); else stopEmergencyPurge();
+        return;
+      }
+      if (isNavKey(e) && navGuardOn()) {         // tải lại / quay lại khi động cơ hoạt động: chặn, không hộp thoại
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        navBlocked();
         return;
       }
       if (e.key === '[' || e.key === '{' || e.key === ']' || e.key === '}') {
@@ -2811,7 +3071,10 @@
     }
 
     function sendAck() {
-      if (tele.live) { showToast('Chỉ ACK được khi động cơ đã dừng hẳn (LIVE=0).', 'warning', 4000); return; }
+      if (tele.live) {
+        showToast(tele.purge ? 'Chưa ACK: đợi thổi làm mát xong (PURGE=1) rồi mới xác nhận lỗi — không cần TẮT TOÀN BỘ để xóa băng lỗi.' : 'Chỉ ACK được khi động cơ đã dừng hẳn (LIVE=0).', 'warning', 4000);
+        return;
+      }
       if (!isSimMode && !link.protoV2) { showToast('Firmware cũ không hỗ trợ ACK.', 'warning', 4000); return; }
       sendCmd('ack');
     }
@@ -2846,6 +3109,12 @@
       const proto = parseInt(d.PROTO, 10);
       tele.proto = isFinite(proto) ? proto : 0;
       if (!sim && tele.proto >= 2) markProtoV2();
+      if (!sim) {
+        if (tele.proto >= 2) {
+          link.protoLessSince = 0;
+          if (link.protoLost) { link.protoLost = false; $('oldFwBanner').classList.remove('show'); logConsole('System -> Telemetry lại có PROTO=2.'); }
+        } else if (link.protoV2 && !link.protoLessSince) link.protoLessSince = now;
+      }
 
       // EGT: số hoặc ERR(<lỗi>) - không bao giờ tự bịa giá trị
       let egtOk = false, egt = NaN;
@@ -2949,6 +3218,7 @@
 
       // Giao thức v2: TRIP / LINK / PURGE / LIVE
       tele.trip = d.TRIP !== undefined ? d.TRIP.toUpperCase() : 'NONE';
+      if (e06Info && tele.trip !== 'E06') e06Info = null;   // khung sau ERR:E06 luôn báo TRIP=E06 tới khi ACK
       tele.link = d.LINK !== undefined ? d.LINK : '';
       tele.purge = d.PURGE === '1';
       tele.live = d.LIVE !== undefined ? d.LIVE === '1'
@@ -3000,6 +3270,11 @@
         $('wifiModalStatus').textContent = wifiVal;
       }
 
+      if (!sim) { checkBootFirstTele(); noteKept(); }
+      const fuelNow = tele.pump > 1000 && (tele.v1 || tele.v2);
+      if (fuelNow && !w07.fuel) w07.phase++;
+      w07.fuel = fuelNow;
+      updateHotWarning(sim);
       checkPendingDots(now);
       updateTripBanner();
       updateBootCool();
@@ -3036,7 +3311,14 @@
       if (d.PPR !== undefined) extra.push('PPR=' + d.PPR);
       if (d.RPM_FILTER !== undefined) extra.push('RPM_FILTER=' + d.RPM_FILTER + ' µs');
       if (d.RPM_EDGE !== undefined) extra.push('EDGE=' + d.RPM_EDGE);
-      if (d.LINK_TO !== undefined) extra.push('LINK_TO=' + d.LINK_TO + ' ms');
+      if (d.LINK_TO !== undefined) {
+        extra.push('LINK_TO=' + d.LINK_TO + ' ms');
+        if (!sim && port) {
+          const off = parseInt(d.LINK_TO, 10) === 0;
+          if (off && !link.cfgLinkOff) logConsole('⚠️ ECU báo LINK_TO=0: bảo vệ mất kết nối (E04) đang TẮT.');
+          link.cfgLinkOff = off;
+        }
+      }
       if (d.PROTO !== undefined) extra.push('PROTO=' + d.PROTO);
       $('cfgExtra').textContent = extra.join(' | ');
       if (d.BUILD !== undefined) setBuild(d.BUILD);
@@ -3161,7 +3443,8 @@
       if (trip !== 'NONE') {
         m.wetMs = 0; m.hotMs = 0;
         return A('TRIP', 'danger', 1, 'ĐÃ NGẮT ' + trip, 'ECU đã ngắt khẩn cấp (' + trip + ')',
-          'Không cấp dầu, không đánh lửa. Đọc lý do ở băng lỗi phía trên. ' + (s.live
+          'Không cấp dầu, không đánh lửa. Đọc lý do ở băng lỗi phía trên. ' +
+          (trip === 'E06' && s.e06Noise ? 'Lúc ngắt tín hiệu RPM không đáng tin (RNOISE/SIG) - có thể do nhiễu, kiểm tra mạch RPM trước khi chạy lại. ' : '') + (s.live
             ? 'Chờ ECU dừng hẳn (LIVE=0, hết thổi làm mát) rồi mới bấm "ACK (xóa chốt lỗi)" trên băng lỗi.'
             : 'Động cơ đã dừng (LIVE=0): xử lý nguyên nhân rồi bấm "ACK (xóa chốt lỗi)" trên băng lỗi.'));
       }
@@ -3273,6 +3556,9 @@
         'ĐÓNG V2 ngay — chỉ dùng V1 nuôi lửa mồi. KHÔNG tăng bơm.');
       if (s.purge) return A('PURGE', 'info', 9, 'ĐANG THỔI NGUỘI', 'ECU đang tự thổi làm mát (EGT ' + astC(egt) + ')',
         'Để đề chạy, không cấp dầu. ECU tự tắt đề khi EGT < 80 °C liên tục 5 s.');
+      // ECU vừa từ chối bugi / bơm vì chưa có bằng chứng trục quay
+      if (s.noRot && !fuelOn) return A('NO_ROTATION', 'warn', 19, 'CHƯA QUAY', 'ECU từ chối: chưa có bằng chứng trục quay',
+        'ECU chỉ cho bật đánh lửa + nhiên liệu khi đề > 1000 µs hoặc RPM hợp lệ, đáng tin > 1000. Chạy đề (~1.200 µs), chờ RPM hợp lệ, đáng tin (SIG=OK, không có dấu "?") rồi mới bật IGN / bơm.');
 
       const purgeLeft = Math.max(0, Math.ceil((AST_PURGE_MS - m.purgeMs) / 1000));
       const needPurgeAdv = () => A('PURGE_NEEDED', 'warn', 20, 'CẦN THỔI GIÓ', 'Lần trước đã cấp dầu mà không bắt lửa',
@@ -3392,7 +3678,8 @@
       return {
         t: now, fresh: tele.fresh, egt: tele.egt, egtOk: tele.egtOk, egtFault: tele.egtFault, degt: tele.degt, pegt: tele.pegt,
         rpm: tele.rpm, rpmOk: tele.rpmTrusted, rpmWhy: tele.rpmWhy, pump: tele.pump, start: tele.start,
-        ign: tele.ign, v1: tele.v1, v2: tele.v2, trip: tele.trip || 'NONE', live: !!tele.live, purge: tele.purge, lim: ecuLimits
+        ign: tele.ign, v1: tele.v1, v2: tele.v2, trip: tele.trip || 'NONE', live: !!tele.live, purge: tele.purge, lim: ecuLimits,
+        e06Noise: !!(e06Info && e06Info.suspect), noRot: now - lastNoRotAt < 10000
       };
     }
     function runAssistant(now) {
@@ -3531,6 +3818,7 @@
     }
     function confirmOtaCmd() {
       if (liveGuard('Xác nhận cập nhật OTA')) return;
+      if (hotWarnOn && needsSecondClick('otaHot', HOT_FLASH_WARN)) return;
       sendCmd('ota confirm');
       otaPrompt.dismissed = true;
       const modal = document.getElementById('otaPendingModal');
@@ -4360,6 +4648,13 @@
       if (tele.purge) return 'ECU đang thổi làm mát (PURGE=1) — đợi xong';
       return '';
     }
+    // Máy còn nóng (đang kết nối), hoặc chưa kết nối mà trạng thái cuối chưa "đã dừng và nguội": bấm 2 lần (không khóa cứng,
+    // nạp cứu hộ vẫn làm được)
+    const HOT_FLASH_WARN = 'Máy còn nóng - nạp firmware sẽ khởi động lại ECU và không thể thổi nguội trong lúc nạp';
+    function flashNeedsConfirm(key) {
+      if (port && !link.fatal) return hotWarnOn && needsSecondClick(key + 'Hot', HOT_FLASH_WARN);
+      return reconnectNeedsConfirm(key + 'Connect');
+    }
     function flashRefused(what, reason) {
       logFwConsole('⛔ ' + what + ' bị từ chối: ' + reason + '.');
       showToast('🔒 ' + what + ': ' + reason + '.', 'warning', 5000);
@@ -4431,6 +4726,7 @@
       if (isFlashingInProgess) { showToast('Đang nạp / xóa firmware!', 'warning', 3000); return; }
       const block = flashBlockReason();
       if (block) { flashRefused('Nạp firmware', block); return; }
+      if (flashNeedsConfirm('flash')) return;
 
       const srcEl = document.querySelector('input[name="fwSource"]:checked');
       const fwSource = srcEl ? srcEl.value : 'default';
@@ -4510,6 +4806,7 @@
       if (isFlashingInProgess) { showToast('Đang nạp / xóa firmware!', 'warning', 3000); return; }
       const block = flashBlockReason();
       if (block) { flashRefused('Xóa flash', block); return; }
+      if (flashNeedsConfirm('erase')) return;
       if (needsSecondClick('eraseFlash', 'CẢNH BÁO: XÓA SẠCH toàn bộ flash ESP32 (bootloader, bảng phân vùng, cấu hình NVS, firmware). Sau đó ECU KHÔNG khởi động được cho tới khi nạp lại ĐẦY ĐỦ bằng Arduino IDE / esptool — nút nạp ở trang này chỉ ghi app 0x10000, không đủ')) return;
       await runFwSession('erase', { baudrate: fwBaud() });
     }

@@ -21,7 +21,7 @@ new Tester('s27').run(async (T) => {
   // ign on, then pump > 1000 with no rotation -> NO_ROTATION
   await page.evaluate(() => { sendCmd('ign on'); sendCmd('pump 1200'); });
   await sleep(300);
-  T.check('pump start with IGN on and no rotation -> NO_ROTATION refusal text', /TỪ CHỐI "pump".*chưa quay/.test(await lastToast(/TỪ CHỐI/)), await lastToast(/TỪ CHỐI/));
+  T.check('pump start with IGN on and no rotation -> NO_ROTATION refusal text', /TỪ CHỐI "pump".*chưa có bằng chứng trục quay/.test(await lastToast(/TỪ CHỐI/)), await lastToast(/TỪ CHỐI/));
   await page.evaluate(() => sendCmd('ign off'));
   await sleep(300);
 

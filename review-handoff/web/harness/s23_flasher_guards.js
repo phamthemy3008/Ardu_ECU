@@ -29,6 +29,12 @@ new Tester('s23').run(async (T) => {
   await page.evaluate(() => { const e = window.__ecu; e.st.pump = 1000; e.st.v1 = 0; closeFirmwareModal(); });
   await page.evaluate(() => window.__port.close().catch(() => {}));
   await sleep(200);
+  // the last state seen was LIVE=1: the first Connect click only warns that opening the port may restart the ECU
+  const psR = await portState(page);
+  await page.click('#connectBtn');
+  await sleep(200);
+  T.check('reconnect after a running state: first click only warns, port untouched', JSON.stringify(await portState(page)) === JSON.stringify(psR) &&
+    (await page.evaluate(() => document.getElementById('toastContainer').textContent)).includes('KHỞI ĐỘNG LẠI ECU'));
   await connect(page);
   await sleep(600);
   const shown2 = await page.evaluate(async () => { openFirmwareModal(); await startWebSerialFlash(); return getComputedStyle(document.getElementById('flashConfirmModal')).display !== 'none'; });

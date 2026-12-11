@@ -3,7 +3,7 @@
 const { openPage, visible, Tester, toasts } = require('./lib');
 
 const MODALS = ['aiAnalysisModal', 'firmwareModal', 'flashConfirmModal', 'otaPendingModal', 'wifiConfigModal', 'adminTokenModal'];
-const BANNERS = ['estopAlarm', 'tripBanner', 'bootBanner', 'oldFwBanner', 'disconnectOverlay'];
+const BANNERS = ['estopAlarm', 'tripBanner', 'bootBanner', 'oldFwBanner', 'disconnectOverlay', 'hotBanner'];
 
 async function hitTest(page, sel) {
   return page.evaluate((s) => {
