@@ -20,15 +20,17 @@ python3 - "$@" <<'PYEOF' || rc=$?
 import os, shutil, subprocess, sys, concurrent.futures as cf
 
 HERE, HEADER, TMP, CXX = os.environ["HERE"], os.environ["HEADER"], os.environ["TMP"], os.environ["CXX"]
-RESET_OFF = "lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }"
+CONTRA = "!plausibleStep(v, refV_, (k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age);"
+BAND = "return k >= 1.6f && k <= 4.0f && "
+RESET_OFF = "lostFast_ = 0; osWin_ = 0; osFast_ = 0; osPair_ = false; fuel3s_ = false; }"
 # id, description, [(old, new), ...]   (every old text must occur exactly once)
 M = [
   # reviewers' surviving mutants, adapted to this header
   ("F3", "fast path not gated by fuelOn (all gates)", [("if (!(fuelOn && fastArmed_)) { osFast_ = 0; return; }", "(void)fuelOn; if (!(fastArmed_)) { osFast_ = 0; return; }"),
                                                        ("if (fuelOn && fastArmed_) buildTrains(nowUs, 0u, false);", "if (fastArmed_) buildTrains(nowUs, 0u, false);"),
-                                                       (RESET_OFF, "lostFast_ = 0; osWin_ = 0; fuel3s_ = false; }")]),
+                                                       (RESET_OFF, "lostFast_ = 0; osWin_ = 0; osPair_ = false; fuel3s_ = false; }")]),
   ("W2", "window path not gated by fuelOn (both gates)", [("if (fuelOn && e06v_ > 0.0f) {", "if (e06v_ > 0.0f) {"),
-                                                          (RESET_OFF, "lostFast_ = 0; osFast_ = 0; fuel3s_ = false; }")]),
+                                                          (RESET_OFF, "lostFast_ = 0; osFast_ = 0; osPair_ = false; fuel3s_ = false; }")]),
   ("F4", "fast-path arming at 97 % instead of 85 %", [("fastArmed_ = e06v_ >= 0.85f * maxRpm_;", "fastArmed_ = e06v_ >= 0.97f * maxRpm_;")]),
   ("G1", "acquisition accepts 7 of 8 singles", [("if (f.singles == ACQ_N && f.sumD > 0u", "if (f.singles + 1u >= ACQ_N && f.sumD > 0u")]),
   ("G3", "tracking accepts 60 % explained", [("if (f.good >= 3u && f.good * 100u >= 80u * n && f.sumD > 0u", "if (f.good >= 3u && f.good * 100u >= 60u * n && f.sumD > 0u")]),
@@ -124,7 +126,7 @@ M = [
   ("P09", "pair only at ppr 2", [("if (shape_ != SH_CHATTER && (ppr_ == 2u || cand <= 0.0f)) {", "if (shape_ != SH_CHATTER && ppr_ == 2u) {")]),
   ("P10", "fast path on single intervals for the pair candidate", [("fastOnA_ = candOnA; fastPair_ = candPair;", "fastOnA_ = candOnA; fastPair_ = candPair && false;")]),
   ("P11", "pair candidate not reported ambiguous", [("bool ambig = (shape_ == SH_AMBIG || pair) && cand > 0.0f;", "bool ambig = shape_ == SH_AMBIG && cand > 0.0f;")]),
-  ("P12", "pair candidate VALID", [("if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; }", "if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; e = ep; }")]),
+  ("P12", "pair candidate VALID", [("candPair = true; if (ppr_ == 2u) pairV = ep.v; }", "candPair = true; if (ppr_ == 2u) pairV = ep.v; e = ep; }")]),
   ("R01", "re-lock on the window median disabled", [("        if (!e.ok && anchor) e = fitRelock(d, n, sinceLast, nowMs);   // step check below still applies\n", "")]),
   ("R02", "re-lock on the window median outside the step envelope", [("    if (!plausibleStep((float)(60000000.0 / ((double)m * (double)ppr_)), lastValid_, nowMs - lastValidMs_)) return e;\n", "    (void)nowMs;\n")]),
   ("R03", "re-lock on the window median needs no singles", [("if (m == 0u || f.good * 100u < 80u * n || f.singles * 2u < n || f.sumK == 0u", "if (m == 0u || f.good * 100u < 80u * n || f.sumK == 0u")]),
@@ -139,14 +141,14 @@ M = [
   ("H02", "pair never established", [("      if (pairHyp_ == 0u) {\n        pairHyp_ = 1;", "      if (pairHyp_ < 2u) {\n        pairHyp_ = 1;")]),
   ("H03", "pair hold 100 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 100,")]),
   ("H04", "pair hold 2000 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 2000,")]),
-  ("H05", "established pair never released", [("} else if (pairHyp_ == 2u && e.ok &&", "} else if (false && pairHyp_ == 2u && e.ok &&")]),
+  ("H05", "established pair never released", [("} else if (pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&", "} else if (false && pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&")]),
   ("H06", "released without waiting the hold", [("pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&", "pairHyp_ == 2u && e.ok &&")]),
   ("H07", "released without the agreement with the kept reference", [("if (k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_)) {", "if (k > -1.0f) {")]),
   ("H08", "release agreement from 0.4 x of the kept reference", [("k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_", "k > 0.40f && k < 1.6f && plausibleStep(e.v, keptV_")]),
   ("H09", "release agreement without the plausible-step check", [("k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_)", "k > 0.625f && k < 1.6f")]),
-  ("H10", "release also without an established pair", [("} else if (pairHyp_ == 2u && e.ok &&", "} else if (e.ok &&")]),
+  ("H10", "release also without an established pair", [("} else if (pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&", "} else if (e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&")]),
   ("H11", "release whatever the occurrence span", [("> PAIR_HOLD_MS &&\n               (uint32_t)(pairOccMs_ - pairSinceMs_) < PAIR_FACT_MS) {", "> PAIR_HOLD_MS) {")]),
-  ("H12", "contradiction at 20,000 RPM/s", [("!plausibleStep(v, refV_, nowMs - refMs_);", "!plausibleStep(v, refV_, nowMs - refMs_, STEP2X_RPM_PS);")]),
+  ("H12", "contradiction at 20,000 RPM/s", [(CONTRA, CONTRA.replace(" : age);", " : age, STEP2X_RPM_PS);"))]),
   ("H13", "any extension keeps the reference VALID-derived", [("refValid_ = refValid_ && k > 0.625f && k < 1.6f;", "(void)k;")]),
   ("H14", "pair also contradicts a reference from ambiguous values", [("if (!(refLive && refValid_)) return false;", "if (!refLive) return false;")]),
   ("H15", "first occurrence extends the reference", [("else if (ambig_ && !upStep && !keepRef && e06v_", "else if (ambig_ && !upStep && (keepRef || !keepRef) && e06v_")]),
@@ -154,8 +156,60 @@ M = [
   ("H17", "halving of the kept reference not flagged", [("|| (kr >= 0.40f && kr <= 0.625f)", "|| (kr >= 0.40f && kr <= 0.0f)")]),
   ("H18", "single occurrence never expires", [("(pairHyp_ == 1u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS)", "(pairHyp_ == 1u && false)")]),
   ("H19", "established pair kept after a VALID evaluation", [("refValid_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }", "refValid_ = true; }")]),
-  ("H20", "fact span 2000 ms", [("PAIR_FACT_MS = 800;", "PAIR_FACT_MS = 2000;")]),
-  ("H21", "fact span 300 ms", [("PAIR_FACT_MS = 800;", "PAIR_FACT_MS = 300;")]),
+  ("H20", "fact span 2000 ms", [("PAIR_FACT_MS = 800,", "PAIR_FACT_MS = 2000,")]),
+  ("H21", "fact span 300 ms", [("PAIR_FACT_MS = 800,", "PAIR_FACT_MS = 300,")]),
+  # contradiction band, hypothesis bookkeeping and release (pair against a VALID reference)
+  ("M01", "contradiction without the live-reference check", [("if (!(refLive && refValid_)) return false;", "(void)refLive; if (!refValid_) return false;")]),
+  ("M02", "contradiction band from 1.3 x", [(BAND, "return k >= 1.3f && k <= 4.0f && ")]),
+  ("M03", "contradiction band up to 2.5 x", [(BAND, "return k >= 1.6f && k <= 2.5f && ")]),
+  ("M04", "contradiction band from 1.9 x", [(BAND, "return k >= 1.9f && k <= 4.0f && ")]),
+  ("M05", "contradiction without the plausible-step check", [(CONTRA, "(age + 1u) > 0u;")]),
+  ("M06", "first occurrence: E06 single on train a", [("cand = single; candOnA = singleOnA; candPair = false;", "cand = single; candOnA = true; (void)singleOnA; candPair = false;")]),
+  ("M07", "hypothesis kept when the reference dies", [("if (pairHyp_ != 0u && (!refLive || (pairHyp_ == 1u &&", "if (pairHyp_ != 0u && ((pairHyp_ == 1u &&")]),
+  ("M08", "established pair also expires after the hold", [("(pairHyp_ == 1u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS)", "(pairHyp_ != 0u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS)")]),
+  ("M09", "while a hypothesis exists only contradicting pairs count", [("if (candPair && (pairHyp_ != 0u || contradicts(cand, refLive, nowMs))) {", "if (candPair && contradicts(cand, refLive, nowMs)) {")]),
+  ("M10", "kept reference refreshed on every occurrence", [("if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }", "if (refValid_ || pairHyp_ >= 2u) { keptV_ = refV_; keptMs_ = refMs_; }")]),
+  ("M11", "kept reference only at the first occurrence", [("if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }", "if (pairHyp_ == 0u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }")]),
+  ("M12", "kept reference time = now", [("if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }", "if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = nowMs; }")]),
+  ("M13", "occurrence time only from the first occurrence", [("      } else pairHyp_ = 2;\n      pairOccMs_ = nowMs;", "        pairOccMs_ = nowMs;\n      } else pairHyp_ = 2;")]),
+  ("M14", "release agreement up to 2.5 x", [("if (k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_))", "if (k > 0.625f && k < 2.5f && plausibleStep(e.v, keptV_, nowMs - keptMs_))")]),
+  ("M15", "release keeps the reference at the pair value", [("{ pairHyp_ = 0; refV_ = e.v; refMs_ = nowMs; }", "{ pairHyp_ = 0; }")]),
+  ("M16", "release does not refresh the reference time", [("{ pairHyp_ = 0; refV_ = e.v; refMs_ = nowMs; }", "{ pairHyp_ = 0; refV_ = e.v; }")]),
+  ("M17", "kept-reference halving also at one occurrence", [("kr = (pairHyp_ == 2u && keptV_ > 0.0f) ? cand / keptV_ : 0.0f;", "kr = (pairHyp_ != 0u && keptV_ > 0.0f) ? cand / keptV_ : 0.0f;")]),
+  ("M18", "kept-reference halving always (stale kept reference)", [("kr = (pairHyp_ == 2u && keptV_ > 0.0f) ? cand / keptV_ : 0.0f;", "kr = (keptV_ > 0.0f) ? cand / keptV_ : 0.0f;")]),
+  ("M19", "VALID does not mark the reference VALID-derived", [("refOn_ = true; chain_ = true; refValid_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }", "refOn_ = true; chain_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }")]),
+  ("M20", "VALID-derived continuation band 0.4..2.5", [("refValid_ = refValid_ && k > 0.625f && k < 1.6f;", "refValid_ = refValid_ && k > 0.4f && k < 2.5f;")]),
+  ("M21", "VALID-derived continuation band 0.9..1.1", [("refValid_ = refValid_ && k > 0.625f && k < 1.6f;", "refValid_ = refValid_ && k > 0.9f && k < 1.1f;")]),
+  ("M22", "hold 690 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 690,")]),
+  ("M23", "hold 900 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 900,")]),
+  ("M24", "fact span 1000 ms", [("PAIR_FACT_MS = 800,", "PAIR_FACT_MS = 1000,")]),
+  ("M25", "fact span 600 ms", [("PAIR_FACT_MS = 800,", "PAIR_FACT_MS = 600,")]),
+  # doubling band, ppr-1 doubled train, occurrences while established, ppr-2 pair value for E06 and its memory
+  ("K01", "doubling judged with at most 200 ms", [("PAIR_AGE_MS = 250;", "PAIR_AGE_MS = 200;")]),
+  ("K02", "doubling judged with at most 300 ms", [("PAIR_AGE_MS = 250;", "PAIR_AGE_MS = 300;")]),
+  ("K03", "doubling judged with the full age", [("(k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age", "age")]),
+  ("K04", "age capped for every ratio", [("(k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age", "(age > PAIR_AGE_MS) ? PAIR_AGE_MS : age")]),
+  ("K05", "doubling band 1.7..2.3", [("k >= 1.8f && k <= 2.2f && age", "k >= 1.7f && k <= 2.3f && age")]),
+  ("K06", "doubling band 1.9..2.1", [("k >= 1.8f && k <= 2.2f && age", "k >= 1.9f && k <= 2.1f && age")]),
+  ("K07", "contradiction band up to 6 x", [(BAND, "return k >= 1.6f && k <= 6.0f && ")]),
+  ("K08", "ppr-1 doubled train extends the reference", [("} else if (ppr_ == 1u && !e.ok && !candPair", "} else if (false && !e.ok && !candPair")]),
+  ("K09", "doubled train kept out of the reference also at ppr 2", [("} else if (ppr_ == 1u && !e.ok && !candPair", "} else if (ppr_ >= 1u && !e.ok && !candPair")]),
+  ("K10", "doubled train extends the reference while one occurrence is pending", [("cand > 0.0f && pairHyp_ < 2u && contradicts(cand, refLive, nowMs)) {", "cand > 0.0f && pairHyp_ == 0u && contradicts(cand, refLive, nowMs)) {")]),
+  ("K11", "established pair: a measurement at ~2 x the kept reference is VALID", [("} else if (pairHyp_ == 2u && e.ok && keptV_ > 0.0f && e.v >= 1.6f * keptV_", "} else if (false && pairHyp_ == 2u && e.ok && keptV_ > 0.0f && e.v >= 1.6f * keptV_")]),
+  ("K12", "established pair: occurrence from 2.2 x the kept reference", [("e.v >= 1.6f * keptV_ && e.v <= 2.5f * keptV_", "e.v >= 2.2f * keptV_ && e.v <= 2.5f * keptV_")]),
+  ("K13", "established pair: occurrence up to 1.9 x the kept reference", [("e.v >= 1.6f * keptV_ && e.v <= 2.5f * keptV_", "e.v >= 1.6f * keptV_ && e.v <= 1.9f * keptV_")]),
+  ("K14", "ppr 2: first-occurrence pair value ignored for E06", [("if (ppr_ == 2u) occV = cand;", "if (false) occV = cand;")]),
+  ("K15", "ppr 2: first occurrence arms the fast path from 0.97 x", [("if (occV >= 0.85f * maxRpm_ && occV > e06v_)", "if (occV >= 0.97f * maxRpm_ && occV > e06v_)")]),
+  ("K16", "ppr 2: first occurrence, fast path on the single train", [("e06v_ = occV; fastOnA_ = true; fastMul_ = 1.0f; fastPair_ = true; }", "e06v_ = occV; }")]),
+  ("K17", "first-occurrence pair value for E06 also at ppr 1", [("if (ppr_ == 2u) occV = cand;", "occV = cand;")]),
+  ("K18", "pair memory 1000 ms", [("if (osPair_ && (uint32_t)(nowMs - osPairMs_) > LOSS_MS) osPair_ = false;", "if (osPair_ && (uint32_t)(nowMs - osPairMs_) > 1000u) osPair_ = false;")]),
+  ("K19", "pair memory 2000 ms", [("if (osPair_ && (uint32_t)(nowMs - osPairMs_) > LOSS_MS) osPair_ = false;", "if (osPair_ && (uint32_t)(nowMs - osPairMs_) > 2000u) osPair_ = false;")]),
+  ("K20", "pair memory never expires", [("    if (osPair_ && (uint32_t)(nowMs - osPairMs_) > LOSS_MS) osPair_ = false;\n", "")]),
+  ("K21", "pair memory timer not wrap-safe", [("if (osPair_ && (uint32_t)(nowMs - osPairMs_) > LOSS_MS) osPair_ = false;", "if (osPair_ && nowMs > osPairMs_ + LOSS_MS) osPair_ = false;")]),
+  ("K22", "pair memory also at ppr 1", [("if (ppr_ == 2u) pairV = ep.v;", "pairV = ep.v;")]),
+  ("K23", "pair memory kept when fuel goes off", [(RESET_OFF, "lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }")]),
+  ("K24", "pair memory not gated by fuelOn", [("if (fuelOn && pairV > maxRpm_) {", "if (pairV > maxRpm_) {"), (RESET_OFF, "lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }")]),
+  ("K25", "pair memory kept by clearTrips()", [("osFast_ = 0; osPair_ = false; lostRun_ = false;", "osFast_ = 0; lostRun_ = false;")]),
 ]
 
 # Survivors accepted after analysis (no policy requirement distinguishes them; reason printed with the result).
@@ -173,6 +227,20 @@ ACCEPTED = {
          "single of the last period and both values are the mean of nearly the same intervals",
   "H09": "the release comes >= 700 ms after the last occurrence, so the kept reference is >= 800 ms old: 0.625..1.6 x of it "
          "is then inside the 150,000 RPM/s envelope up to a reference of ~200k RPM; the check only guards higher limits",
+  "M06": "at ppr 1 the single train of a first occurrence is empty (the pair is only computed without a self-consistent "
+         "train); at ppr 2 the fast path is armed by the pair value (train a, sums) whenever it is >= 85 % of the limit, "
+         "and below that the E06 value is lower still (the single train is below the pair value; x 2 after a halving it is "
+         "at most 1.25 x the reference, the pair >= 1.6 x), so the fast path is not armed and the train it names is unused",
+  "M12": "keptMs_ is used only by the release check, which comes > 700 ms after the last occurrence: with either time the "
+         "age is > 700 ms, and 0.625..1.6 x of the kept reference is then inside the 150,000 RPM/s envelope up to a "
+         "reference of ~180k RPM (as H09)",
+  "M14": "a measurement 1.6..2.5 x the kept reference is taken as another occurrence by the rule just before the release "
+         "(keptV_ > 0 whenever a pair is established: the first occurrence needs a reference set by VALID "
+         "evaluations), so the release never sees that range",
+  "M16": "the released measurement passes the step check (ratio 1 to the new reference) and is VALID in the same "
+         "evaluation, which sets refMs_ = now anyway",
+  "K25": "the sketch calls clearTrips() only with fuel off ('ack' is refused while fuel is on), and every update() with "
+         "fuel off clears the pair memory already",
   "H19": "while a pair is established the reference is the pair value: a VALID evaluation needs a single train outside "
          "0.4..0.625 x of it and of the kept reference that did not release the pair; the next pair would then establish "
          "at once instead of after a second occurrence (no case in the burst, pair or random-signal tests reaches it)",

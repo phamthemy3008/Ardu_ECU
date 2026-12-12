@@ -20,11 +20,14 @@
 //     pulses per period at unequal spacing (shape PAIR unless AMBIG). Reported like AMBIG, never VALID. Its value (2
 //     pulses per sum: the true speed at ppr 2, 2 x at ppr 1; at ppr 2 a bounce beyond the chatter window also reads
 //     2 x) is the E06 candidate (window and fast path) and extends the step reference. Against a live reference set by
-//     VALID evaluations, a pair 1.6..2.5 x it and not reachable at 150,000 RPM/s is an occurrence: the first is only
-//     ambiguous (reference kept, E06 on the higher single train); a second within PAIR_HOLD_MS (700 ms) establishes
-//     it (the roles above) while occurrences recur within 700 ms. Released (reference = the measurement again) when none
-//     occurred for 700 ms, the occurrences spanned < PAIR_FACT_MS (800 ms) and a single train agrees with the kept
-//     reference (0.625..1.6 x, plausible step).
+//     VALID evaluations, a pair 1.6..4 x it and not reachable at 150,000 RPM/s (for 1.8..2.2 x: not reachable within at
+//     most PAIR_AGE_MS = 250 ms, however old the reference) is an occurrence: the first is ambiguous with the reference
+//     kept (ppr 1: E06 on the higher single train; ppr 2: E06 also on the pair value, below); a second within
+//     PAIR_HOLD_MS (700 ms) establishes it (the roles above) while occurrences recur within 700 ms; while established a
+//     measurement 1.6..2.5 x the kept reference is another occurrence (never VALID). Released (reference = the
+//     measurement again) when none occurred for 700 ms, the occurrences spanned < PAIR_FACT_MS (800 ms) and a single
+//     train agrees with the kept reference (0.625..1.6 x, plausible step). At ppr 1 an ambiguous self-consistent train
+//     that contradicts the reference the same way (an extra pulse near mid-period) is not taken as the new reference.
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
@@ -44,12 +47,17 @@
 //   limit: median of the newest 8 intervals - pair candidate: sums of neighbouring intervals - in 50 ms above the limit
 //   on 3 consecutive 10 ms checks). Evaluated on the measured value; while AMBIG / not VALID on the HIGHER
 //   self-consistent or pair candidate (2 x the value after a halving). Consequence: at ppr 1 an ambiguous 2-pulse
-//   train trips E06 at about HALF the limit. E07: qualified (trusted
+//   train trips E06 at about HALF the limit. ppr 2: the pair value of every pair candidate counts for E06 (a first
+//   occurrence too: window path above the limit, fast path armed at >= 85 %), and a pair value above the limit within
+//   LOSS_MS of an earlier one trips E06 even when the two are not consecutive evaluations; so a structured burst
+//   (one extra pulse per period) on an evenly spaced train above half the limit can trip E06. E07: qualified (trusted
 //   VALID >= 30000 for 2 s) and LOST/NONE > 1500 ms; or qualified, last VALID >= 85 % of the limit and not VALID on
 //   2 consecutive evaluations while edges continue. Trips latch until clearTrips() or reset().
 //   A non-VALID evaluation while edges continue keeps the E06 window count and the qualification run (<= 500 ms).
 // ppr: ppr 1 errs on over-read (two pulses per revolution read 2x -> false E06 = fail-safe), ppr 2 errs on
-//   under-read. Choose ppr 2 only when a scope shows two near-equal pulses per revolution at several speeds.
+//   under-read (an evenly spaced single train can be half the true speed; the pair value is then the true speed, which
+//   is why at ppr 2 it counts for E06 from its first occurrence). Choose ppr 2 only when a scope shows two near-equal
+//   pulses per revolution at several speeds.
 // Storm guard: > 60,000 edges/s within an evaluation window -> RPMV2_IRQ_DISABLE() until the next window, LOST_NOISY.
 // Config: configure(ppr 1|2, minPulseUs 20..250, maxRpm 5000..250000, risingEdge). minPulseUs is clamped to
 //   0.30*60e6/(maxRpm*1.15*ppr). A ppr/edge change resets the measurement; the rest does not.
@@ -95,7 +103,7 @@ public:
   static constexpr uint32_t EVAL_MS = 100, FAST_MS = 10, STALE_HOLD_MS = 300, HOLD_MS = 500;
   static constexpr uint32_t QUAL_RPM = 30000, QUAL_MS = 2000, LOSS_MS = 1500, W07_FUEL_MS = 3000, W07_GAP_MS = 5000;
   static constexpr uint32_t W08_GAP_FUEL_MS = 5000, W08_GAP_REST_MS = 30000, RELOCK_MS = 2000, REST_MS = 2000;
-  static constexpr uint32_t STORM_EDGES_PS = 60000, PAIR_HOLD_MS = 700, PAIR_FACT_MS = 800;
+  static constexpr uint32_t STORM_EDGES_PS = 60000, PAIR_HOLD_MS = 700, PAIR_FACT_MS = 800, PAIR_AGE_MS = 250;
   static constexpr float PLAUSIBLE_MAX_RPM = 400000.0f;  // 1.6 x highest legal limit: faster trains are not a shaft
   static constexpr float TRUST_MAX_RPM = 25000.0f;       // trusted only if acquired at or below this
   static constexpr float DRPM_MAX = 150000.0f;           // plausible |dRPM/dt| (RPM/s)
@@ -182,7 +190,7 @@ public:
     }
     stormGuard(nowUs);
     if (fuelOn && !fuelPrev_) { fuelSinceMs_ = nowMs; fuel3s_ = false; }
-    if (!fuelOn) { qualified_ = false; qualRun_ = false; lostRun_ = false; lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }
+    if (!fuelOn) { qualified_ = false; qualRun_ = false; lostRun_ = false; lostFast_ = 0; osWin_ = 0; osFast_ = 0; osPair_ = false; fuel3s_ = false; }
     fuelPrev_ = fuelOn;
     if (fuelOn && !fuel3s_ && (uint32_t)(nowMs - fuelSinceMs_) > W07_FUEL_MS) fuel3s_ = true;
     const bool doFast = (uint32_t)(nowMs - lastFastMs_) >= FAST_MS;
@@ -249,7 +257,7 @@ public:
   bool takeW08() { const bool r = w08Pending_; w08Pending_ = false; return r; }   // EV:W08|RPM_UNTRUSTED|RPM=w08Rpm()
   float w08Rpm() const { return w08Rpm_; }
   void clearTrips() {
-    overspeed_ = false; lossTrip_ = false; tripRpm_ = 0.0f; osWin_ = 0; osFast_ = 0; lostRun_ = false; lostFast_ = 0;
+    overspeed_ = false; lossTrip_ = false; tripRpm_ = 0.0f; osWin_ = 0; osFast_ = 0; osPair_ = false; lostRun_ = false; lostFast_ = 0;
   }
 
 private:
@@ -278,7 +286,7 @@ private:
   uint32_t lastEdges_, lastPulses_, lastShort_, baseEdges_, basePulses_, baseShort_, stormCount_, stormBase_;
   uint32_t lastEvalMs_, lastFastMs_, lastEvalUs_, staleSinceMs_, fuelSinceMs_, qualSinceMs_, qualLastMs_, lostSinceMs_;
   uint32_t w07LastMs_, w08LastMs_, lastValidMs_, osWinMs_, restRefMs_, refMs_;
-  float refV_, keptV_; bool refOn_, chain_, refValid_; uint8_t pairHyp_; uint32_t pairOccMs_, pairSinceMs_, keptMs_;
+  float refV_, keptV_; bool refOn_, chain_, refValid_, osPair_; uint8_t pairHyp_; uint32_t pairOccMs_, pairSinceMs_, keptMs_, osPairMs_;
   uint32_t edgesPs_, pulsesPs_, shortPs_, medianUs_, period_, edgesAtValid_;
   float rpm_, frpm_, rawRpm_, rpmFast_, lastValid_, tripRpm_, candA_, candB_, e06v_, fastMul_, restRef_, w08Rpm_;
   State state_; uint8_t shape_, quality_, osWin_, osFast_, lostFast_;
@@ -303,7 +311,7 @@ private:
     stormCount_ = stormBase_ = 0;
     lastEvalMs_ = lastFastMs_ = lastEvalUs_ = staleSinceMs_ = fuelSinceMs_ = qualSinceMs_ = qualLastMs_ = lostSinceMs_ = 0;
     w07LastMs_ = w08LastMs_ = lastValidMs_ = osWinMs_ = restRefMs_ = refMs_ = 0;
-    refV_ = keptV_ = 0.0f; refOn_ = chain_ = refValid_ = false; pairHyp_ = 0; pairOccMs_ = pairSinceMs_ = keptMs_ = 0;
+    refV_ = keptV_ = 0.0f; refOn_ = chain_ = refValid_ = osPair_ = false; pairHyp_ = 0; pairOccMs_ = pairSinceMs_ = keptMs_ = osPairMs_ = 0;
     edgesPs_ = pulsesPs_ = shortPs_ = medianUs_ = period_ = edgesAtValid_ = 0;
     rpm_ = frpm_ = rawRpm_ = rpmFast_ = lastValid_ = tripRpm_ = candA_ = candB_ = e06v_ = restRef_ = w08Rpm_ = 0.0f;
     fastMul_ = 1.0f;
@@ -629,11 +637,14 @@ private:
   }
 
   void tripOverspeed(float v) { if (!overspeed_) { overspeed_ = true; tripRpm_ = v; } }
-  // v is 1.6..2.5 x a live reference set by VALID evaluations and not physically reachable since (an extra pulse).
+  // v is 1.6..4 x a live reference set by VALID evaluations (one to three extra pulses per period) and not physically
+  // reachable since; for a doubling (1.8..2.2 x) the time since the reference counts at most PAIR_AGE_MS, so a reference
+  // that aged while nothing could be measured does not make a doubling plausible.
   bool contradicts(float v, bool refLive, uint32_t nowMs) const {
     if (!(refLive && refValid_)) return false;
     const float k = v / refV_;
-    return k >= 1.6f && k <= 2.5f && !plausibleStep(v, refV_, nowMs - refMs_);
+    const uint32_t age = nowMs - refMs_;
+    return k >= 1.6f && k <= 4.0f && !plausibleStep(v, refV_, (k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age);
   }
 
   // Fast over-speed path (every 10 ms). Armed by the last evaluation (value >= 85 % of the limit, fuel on).
@@ -709,7 +720,8 @@ private:
     // Candidate of this evaluation: the measurement, else the higher self-consistent train.
     // An alternating train (two pulses per period at unequal spacing) gives the pair candidate, reported ambiguous. Not
     // for chatter; at ppr 1 only when no train is self-consistent (there a self-consistent train never under-reads).
-    float cand = e.ok ? e.v : 0.0f, single = 0.0f; bool candOnA = onA, singleOnA = onA, candPair = false, pair = false;
+    float cand = e.ok ? e.v : 0.0f, single = 0.0f, pairV = 0.0f, occV = 0.0f;
+    bool candOnA = onA, singleOnA = onA, candPair = false, pair = false;
     if (!e.ok && !stormed) {
       if (ea.ok && ea.v <= PLAUSIBLE_MAX_RPM) { cand = ea.v; candOnA = true; }
       if (eb.ok && eb.v > cand && eb.v <= PLAUSIBLE_MAX_RPM) { cand = eb.v; candOnA = false; }
@@ -717,26 +729,33 @@ private:
       if (shape_ != SH_CHATTER && (ppr_ == 2u || cand <= 0.0f)) {
         const Est ep = fitPair(aTs_, aCnt_, nowUs);
         pair = ep.ok && ep.v <= PLAUSIBLE_MAX_RPM;
-        if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; }
+        if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; if (ppr_ == 2u) pairV = ep.v; }
         if (pair && shape_ != SH_AMBIG) shape_ = SH_PAIR;
       }
     }
     bool ambig = (shape_ == SH_AMBIG || pair) && cand > 0.0f;
     const bool refLive = refOn_ && (uint32_t)(nowMs - refMs_) <= RELOCK_MS && refV_ > 0.0f;
     // Pair hypothesis against a reference set by VALID evaluations: a pair candidate that contradicts it is first one
-    // occurrence (ambiguous, reference kept, E06 without it); a second one within PAIR_HOLD_MS establishes it (the pair
-    // takes every role, as without a VALID reference) while occurrences recur within PAIR_HOLD_MS. Released when none
-    // occurred for PAIR_HOLD_MS, the occurrences spanned < PAIR_FACT_MS (a longer pair is a fact) and the measurement
-    // (a single train) agrees with the kept reference.
+    // occurrence (ambiguous, reference kept, E06 without it at ppr 1; at ppr 2 its value still counts for E06, below);
+    // a second one within PAIR_HOLD_MS establishes it (the pair takes every role, as without a VALID reference) while
+    // occurrences recur within PAIR_HOLD_MS. While established, a measurement 1.6..2.5 x the kept reference is another
+    // occurrence (never VALID). Released when none occurred for PAIR_HOLD_MS, the occurrences spanned < PAIR_FACT_MS (a
+    // longer pair is a fact) and the measurement (a single train) agrees with the kept reference. At ppr 1 an ambiguous
+    // self-consistent train that contradicts the reference (an extra pulse near mid-period) does not extend it either.
     bool keepRef = false;
     if (pairHyp_ != 0u && (!refLive || (pairHyp_ == 1u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS))) pairHyp_ = 0;
     if (candPair && (pairHyp_ != 0u || contradicts(cand, refLive, nowMs))) {
       if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }
       if (pairHyp_ == 0u) {
         pairHyp_ = 1; pairSinceMs_ = nowMs; ambig = true; keepRef = true;
+        if (ppr_ == 2u) occV = cand;                             // ppr 2: the pair value still counts for E06 (below)
         cand = single; candOnA = singleOnA; candPair = false;
       } else pairHyp_ = 2;
       pairOccMs_ = nowMs;
+    } else if (ppr_ == 1u && !e.ok && !candPair && cand > 0.0f && pairHyp_ < 2u && contradicts(cand, refLive, nowMs)) {
+      keepRef = true;                                            // ppr 1: a doubled train extends no VALID reference
+    } else if (pairHyp_ == 2u && e.ok && keptV_ > 0.0f && e.v >= 1.6f * keptV_ && e.v <= 2.5f * keptV_) {
+      e.ok = false; ambig = true; pairOccMs_ = nowMs;            // ~2 x the kept reference: another occurrence
     } else if (pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&
                (uint32_t)(pairOccMs_ - pairSinceMs_) < PAIR_FACT_MS) {
       const float k = e.v / keptV_;
@@ -802,6 +821,7 @@ private:
       if (ea.ok && ea.v > e06v_ && ea.v <= PLAUSIBLE_MAX_RPM) { e06v_ = ea.v; fastOnA_ = true; fastMul_ = 1.0f; fastPair_ = false; }
       if (eb.ok && eb.v > e06v_ && eb.v <= PLAUSIBLE_MAX_RPM) { e06v_ = eb.v; fastOnA_ = false; fastMul_ = 1.0f; fastPair_ = false; }
     }
+    if (occV >= 0.85f * maxRpm_ && occV > e06v_) { e06v_ = occV; fastOnA_ = true; fastMul_ = 1.0f; fastPair_ = true; }
     // Step reference: every VALID; ambiguous values extend it while the train is continuous (a NO_SIGNAL evaluation
     // ends the chain, so a restart after a stop re-acquires within RELOCK_MS).
     if (state_ == VALID) { refV_ = rpm_; refMs_ = nowMs; refOn_ = true; chain_ = true; refValid_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }
@@ -818,6 +838,13 @@ private:
       fastArmed_ = e06v_ >= 0.85f * maxRpm_;
     } else if (!(fuelOn && edgesGo && osWin_ && (uint32_t)(nowMs - osWinMs_) <= HOLD_MS)) osWin_ = 0;
 
+    // ppr 2: a pair value above the limit within LOSS_MS of an earlier one trips E06, also when the two are not
+    // consecutive evaluations and the pair hypothesis expired in between.
+    if (osPair_ && (uint32_t)(nowMs - osPairMs_) > LOSS_MS) osPair_ = false;
+    if (fuelOn && pairV > maxRpm_) {
+      if (osPair_) tripOverspeed(pairV);
+      osPair_ = true; osPairMs_ = nowMs;
+    }
     // E07 qualification and loss.
     if (fuelOn) {
       if (state_ == VALID && trusted_ && rpm_ >= (float)QUAL_RPM) {
