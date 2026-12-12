@@ -3,7 +3,7 @@
 Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` và danh sách sửa đã chốt, để
 không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; trước khi merge vào `main` có thể xoá.
 
-## Trạng thái của nhánh (tại commit `0776669`, 12/12/2026)
+## Trạng thái của nhánh (tại commit `eab9704`, 12/12/2026)
 
 - Các bản sửa theo vòng review cuối **đã được thực hiện** và commit theo từng phần, mỗi phần được chạy lại trong một
   bản clone sạch trước khi commit: module RPM và EGT, sketch chính (cổng serial không chặn vòng lặp, nút dừng, bảng
@@ -14,8 +14,10 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
   - EGT, sketch chính: xong. Các điểm tìm thêm được sửa ở ba vòng bổ sung (`orders/order-r2-fw-main.md`,
     `order-r3-fw-main.md`, `order-r4-lead.md`). Phần chỉnh ở `a6bb8ea` đã kiểm chứng xong
     (`review2/reverify-r4-lead.md`): việc dừng đạt trong mọi thứ tự chạy của hai nhân đã thử; còn một điểm mức thấp
-    về báo cáo (một lần bấm có thể được báo hai lần) và hai chỗ thiếu test - vòng 5 theo `orders/order-r5-fw-main.md`
-    (SPEC phụ lục A18) **đang làm**.
+    về báo cáo (một lần bấm có thể được báo hai lần) và hai chỗ thiếu test. Vòng 5 (`orders/order-r5-fw-main.md`,
+    SPEC phụ lục A18) đã xong ở `eab9704`: một dòng trong sketch - đúng phương án người kiểm chứng đã thử trước -
+    và các sub-case test mới; lead đã chạy lại trong clone sạch (bộ test host, bốn bản đột biến đều bị bắt, hai
+    bản compile).
   - Module RPM (`b0bfdd4`, phiếu `order-r2-fw-rpm.md`): kiểm chứng xong (`review2/reverify-r2-fw-rpm.md`) - mục chính
     mới đạt một phần và có năm điểm mới (hai điểm mức trung bình). Quyết định xử lý: `SPEC.md` phụ lục A17, phiếu
     `orders/order-r3-fw-rpm.md` (vòng 3) - **đang làm**; sau đó lead kiểm tra, commit, rồi kiểm chứng độc lập lại.
@@ -61,18 +63,17 @@ Ghi chú khi đọc:
 ## Thứ tự làm tiếp (lệnh cụ thể trong `RESUME.md`)
 
 Đã xong: các phiếu `order-fw-rpm.md`, `order-fw-egt.md`, `order-fw-main-a.md`, `order-fw-main-b.md`, `order-web-a.md`,
-`order-web-b.md`, `order-server.md` và các vòng bổ sung `order-r2-*.md`, `order-r3-fw-main.md`, `order-r4-lead.md`.
+`order-web-b.md`, `order-server.md` và các vòng bổ sung `order-r2-fw-*.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
+`order-r5-fw-main.md`, `order-server2-lead.md`.
 
 Còn lại:
 
 1. Module RPM vòng 3 (`orders/order-r3-fw-rpm.md`): sửa, lead kiểm tra (clone sạch, `tests/host/run.sh`, hai bản
    compile, `tests/host/rpm/mutate.sh`), commit, rồi kiểm chứng độc lập.
-2. Sketch vòng 5 (`orders/order-r5-fw-main.md`): sửa trong một bản export riêng, lead áp vào clone sạch, chạy lại
-   các bộ test và hai bản compile, commit, rồi kiểm chứng độc lập phần thay đổi.
-3. Dashboard vòng 2 (`orders/order-r2-web.md`): sửa, lead chạy lại toàn bộ bộ test dashboard trong clone sạch,
+2. Dashboard vòng 2 (`orders/order-r2-web.md`): sửa, lead chạy lại toàn bộ bộ test dashboard trong clone sạch,
    commit, kiểm chứng phần thay đổi. Kiểm lại bản chỉnh prompt server (`0776669`).
-4. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
-5. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
+3. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
+4. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
 
 ## Chạy bộ test dashboard
 

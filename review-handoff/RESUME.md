@@ -24,13 +24,13 @@ bash review-handoff/tools/restore_workdir.sh "$W"
 
 Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`, `g++`, Node.js 22 và Playwright (Chromium).
 
-### Kiểm tra mốc xuất phát (code tại `a6bb8ea`)
+### Kiểm tra mốc xuất phát (code tại `eab9704`)
 
 | Lệnh | Kết quả đúng |
 |---|---|
 | `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (mô phỏng 118/118 ở cả hai bản build) |
-| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.228.547 byte (93 %) |
-| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.281.802 byte (97 %) |
+| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.228.563 byte (93 %) |
+| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.281.818 byte (97 %) |
 | `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 899 pass, 0 fail in 36 scenarios` (khoảng 10 phút) |
 | `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 446 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
 
@@ -53,11 +53,12 @@ Mỗi bước là một lần chạy script điều phối với tham số lấy
 | 7 | `DOCS` | `tools/wf_docs.js` | các `README.md`, CHANGELOG, `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md` | code đã chốt | xử lý `mismatches` của người kiểm tra |
 | 8 | — | — | — | 7 | chạy lại toàn bộ bốn bộ kiểm tra ở mục 1, viết báo cáo cuối, cập nhật mô tả PR |
 
-**Tình trạng tại `a6bb8ea` (12/12/2026):** bước 1-5 đã xong và đã commit, kèm ba vòng sửa bổ sung cho firmware
-(phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`, `order-r4-lead.md`; các vòng này không
-có khóa trong `args.json` — tham số khởi chạy có dạng như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương
-ứng). Bước 6: EGT và sketch chính đã kiểm chứng; RPM (`b0bfdd4`), phần chỉnh ở `a6bb8ea` và server (`71bb7e6`) đang kiểm
-chứng; dashboard chưa. Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
+**Tình trạng tại `eab9704` (12/12/2026):** bước 1-5 đã xong và đã commit, kèm các vòng sửa bổ sung cho firmware và
+server (phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
+`order-r5-fw-main.md`, `order-server2-lead.md`; các vòng này không có khóa trong `args.json` — tham số khởi chạy có dạng
+như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương ứng). Bước 6: EGT, sketch chính, server và dashboard
+đã kiểm chứng; còn mở: module RPM vòng 3 (`order-r3-fw-rpm.md`, đang làm), dashboard vòng 2 (`order-r2-web.md`), kiểm
+lại bản chỉnh prompt server (`0776669`). Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
 
 Sau MỖI lần chạy script:
 
