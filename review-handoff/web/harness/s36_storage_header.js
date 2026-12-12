@@ -61,14 +61,22 @@ new Tester('s36').run(async (T) => {
         await ecuSet(page, `ecu.emit('WIFI: connect timeout'); ecu.fields.WIFI = 'OFF'; ecu.fields.OTA = 'READY';`);
         await sleep(1500);
       }
+      // one line = the chip's height is that of the same chip holding a single character (shallow clone next to it)
       const r = await page.evaluate((ids) => ids.map(id => {
         const el = document.getElementById(id);
         const rects = Array.from(el.getClientRects()).filter(x => x.width > 0);
         const b = el.getBoundingClientRect();
-        return { id, text: el.textContent.trim().slice(0, 40), lines: rects.length, right: Math.round(b.right), w: innerWidth };
+        const one = el.cloneNode(false);
+        one.removeAttribute('id');
+        one.textContent = 'X';
+        el.parentNode.insertBefore(one, el.nextSibling);
+        const h1 = one.getBoundingClientRect().height;
+        one.remove();
+        return { id, text: el.textContent.trim().slice(0, 40), lines: rects.length, h: Math.round(b.height * 10) / 10, h1: Math.round(h1 * 10) / 10, right: Math.round(b.right), w: innerWidth };
       }), CHIPS);
       const shown = r.filter(c => c.text);
-      T.check(`[${tag}] every header chip on one line (no break inside a chip)`, shown.length >= 3 && shown.every(c => c.lines === 1), r);
+      T.check(`[${tag}] every header chip on one line (no break inside a chip: height < 1.5 x the height of one line)`,
+        shown.length >= 3 && shown.every(c => c.lines === 1 && c.h1 > 0 && c.h < 1.5 * c.h1), r);
       T.check(`[${tag}] chips inside the window`, shown.every(c => c.right <= c.w), r.map(c => [c.id, c.right, c.w]));
       if (shotDir) {
         const h = await page.evaluate(() => { const b = document.querySelector('.header').getBoundingClientRect(); return { x: 0, y: Math.max(0, b.top), width: innerWidth, height: Math.min(innerHeight, b.height + 10) }; });

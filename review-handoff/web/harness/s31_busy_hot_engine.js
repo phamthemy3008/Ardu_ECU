@@ -7,6 +7,9 @@
 // "Máy còn nóng, chưa thổi nguội" with the cooling button (coolstop only on click), toasts mention it, gone when a purge
 // runs or EGT < 80 C; EGT invalid after a live phase also counts; cold stop -> nothing. Hot engine: USB flash, OTA
 // confirm and SD config import need a second click with the reason.
+// (3) Purge decisions of the firmware (fake follows emergencyStop / allOffReport): 80-100 C band (ALL-OFF -> ECU warning
+// line + page hot warning, cooling button -> purge), 79 C -> no purge, 95 C E-STOP -> purge; operator stop of a cold
+// cranking engine keeps the starter (PURGE=0); EGT invalid after fuel -> purge (EGT=ERR).
 const { openPage, connect, ecuSet, toasts, visible, sleep, Tester } = require('./lib');
 
 const rxLines = (page) => page.evaluate(() => window.__ecu.rx.map(e => e.line));
@@ -76,6 +79,72 @@ new Tester('s31').run(async (T) => {
     await ecuSet(page, `ecu.emit('ERR:REFUSED|OTA_BUSY|pump')`);
     await sleep(300);
     T.check('OTA_BUSY refusal text', /ECU TỪ CHỐI "pump": ECU đang nhận firmware qua mạng \(ArduinoOTA\)/.test((await toasts(page)).join(' || ')));
+    await P.close();
+  }
+
+  // ---------------- (1b) both-controls step ("]") inside a BUSY episode ----------------
+  // The firmware answers only the FIRST dropped line of an episode; starter / pump dropped later in the same episode get
+  // no answer, so the page must not report the step as done.
+  {
+    const P = await openPage({ ecu: { teleMs: 500, txGate: { replyPad: 32 } } });
+    const { page } = P;
+    await connect(page);
+    await ecuSet(page, `ecu.st.ign = 1; ecu.st.start = 1300; ecu.st.pump = 1100; ecu.st.v1 = 1; ecu.fields.RPM = 20000; ecu.fields.SIG = 'OK'; ecu.fields.RNOISE = 'CLEAN';`);
+    await page.evaluate(() => { document.getElementById('starterSlider').value = 1300; document.getElementById('pumpSlider').value = 1100; });
+    await sleep(1500);
+    // an unrelated command opens the episode (slow drain keeps it open)
+    await ecuSet(page, `ecu.baud = 300; ecu.gate.used = 3900; ecu.gate.t = performance.now();`);
+    await page.evaluate(() => sendCmd('getcfg'));
+    await sleep(400);
+    const st0 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump }));
+    await clearToasts(page);
+    await page.keyboard.press(']');
+    await sleep(1200);
+    const st1 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump, dropped: window.__ecu.gate.dropped }));
+    const rx = await rxLines(page);
+    let ts = (await toasts(page)).join(' || ');
+    T.check('fake gate like the firmware: only "ERR:REFUSED|BUSY|getcfg" answered, starter / pump dropped without an answer',
+      st1.start === st0.start && st1.pump === st0.pump && st1.dropped >= 3 && rx.filter(l => /^ERR:REFUSED\|BUSY/.test(l)).join() === 'ERR:REFUSED|BUSY|getcfg', { st0, st1, busy: rx.filter(l => /BUSY/.test(l)) });
+    T.check('step inside an open BUSY episode: no "Đã TĂNG", busy text instead', !/ĐỒNG BỘ: Đã TĂNG/.test(ts) && /ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề \/ Bơm có thể CHƯA được thực hiện/.test(ts), ts.slice(-400));
+    await ecuSet(page, `ecu.baud = 115200;`);
+    await sleep(1500);
+    ts = (await toasts(page)).join(' || ');
+    T.check('EV:RX_BUSY warning follows when room returns', /ECU đã bỏ qua \d+ lệnh do cổng serial bận/.test(ts), ts.slice(-300));
+    // episode closed by EV:RX_BUSY: the next step is reported as done again
+    await clearToasts(page);
+    await page.keyboard.press(']');
+    await sleep(1200);
+    const st2 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump }));
+    ts = (await toasts(page)).join(' || ');
+    T.check('after EV:RX_BUSY: next step executed and reported "Đã TĂNG"', st2.start > st0.start && st2.pump > st0.pump && /ĐỒNG BỘ: Đã TĂNG/.test(ts) && !/cổng serial ECU đang bận/.test(ts), { st2, ts: ts.slice(-300) });
+    // short episodes (about 0.5 s) that end before the toast: (A) already open when the step is sent, (B) opened by a
+    // command queued just before the step. ECU ring: room < 1536 while more than 2560 bytes are queued (11.5 bytes/ms)
+    for (const [label, startEpisodeFirst] of [['A: episode open when the step is sent, closed before the toast', true], ['B: episode opened just after the step was sent, closed before the toast', false]]) {
+      await sleep(1500);
+      await clearToasts(page);
+      const e0 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump, rx: window.__ecu.rx.length }));
+      await page.evaluate((first) => {
+        const g = window.__ecu.gate; g.used = 2560 + 11.52 * 500; g.t = performance.now();
+        sendCmd('getcfg');
+        if (first) window.__RT.setTimeout(() => adjustDual(1), 60); else adjustDual(1);
+      }, startEpisodeFirst);
+      await sleep(1400);
+      const e1 = await page.evaluate((n) => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump, rx: window.__ecu.rx.slice(n).map(e => e.line).filter(l => /BUSY/.test(l)) }), e0.rx);
+      ts = (await toasts(page)).join(' || ');
+      T.check(`${label}: starter / pump dropped, no "Đã TĂNG", busy text`, e1.start === e0.start && e1.pump === e0.pump && e1.rx[0] === 'ERR:REFUSED|BUSY|getcfg' && /^EV:RX_BUSY/.test(e1.rx[1] || '') &&
+        !/ĐỒNG BỘ: Đã TĂNG/.test(ts) && /ĐỒNG BỘ: cổng serial ECU đang bận/.test(ts), { e0, e1, ts: ts.slice(-300) });
+    }
+    // an episode reported but not closed because the ECU restarted (no EV:RX_BUSY): EV:BOOT ends it
+    await sleep(1500);
+    await page.evaluate(() => { window.__ecu.emit('ERR:REFUSED|BUSY|getcfg'); window.__ecu.emit('EV:BOOT|RST=POWERON|VER=8.0|PROTO=2|BUILD=deadbeef'); });
+    await sleep(300);
+    await clearToasts(page);
+    const r0 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump }));
+    await page.keyboard.press(']');
+    await sleep(1200);
+    const r1 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump }));
+    ts = (await toasts(page)).join(' || ');
+    T.check('episode left open by an ECU restart: after EV:BOOT the next step is executed and reported "Đã TĂNG"', (r1.start > r0.start || r1.pump > r0.pump) && /ĐỒNG BỘ: Đã TĂNG/.test(ts) && !/cổng serial ECU đang bận/.test(ts), { r0, r1, ts: ts.slice(-300) });
     await P.close();
   }
 
@@ -155,6 +224,18 @@ new Tester('s31').run(async (T) => {
     await sleep(500);
     const ta = (await toasts(page)).slice(t2).join(' || ');
     T.check('"Tắt Bơm" at 380 C: EV:A01 toast mentions the hot engine, warning shown', /Đã Tắt Bơm.*Máy còn nóng \(EGT 380 °C\)/.test(ta) && (await hot(page)).shown, ta);
+    T.check('"Tắt Bơm" at 380 C, starter off: the toast points to the cooling button of the warning', /Máy còn nóng \(EGT 380 °C\), chưa thổi nguội — bấm "🌀 Thổi làm mát" trên cảnh báo/.test(ta), ta);
+    // starter still running: no warning (LIVE=1) -> the toast only says the engine is hot
+    await ecuSet(page, `ecu.st.v1 = 1; ecu.st.pump = 1200; ecu.st.start = 1300;`);
+    await sleep(1700);
+    await clearToasts(page);
+    await page.evaluate(() => stopPump());
+    await sleep(500);
+    const tb = (await toasts(page)).join(' || ');
+    T.check('"Tắt Bơm" at 380 C with the starter running: short "Máy còn nóng (EGT 380 °C)." note, no pointer to a warning, warning not shown',
+      /Đã Tắt Bơm.*Máy còn nóng \(EGT 380 °C\)\./.test(tb) && !/trên cảnh báo/.test(tb) && !(await hot(page)).shown, tb);
+    await ecuSet(page, `ecu.st.start = 1000;`);
+    await sleep(500);
     // EGT invalid after a live phase counts as hot; a cold stop shows nothing
     await ecuSet(page, `ecu.fields.EGT = 'ERR(OPEN)';`);
     await sleep(400);
@@ -174,6 +255,89 @@ new Tester('s31').run(async (T) => {
     await page.keyboard.down('Shift'); await page.keyboard.press('Space'); await page.keyboard.up('Shift');
     await sleep(500);
     T.check('ALL-OFF on a cold engine (25 C): no hot-engine warning', !(await hot(page)).shown);
+    await P.close();
+  }
+
+  // ---------------- (3) 80-100 C band and the other purge decisions of the firmware (emergencyStop / allOffReport) ----------------
+  {
+    const P = await openPage({ ecu: { teleMs: 100 } });
+    const { page } = P;
+    await connect(page);
+    const last = async (re) => (await toasts(page)).filter(t => re.test(t)).pop() || '';
+    const shift = async () => { await page.keyboard.down('Shift'); await page.keyboard.press('Space'); await page.keyboard.up('Shift'); };
+    // running at 90 C, ALL-OFF: no purge; firmware warns (engine may be hot); page: hot warning with the cooling button
+    await ecuSet(page, `ecu.st.start = 1300; ecu.st.v1 = 1; ecu.st.pump = 1300; ecu.st.ign = 1; ecu.st.egt = 90;`);
+    await sleep(500);
+    await clearToasts(page);
+    let n0 = (await rxLines(page)).length;
+    await shift();
+    await sleep(500);
+    let rx = (await rxLines(page)).slice(n0);
+    let h = await hot(page);
+    T.check('90 C, ALL-OFF: EV:A05 + "-> WARNING: engine may be hot (EGT=90.0)", PURGE=0', rx.includes('EV:A05') && rx.some(l => /^-> WARNING: engine may be hot \(EGT=90\.0\)/.test(l)) && !(await page.evaluate(() => tele.purge)), rx);
+    T.check('90 C, ALL-OFF: hot-engine warning (EGT 90 °C) with the cooling button, ECU warning toast', h.shown && /EGT 90 °C/.test(h.text) && await visible(page, '#hotCoolBtn') && /ECU CẢNH BÁO: máy có thể còn nóng \(EGT 90\.0 °C\)/.test(await last(/ECU CẢNH BÁO/)), h);
+    await sleep(1700);
+    n0 = (await rxLines(page)).length;
+    const t0 = await page.evaluate(() => window.__ecu.tx.length);
+    await page.click('#hotCoolBtn');
+    await sleep(600);
+    rx = (await rxLines(page)).slice(n0);
+    h = await hot(page);
+    const st = await page.evaluate(() => ({ purge: tele.purge, start: tele.start }));
+    T.check('90 C: cooling button -> coolstop -> EV:A03|EGT=90.0, purge (PURGE=1, starter 1300 µs), warning gone, purge text',
+      (await page.evaluate((k) => window.__ecu.tx.slice(k).map(e => e.cmd).filter(c => c !== 'hb'), t0))[0] === 'coolstop' && rx.includes('EV:A03|EGT=90.0') && st.purge && st.start === 1300 && !h.shown &&
+      /thổi làm mát buồng đốt bằng mô-tơ đề \(EGT 90\.0 °C\)/.test(await last(/DỪNG KHẨN CẤP/)), { rx, st: { purge: st.purge, start: st.start }, h });
+    // purge ends below 80 C -> no warning
+    await ecuSet(page, `ecu.st.purge = 0; ecu.st.start = 1000; ecu.st.egt = 79; ecu.emit('EV:A06|COOL_DONE|EGT=79.0');`);
+    await sleep(500);
+    T.check('purge done at 79 C: no hot-engine warning', !(await hot(page)).shown);
+    // E-STOP at 79 C after the engine ran (starter off): no thermal reason -> EV:A04, no purge, no warning
+    await sleep(1200);
+    n0 = (await rxLines(page)).length;
+    await page.keyboard.press('Space');
+    await sleep(500);
+    rx = (await rxLines(page)).slice(n0);
+    T.check('79 C, starter off: E-STOP -> EV:A04, PURGE=0, no warning', rx.includes('EV:A04') && !(await page.evaluate(() => tele.purge)) && !(await hot(page)).shown, rx);
+    // E-STOP at 95 C, starter off -> EV:A03|EGT=95.0 + purge (firmware: > 80 C)
+    await sleep(1700);
+    await ecuSet(page, `ecu.st.egt = 95;`);
+    await sleep(400);
+    n0 = (await rxLines(page)).length;
+    await page.keyboard.press('Space');
+    await sleep(500);
+    rx = (await rxLines(page)).slice(n0);
+    T.check('95 C, starter off: E-STOP -> EV:A03|EGT=95.0, PURGE=1, starter 1300 µs, no hot warning', rx.includes('EV:A03|EGT=95.0') && await page.evaluate(() => tele.purge && tele.start === 1300) && !(await hot(page)).shown, rx);
+    await P.close();
+  }
+  {
+    const P = await openPage({ ecu: { teleMs: 100 } });
+    const { page } = P;
+    await connect(page);
+    const last = async (re) => (await toasts(page)).filter(t => re.test(t)).pop() || '';
+    // cold engine cranked by the starter (no fuel, no igniter since boot): operator E-STOP keeps the starter, PURGE=0
+    await ecuSet(page, `ecu.st.start = 1200;`);
+    await sleep(500);
+    let n0 = (await rxLines(page)).length;
+    await page.keyboard.press('Space');
+    await sleep(600);
+    let rx = (await rxLines(page)).slice(n0);
+    const st = await page.evaluate(() => ({ purge: tele.purge, start: tele.start, live: tele.live }));
+    T.check('cold cranking, operator E-STOP: EV:A03|START=1200, PURGE=0, starter keeps running (1200 µs), no hot warning',
+      rx.includes('EV:A03|START=1200') && !st.purge && st.start === 1200 && !(await hot(page)).shown, { rx, st });
+    T.check('cold cranking stop: the A03|START toast explains both outcomes', /mô-tơ đề vẫn chạy \(1200 µs\)/.test(await last(/DỪNG KHẨN CẤP/)), await last(/DỪNG/));
+    await page.click('button[onclick="stopStarter()"]').catch(() => page.evaluate(() => sendCmd('starter off')));
+    await sleep(1800);
+    // fuel was on, EGT now invalid (thermocouple lost) -> purge (thermal history)
+    await ecuSet(page, `ecu.st.v1 = 1; ecu.st.pump = 1100;`);
+    await sleep(400);
+    await ecuSet(page, `ecu.st.v1 = 0; ecu.st.pump = 1000; ecu.st.start = 1000; ecu.egtInvalid = true;`);
+    await sleep(400);
+    n0 = (await rxLines(page)).length;
+    await page.keyboard.press('Space');
+    await sleep(500);
+    rx = (await rxLines(page)).slice(n0);
+    T.check('EGT invalid after fuel was on, starter off: E-STOP -> EV:A03|EGT=ERR, PURGE=1 (thermal history)', rx.includes('EV:A03|EGT=ERR') && await page.evaluate(() => tele.purge), rx);
+    T.check('EV:A03|EGT=ERR text', /EGT không hợp lệ - thổi làm mát để an toàn/.test(await last(/DỪNG KHẨN CẤP/)), await last(/DỪNG/));
     await P.close();
   }
 });

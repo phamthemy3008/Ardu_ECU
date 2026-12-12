@@ -27,7 +27,7 @@ new Tester('s08').run(async (T) => {
   T.check('demo refused while connected', await page.evaluate(() => !isSimMode));
   T.check('operator told to disconnect first', (await toasts(page)).some(t => t.includes('ngắt kết nối trước khi bật Demo')));
   // Version label shows the real ECU, not SIM
-  T.check('VER shows the real ECU version', (await page.textContent('#ecuVersion')) === '8.1');
+  T.check('VER shows the real ECU version', (await page.textContent('#ecuVersion')) === '8.0');
   T.check('no console errors', P.log.errors.length === 0 && P.log.pageErrors.length === 0, P.log.errors.concat(P.log.pageErrors));
   await P.close();
 });

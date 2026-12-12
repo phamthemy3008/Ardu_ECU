@@ -116,7 +116,9 @@ new Tester('s32').run(async (T) => {
     await connect(page);
     await sleep(800);
     T.check('LINK_TO=3000: no link-protection banner', !(await visible(page, '#linkOffBanner')));
-    await page.evaluate(() => { window.__ecu.linkTo = 0; });   // the imported ECUCFG.TXT switched the protection off
+    // the imported ECUCFG.TXT switched the protection off; the firmware's next telemetry frame says LINK=OFF - pinned to
+    // ARMED here (a frame from before the import) so that the banner comes from CONFIG_DATA LINK_TO=0 alone
+    await page.evaluate(() => { window.__ecu.linkTo = 0; window.__ecu.fields.LINK = 'ARMED'; });
     await page.click('button[onclick="loadSdConfig()"]');
     await sleep(150);
     await page.click('button[onclick="loadSdConfig()"]');
@@ -125,6 +127,10 @@ new Tester('s32').run(async (T) => {
     T.check('CONFIG_DATA LINK_TO=0 after "Tải Config SD": link-protection banner shown (LINK still ARMED in telemetry)',
       await visible(page, '#linkOffBanner') && await page.evaluate(() => tele.link === 'ARMED'));
     T.check('console notes LINK_TO=0', /LINK_TO=0/.test(await consoleText(page)));
+    await page.evaluate(() => { delete window.__ecu.fields.LINK; });
+    await sleep(800);
+    T.check('next telemetry as the firmware sends it (LINK=OFF with LINK_TO=0): banner still shown',
+      await visible(page, '#linkOffBanner') && await page.evaluate(() => tele.link === 'OFF'));
     await P.close();
   }
 

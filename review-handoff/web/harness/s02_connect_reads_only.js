@@ -28,7 +28,7 @@ new Tester('s02').run(async (T) => {
   T.check('extra config shown (PPR/RPM_FILTER/LINK_TO)', /PPR=1/.test(vals.extra) && /LINK_TO=3000/.test(vals.extra), vals.extra);
   T.check('page never rewrote the poisoned localStorage key', vals.ls && vals.ls.includes('2000'));
   const b = await page.evaluate(() => ({ build: document.getElementById('ecuBuild').textContent, match: document.getElementById('buildMatch').textContent, ver: document.getElementById('ecuVersion').textContent }));
-  T.check('BUILD shown next to VER', b.build.includes('deadbeef') && b.ver === '8.1', b);
+  T.check('BUILD shown next to VER', b.build.includes('deadbeef') && b.ver === '8.0', b);
   T.check('BUILD matches server md5 -> "ECU đang chạy đúng bản trên server"', b.match.includes('ECU đang chạy đúng bản trên server'), b.match);
   const chips = await page.evaluate(() => ({ link: document.getElementById('sbLink').textContent, live: document.getElementById('sbLive').textContent }));
   T.check('safety bar shows connected + ARMED link and safe outputs', chips.link.includes('ĐÃ KẾT NỐI') && chips.link.includes('ARMED') && chips.live.includes('AN TOÀN'), chips);

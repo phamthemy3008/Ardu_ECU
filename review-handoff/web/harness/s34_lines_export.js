@@ -3,10 +3,12 @@
 //    no SSID, password, OTA URL / host or IP address leaves the page; ERR:/EV: lines are kept;
 //  - EV:A03|EGT=ERR / EGT=<c> / START=<us>, SD=OFF / SD=-, "-> [BUTTON]", "-> WARNING: engine may be hot",
 //    "-> [RX DROPPED] <n>", E03 FAULT=UNCONFIRMED, status rxdrop=<n>, RPM_DETAIL shape=PAIR -> operator texts;
+//    RNOISE=AMBIG chip title and help entry (E06 still on the pair value: 2 pulses/rev at once, 1 pulse/rev when lasting);
 //  - CSV Events cell: more than 8 events between two telemetry frames are kept; trips / stops first, duplicates as
 //    TOKEN×n, refusals last; at most 64 entries per cell and 512 events per row, the rest counted as "+N dropped";
 //  - CONFIG_DATA only fills the editable fields when the line is complete (all keys incl. PROTO=2): a partial line
-//    (e.g. carried by an old firmware's raw Wi-Fi name) changes nothing, a complete line does;
+//    (e.g. carried by an old firmware's raw Wi-Fi name, or one with PROTO=2 but a key missing) changes nothing, a
+//    complete line does;
 //  - a file dropped outside the file inputs does not navigate the page (the file inputs still take files);
 //  - demo: CONFIG_DATA RPM_FILTER=40; E02 like the firmware (sample over AND at least 2 of the last 3 over).
 const os = require('os');
@@ -23,6 +25,8 @@ function fwLit(prefix) {
 }
 const fill = (f, args) => { let i = 0; return f.replace(/%(?:\.\d+)?(?:lu|ld|u|d|s|f)/g, () => String(args[i++])); };
 const SSID = 'OwnerHome Net', PASS = 'pw  secret9', URL_ = 'https://owner-host.example/secret-path/firmware.bin', IP = [192, 168, 1, 77];
+// RNOISE=AMBIG: chip title and help entry
+const AMBIG_HELP = 'AMBIG: tín hiệu RPM mập mờ (xung đôi hoặc nhiễu ngắn) - số RPM không hợp lệ; bảo vệ quá tốc E06 vẫn tính theo giá trị cặp xung (cài đặt 2 xung/vòng: ngay từ lần xuất hiện đầu; 1 xung/vòng: khi xung đôi kéo dài).';
 
 async function exportCsv(page) {
   const dlP = page.waitForEvent('download', { timeout: 60000 });
@@ -81,6 +85,51 @@ new Tester('s34').run(async (T) => {
     await P.close();
   }
 
+  // ---------------- AI payload: Wi-Fi name with "|" picked from the scan list ----------------
+  {
+    const P = await openPage({ server: { csp: 'task', admin: 'ok' } });
+    const { page, srv } = P;
+    await page.evaluate(() => { window.__ecu.wifiScan = 'WIFISCAN: Home%7CLab Secret,-50,SEC|Plain,-60,SEC'; });
+    await connect(page);
+    await sleep(500);
+    await page.click('#wifiConfigBtn');
+    await sleep(300);
+    await page.evaluate(() => sendCmd('wifi scan'));
+    await sleep(800);
+    await page.click('#wifiScanList > div:first-child');
+    await sleep(200);
+    T.check('scan name "Home|Lab Secret" picked into the SSID field', (await page.inputValue('#wifiSsidInput')) === 'Home|Lab Secret', await page.inputValue('#wifiSsidInput'));
+    await page.fill('#wifiPassInput', 'pw9secret');
+    await page.click('button[onclick="saveWifiConfig()"]');
+    await sleep(800);
+    await page.evaluate(() => { disconnectWifiCmd(); closeWifiModal(); });
+    await sleep(500);
+    await page.evaluate((l) => window.__ecu.emit(l), fill(fwLit("WIFI: Connecting to '"), ['Home|Lab Secret']));
+    // "showcfg" line: this firmware prints "|" in a name as "?", an older firmware prints the name unchanged
+    await page.evaluate(() => ['wifi ssid=Home?Lab Secret | ota url=-', 'wifi ssid=Home|Lab Secret | ota url=-'].forEach(l => window.__ecu.emit(l)));
+    await sleep(300);
+    const cons = await page.evaluate(() => consoleText('console'));
+    T.check('console: page TX line and ECU echo of "set wifi" carry the "|" name', /TX -> set wifi "Home\|Lab Secret" \*\*\*\*/.test(cons) && /\[RX OK\]: set wifi "Home\|Lab Secret" \*\*\*\*/.test(cons), cons.split('\n').filter(l => /set wifi/.test(l)));
+    await page.evaluate((t) => sessionStorage.setItem('ecuAdminToken', t), ADMIN_TOKEN);
+    await page.evaluate(async () => { await analyzeConsoleData(false); closeAiModal(); });
+    const body = (srv.bodies.filter(b => b.path === '/api/analyze-logs').pop() || {}).body || '';
+    const logs = String(JSON.parse(body || '{}').logs || '');
+    T.check('AI payload: no part of a Wi-Fi name with "|" ("Lab", "Secret", also from the showcfg line) and no password', body.length > 100 && !/Lab|Secret|pw9secret/.test(body), (body.match(/.{0,40}(Lab|Secret).{0,20}/g) || []).concat(body.length));
+    T.check('AI payload: "set wifi" lines masked to the end of the line, "set wifi off" readable', /TX -> set wifi <ssid> \*\*\*\*$/m.test(logs) && /\[RX OK\]: set wifi <ssid> \*\*\*\*$/m.test(logs) && /TX -> set wifi off$/m.test(logs) && /\[RX OK\]: set wifi off$/m.test(logs),
+      logs.split('\n').filter(l => /set wifi|Connecting/.test(l)));
+    // masking of single lines: whatever the name contains; only exactly "off" / "disconnect" stays readable
+    const red = await page.evaluate(() => [
+      'TX -> set wifi "Ho|me \\"x\\" y" ****', '-> [RX OK]: set wifi "A | B" ****', 'TX -> set wifi off-grid ****', 'TX -> set wifi Off|Net ****',
+      'TX -> set wifi off', 'TX -> set wifi disconnect  [LỖI GHI]', '-> [RX Received]: set wifi OFF', 'ERR:REFUSED|RANGE|set wifi',
+      'wifi ssid=Home|Lab Secret | ota url=-', 'wifi ssid=bench | ota url=-', 'CONFIG_DATA|PUMP_STEP=5 | WIFI_SSID=Home|Lab Secret | OTA_URL=- | PPR=1',
+    ].map(aiRedact));
+    T.check('aiRedact: names with | " spaces / starting with "off" masked to the end; set wifi off / disconnect / refusal readable; showcfg / CONFIG_DATA name up to the next field',
+      JSON.stringify(red) === JSON.stringify(['TX -> set wifi <ssid> ****', '-> [RX OK]: set wifi <ssid> ****', 'TX -> set wifi <ssid> ****', 'TX -> set wifi <ssid> ****',
+        'TX -> set wifi off', 'TX -> set wifi disconnect  [LỖI GHI]', '-> [RX Received]: set wifi OFF', 'ERR:REFUSED|RANGE|set wifi',
+        'wifi ssid=<ssid> | ota url=-', 'wifi ssid=<ssid> | ota url=-', 'CONFIG_DATA|PUMP_STEP=5 | WIFI_SSID=<đã ẩn> | OTA_URL=<đã ẩn>| PPR=1']), red);
+    await P.close();
+  }
+
   // ---------------- texts for firmware lines ----------------
   {
     const P = await openPage({ server: { csp: 'task' } });
@@ -133,9 +182,11 @@ new Tester('s34').run(async (T) => {
     T.check('RPM_DETAIL shape=PAIR -> one console note (RPM never valid, E06 still active)', (cons.match(/rpmdetail shape=PAIR/g) || []).length === 1 && /ECU vẫn ngắt quá tốc \(E06\)/.test(cons));
     await ecuSet(page, `ecu.fields.RNOISE = 'AMBIG'; ecu.fields.SIG = 'NOISY';`);
     await sleep(350);
-    T.check('RNOISE=AMBIG chip has an explanation (E06 still active)', /AMBIG: hai xung không đều mỗi vòng.*E06/.test(await page.getAttribute('#rpmNoise', 'title')));
+    const ambigTitle = await page.getAttribute('#rpmNoise', 'title');
+    T.check('RNOISE=AMBIG chip title: ambiguous signal (double pulse or short noise), E06 still on the pair value, when (2 / 1 pulse per rev)', ambigTitle.startsWith(AMBIG_HELP), ambigTitle);
     await ecuSet(page, `delete ecu.fields.RNOISE; delete ecu.fields.SIG;`);
     const help = await page.evaluate(() => document.body.textContent);
+    T.check('help: RPM / AMBIG entry with the same text', help.includes('"---" = không có RPM hợp lệ, kể cả khi RNOISE=AMBIG. ' + AMBIG_HELP) && !/hai xung không đều mỗi vòng — số không bao giờ hợp lệ/.test(help));
     T.check('help: E-STOP table (hot -> purge at 1300 µs, cold with starter running -> keeps running, automatic stop -> purge timer)',
       /nâng lên 1300 µs/.test(help) && /Máy nguội mà đề đang chạy → đề VẪN CHẠY tới khi bạn tắt/.test(help) && /khi ECU tự ngắt \(TRIP, mất liên kết\) thì đề tự tắt sau thời gian thổi/.test(help));
     T.check('no page errors', log.pageErrors.length === 0 && log.errors.length === 0 && log.dialogs.length === 0, log.pageErrors.concat(log.errors));
@@ -212,6 +263,12 @@ new Tester('s34').run(async (T) => {
     await page.evaluate((l) => window.__ecu.emit(l), full.replace(' | PROTO=2', ''));
     await sleep(400);
     T.check('line without PROTO=2 -> not taken', (await page.inputValue('#cfgMaxRpm')) !== '140000', await page.inputValue('#cfgMaxRpm'));
+    // carries PROTO=2 but lacks a key (RPM_EDGE) -> refused as well
+    const partial = full.replace(' | RPM_EDGE=RISING', '').replace('MAX_RPM=140000', 'MAX_RPM=130000');
+    T.check('partial test line: PROTO=2 present, RPM_EDGE missing', /\| PROTO=2 \|/.test(partial) && !/RPM_EDGE/.test(partial) && /MAX_RPM=130000/.test(partial), partial);
+    await page.evaluate((l) => window.__ecu.emit(l), partial);
+    await sleep(400);
+    T.check('line with PROTO=2 but a missing key (RPM_EDGE) -> not taken', (await page.inputValue('#cfgMaxRpm')) !== '130000', await page.inputValue('#cfgMaxRpm'));
     await page.evaluate((l) => window.__ecu.emit(l), full);
     await sleep(400);
     T.check('complete CONFIG_DATA line (firmware format) -> #cfgMaxRpm = 140000', (await page.inputValue('#cfgMaxRpm')) === '140000', await page.inputValue('#cfgMaxRpm'));

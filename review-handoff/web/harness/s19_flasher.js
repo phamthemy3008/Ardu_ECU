@@ -4,6 +4,7 @@
 //  - refusal while LIVE=1 / outputs on / stale telemetry / demo,
 //  - happy path: reuses the open port (no 2nd picker), writes app @0x10000 + boot_app0 @0xE000, MD5 verified,
 //    resets the ECU into the app, reconnects telemetry and confirms the new BUILD,
+//  - engine stopped but hot: second click needed; the boot banner after the flash names the flash as the cause,
 //  - failures (bad MD5, stall, wrong chip, silent board, chatty board without auto-reset, cancel) -> clear error,
 //    never a success line, telemetry restored or the operator told what to do.
 const { openPage, connect, tx, Tester, sleep, toasts, fs } = require('./lib');
@@ -82,6 +83,32 @@ new Tester('s19').run(async (T) => {
     T.check('E-stop works after flashing', (await tx(page)).slice(n).some(e => e.cmd === 'estop'));
     T.check('buttons unlocked again after flashing', await page.evaluate(() => !document.getElementById('startFwFlashBtn').disabled && !isFlashingInProgess));
     T.check('[A] no CSP violation, no page error, no dialog', log.csp.length === 0 && log.pageErrors.length === 0 && log.dialogs.length === 0 && (await page.evaluate(() => window.__csp.length)) === 0, log.csp.concat(log.pageErrors));
+    await P.close();
+  }
+
+  // ---------- A2. engine stopped but hot (EGT 150 C): the restart after the flash is named as the operator's ----------
+  {
+    const P = await openPage({ server: { csp: 'task' } });
+    const { page, log } = P;
+    await connect(page);
+    await page.evaluate(() => { window.__ecu.st.egt = 150; });
+    await sleep(800);
+    const first = await prepare(page);
+    const second = await prepare(page);
+    T.check('[A2] hot engine: the first click only warns, the second opens the confirm dialog', !first && second, { first, second });
+    await flash(page);
+    await page.waitForFunction(() => document.getElementById('bootBanner').classList.contains('show'), null, { timeout: 8000 }).catch(() => {});
+    const bootUi = () => page.evaluate(() => ({ shown: document.getElementById('bootBanner').classList.contains('show'), text: document.getElementById('bootText').textContent,
+      cool: getComputedStyle(document.getElementById('bootCoolBtn')).display !== 'none' }));
+    let b = await bootUi();
+    T.check('[A2] ECU restarted into the new firmware with the engine hot: red banner (last state) and cooling button as before', b.shown && /RST=POWERON/.test(b.text) && /EGT 150/.test(b.text) && b.cool, b);
+    T.check('[A2] cause: restart asked by the operator (USB flash), not signal lines / supply / reset button',
+      /Nguyên nhân: khởi động lại theo yêu cầu \(nạp firmware qua USB lúc /.test(b.text) && !/DTR\/RTS|nguồn chập chờn|Kiểm tra nguồn/.test(b.text), b.text);
+    await page.evaluate(() => window.__ecu.emit('EV:BOOT|RST=POWERON|VER=8.0|PROTO=2|BUILD=' + window.__ecu.build));
+    await sleep(300);
+    b = await bootUi();
+    T.check('[A2] a later restart: general cause list again', /Nguyên nhân có thể: mạch tự reset DTR\/RTS/.test(b.text) && /Kiểm tra nguồn \/ nhiễu/.test(b.text), b.text);
+    T.check('[A2] no page error, no dialog', log.pageErrors.length === 0 && log.dialogs.length === 0, log.pageErrors);
     await P.close();
   }
 

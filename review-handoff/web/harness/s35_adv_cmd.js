@@ -6,7 +6,9 @@
 //  - a typed estop / alloff goes through the STOP lane (sent at once, "(ưu tiên)"); estop within 2 s of ALL-OFF -> alloff;
 //  - a paste with line breaks becomes ONE line; non-ASCII or > 120 characters -> nothing sent; Enter key repeat ignored;
 //  - Space inside the field types a space (no STOP); Escape leaves the field, Space then stops;
-//  - "set wifi" typed there is masked in the console like everywhere else.
+//  - "set wifi" typed there is masked in the console like everywhere else;
+//  - the same second step as the buttons: "ota confirm" while the hot-engine warning is shown, "ota confirm force" and
+//    "loadcfg" always: the first Enter only warns (text stays in the field), the same line again within 5 s sends it.
 const { openPage, connect, ecuSet, tx, Tester, sleep, toasts } = require('./lib');
 
 new Tester('s35').run(async (T) => {
@@ -135,4 +137,64 @@ new Tester('s35').run(async (T) => {
   await sleep(600);
   T.check('no page errors, no blocking dialogs', log.pageErrors.length === 0 && log.errors.length === 0 && log.dialogs.length === 0, log.pageErrors.concat(log.errors));
   await P.close();
+
+  // ---------------- second step for ota confirm / ota confirm force / loadcfg ----------------
+  {
+    const P2 = await openPage({ server: { csp: 'task' }, ecu: { teleMs: 100 } });
+    const pg = P2.page;
+    const mk = async () => (await tx(pg)).length;
+    const sent = async (k) => (await tx(pg)).slice(k).map(e => e.cmd).filter(c => c !== 'hb');
+    const lastT = async (re) => (await toasts(pg)).filter(t => re.test(t)).pop() || '';
+    const enter = async (text) => { if (text !== undefined) await pg.fill('#advCmdInput', text); await pg.press('#advCmdInput', 'Enter'); await sleep(300); };
+    await connect(pg);
+    await sleep(600);
+    await pg.click('#advCmdBox > summary');
+    // cold engine, no hot-engine warning
+    let k = await mk();
+    await enter('ota confirm');
+    T.check('cold engine: "ota confirm" sent on the first Enter', JSON.stringify(await sent(k)) === '["ota confirm"]', await sent(k));
+    for (const c of ['ota confirm force', 'set ota confirm force', 'loadcfg']) {
+      k = await mk();
+      await enter(c);
+      const warn = c === 'loadcfg' ? await lastT(/GHI ĐÈ cấu hình/) : await lastT(/BỎ QUA kiểm tra nhiệt độ/);
+      T.check(`"${c}": first Enter sends nothing, warns (${c === 'loadcfg' ? 'overwrites the ECU config' : 'force skips the temperature check'}), text stays in the field`,
+        (await sent(k)).length === 0 && /bấm lại lần nữa trong 5 giây/.test(warn) && (await pg.inputValue('#advCmdInput')) === c, { sent: await sent(k), warn });
+      await enter();
+      T.check(`"${c}": the same line again within 5 s -> sent once, field cleared`, JSON.stringify(await sent(k)) === JSON.stringify([c]) && (await pg.inputValue('#advCmdInput')) === '', await sent(k));
+    }
+    k = await mk();
+    await enter('loadcfg');
+    await enter('ota confirm force');
+    T.check('a different line does not confirm the first one ("loadcfg" then "ota confirm force" -> nothing sent)', (await sent(k)).length === 0, await sent(k));
+    await sleep(5200);
+    await pg.fill('#advCmdInput', '');
+    // hot engine stopped without purge (ALL-OFF at 95 C) -> hot-engine warning shown
+    await ecuSet(pg, `ecu.st.start = 1300; ecu.st.v1 = 1; ecu.st.pump = 1300; ecu.st.ign = 1; ecu.st.egt = 95;`);
+    await sleep(500);
+    await pg.keyboard.down('Shift'); await pg.keyboard.press('Space'); await pg.keyboard.up('Shift');
+    await sleep(2200);
+    const hot = await pg.evaluate(() => ({ on: hotWarnOn, live: tele.live, disabled: $('advCmdInput').disabled }));
+    T.check('ALL-OFF at 95 C: hot-engine warning shown, LIVE=0, command line enabled', hot.on && !hot.live && !hot.disabled, hot);
+    k = await mk();
+    await enter('ota confirm');
+    T.check('hot: "ota confirm" first Enter -> nothing sent, warning of the update button ("Máy còn nóng - nạp firmware ...")',
+      (await sent(k)).length === 0 && /Máy còn nóng - nạp firmware sẽ khởi động lại ECU/.test(await lastT(/Máy còn nóng - nạp/)), await sent(k));
+    await enter();
+    T.check('hot: "ota confirm" again within 5 s -> sent once', JSON.stringify(await sent(k)) === '["ota confirm"]', await sent(k));
+    k = await mk();
+    await enter('loadcfg');
+    T.check('hot: "loadcfg" first Enter -> nothing sent, hot + overwrite warning', (await sent(k)).length === 0 && /Máy còn nóng, chưa thổi nguội\. Tải cấu hình từ thẻ SD sẽ GHI ĐÈ/.test(await lastT(/GHI ĐÈ/)), await sent(k));
+    await enter();
+    T.check('hot: "loadcfg" again -> sent once', JSON.stringify(await sent(k)) === '["loadcfg"]', await sent(k));
+    k = await mk();
+    await enter('ota confirm force');
+    T.check('hot: "ota confirm force" first Enter -> nothing sent, hot + force warning', (await sent(k)).length === 0 && /Máy còn nóng, chưa thổi nguội\. "force": ECU BỎ QUA kiểm tra nhiệt độ/.test(await lastT(/BỎ QUA/)), await sent(k));
+    await enter();
+    T.check('hot: "ota confirm force" again -> sent once', JSON.stringify(await sent(k)) === '["ota confirm force"]', await sent(k));
+    k = await mk();
+    await enter('sdstatus');
+    T.check('hot: other commands unchanged ("sdstatus" sent on the first Enter)', JSON.stringify(await sent(k)) === '["sdstatus"]', await sent(k));
+    T.check('no page errors, no blocking dialogs (second step)', P2.log.pageErrors.length === 0 && P2.log.errors.length === 0 && P2.log.dialogs.length === 0, P2.log.pageErrors.concat(P2.log.errors));
+    await P2.close();
+  }
 });

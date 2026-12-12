@@ -89,6 +89,8 @@ function harnessInit(cfg) {
     egtInvalid: false,       // EGT invalid: telemetry EGT=ERR(OPEN), ota check / confirm refused EGT_INVALID unless "force"
     wifiScan: 'WIFISCAN: NONE',   // answer line to "wifi scan" (firmware: SSID bytes % | , < 0x20 > 0x7e as %XX)
     otaPending: false, otaUrl: 'https://ecu.example/firmware.bin', otaCmds: [],
+    bootSeq: 0, bootRx: null,  // cfg.bootMs: boot in progress / lines received during the boot (handled after EV:BOOT)
+    everOn: false, egtSeenHot: false,   // thermal history since boot (purge decision when the EGT is invalid)
   };
   window.__ecu = ecu;
   window.__signals = [];
@@ -127,11 +129,25 @@ function harnessInit(cfg) {
     emit('ERR:' + code + (detail ? '|' + detail : ''));
   }
   ecu.trip = trip;
+  // thermal history of the firmware: fuel or igniter on since boot, a valid EGT >= 80 C seen since boot
+  function noteHistory() {
+    const s = ecu.st;
+    if (s.ign || s.pump > 1000 || s.v1 || s.v2) ecu.everOn = true;
+    if (!ecu.egtInvalid && s.egt >= 80) ecu.egtSeenHot = true;
+  }
+  // operator estop / coolstop like the firmware's emergencyStop("CMD"): thermal reason = EGT valid ? EGT > 80 C : thermal
+  // history; a running starter keeps its setting (raised to 1300 us if thermal) -> EV:A03|START=<us>; starter off + thermal
+  // -> starter 1300 us, EV:A03|EGT=<c> / EGT=ERR; otherwise EV:A04. The purge timer (PURGE=1) only with a thermal reason
+  // (an operator stop of a cold cranking engine leaves PURGE=0 and the starter running).
   function stopResponse() {
+    noteHistory();
+    const s = ecu.st, running = s.start > 1000;
+    const thermal = ecu.egtInvalid ? (ecu.everOn || ecu.egtSeenHot) : s.egt > 80;
     outputsOff(true);
     ecu.holdUntil = performance.now() + 1500;
-    if (ecu.st.start > 1000) { ecu.st.purge = 1; return 'EV:A03|START=' + ecu.st.start; }
-    if (ecu.st.egt > 100) { ecu.st.purge = 1; ecu.st.start = 1300; return 'EV:A03|EGT=' + ecu.st.egt.toFixed(1); }
+    if (thermal) s.purge = 1;
+    if (running) { if (thermal && s.start < 1300) s.start = 1300; return 'EV:A03|START=' + s.start; }
+    if (thermal) { s.start = 1300; return 'EV:A03|EGT=' + (ecu.egtInvalid ? 'ERR' : s.egt.toFixed(1)); }
     return 'EV:A04';
   }
   function isFuel(c) {
@@ -169,7 +185,13 @@ function harnessInit(cfg) {
       ecu.stopCount++;
       if (ecu.ignoreStop || ecu.stopCount < ecu.confirmAfter) return;
       if (ecu.echoStop) emit('-> [RX OK]: ' + c);
-      if (allOffLike) { outputsOff(false); ecu.st.purge = 0; ecu.holdUntil = now + 1500; emit('EV:A05'); }
+      if (allOffLike) {
+        noteHistory();
+        outputsOff(false); ecu.st.purge = 0; ecu.holdUntil = now + 1500; emit('EV:A05');
+        // firmware allOffReport(): while the engine may be hot one warning line follows
+        if (ecu.egtInvalid ? (ecu.everOn || ecu.egtSeenHot) : ecu.st.egt > 80)
+          emit('-> WARNING: engine may be hot (EGT=' + (ecu.egtInvalid ? 'ERR' : ecu.st.egt.toFixed(1)) + ') and nothing is cooling it - send estop to start the cooling purge.');
+      }
       else emit(stopResponse());
       return;
     }
@@ -184,7 +206,8 @@ function harnessInit(cfg) {
     if (c === 'hb') {
       if (ecu.oldFw) { emit('Unknown command. Type help'); return; }
       ecu.lastHb = now;
-      if (!ecu.hbArmed) { ecu.hbArmed = true; ecu.st.link = 'ARMED'; emit('EV:LINK|ARMED'); }
+      // firmware linkHeartbeat(): arms only with a link time-out (LINK_TO=0 -> LINK=OFF, never armed)
+      if (!ecu.hbArmed && ecu.linkTo > 0) { ecu.hbArmed = true; ecu.st.link = 'ARMED'; emit('EV:LINK|ARMED'); }
       return;
     }
     emit('-> [RX OK]: ' + echoMask(cmd));
@@ -271,10 +294,12 @@ function harnessInit(cfg) {
       }
     }
   }
+  // the firmware's sendWebConfig(): " | " between fields, limits with %.1f / %.0f, default RPM filter 40 us
   function cfgLine() {
-    return 'CONFIG_DATA|START_SET=1200|PUMP_SET=1150|START_STEP=10|PUMP_STEP=5|PEGT_MAX=' + ecu.cfg.pegtMax + '|EGT_MAX=' + ecu.cfg.egtMax +
-      '|MAX_RPM=' + ecu.cfg.maxRpm + '|WIFI_SSID=bench|OTA_URL=' + ecu.otaUrl + '|PPR=1|RPM_FILTER=60|RPM_EDGE=RISING|LINK_TO=' + ecu.linkTo +
-      '|PROTO=2|BUILD=' + (ecu.build || 'deadbeef');
+    const f1 = (v) => Number(v).toFixed(1), f0 = (v) => Number(v).toFixed(0);
+    return 'CONFIG_DATA|START_SET=1200 | PUMP_SET=1150 | START_STEP=10 | PUMP_STEP=5 | PEGT_MAX=' + f1(ecu.cfg.pegtMax) + ' | EGT_MAX=' + f1(ecu.cfg.egtMax) +
+      ' | MAX_RPM=' + f0(ecu.cfg.maxRpm) + ' | WIFI_SSID=bench | OTA_URL=' + ecu.otaUrl + ' | PPR=1 | RPM_FILTER=40 | RPM_EDGE=RISING | LINK_TO=' + ecu.linkTo +
+      ' | PROTO=2 | BUILD=' + (ecu.build || 'deadbeef');
   }
   ecu.cfgLine = cfgLine;
   function teleLine() {
@@ -282,8 +307,8 @@ function harnessInit(cfg) {
     const f = Object.assign({
       EGT: ecu.egtInvalid ? 'ERR(OPEN)' : s.egt.toFixed(1) + 'C', dEGT: '0.0', PEGT: ecu.egtInvalid ? 'ERR' : s.egt.toFixed(1), RPM: r, FRPM: r, RRPM: r, SIG: r > 0 ? 'OK' : 'NONE', RNOISE: 'CLEAN',
       PUMP: s.pump + 'us', START: s.start + 'us', IGN: s.ign, V1: s.v1, V2: s.v2, SD: 'OK', ALEARN: '0/0', PRAMP: 1, SRAMP: 1, OTA: 'OFF', WIFI: 'OFF',
-      VER: ecu.oldFw ? '7.9' : '8.1'
-    }, ecu.oldFw ? {} : { PROTO: 2, TRIP: s.trip, LINK: s.link, PURGE: s.purge, LIVE: live(), RQ: 100, REDGE: 0, LOOP: 2 }, ecu.fields);
+      VER: ecu.oldFw ? '7.9' : '8.0'
+    }, ecu.oldFw ? {} : { PROTO: 2, TRIP: s.trip, LINK: ecu.linkTo > 0 ? s.link : 'OFF', PURGE: s.purge, LIVE: live(), RQ: 100, REDGE: 0, LOOP: 2 }, ecu.fields);
     return 'WEB_DATA|' + Object.keys(f).map(k => k + '=' + f[k]).join(' | ');
   }
   ecu.teleLine = teleLine;
@@ -342,10 +367,36 @@ function harnessInit(cfg) {
     if (rom.erased && !app) { ecu.mode = 'dead'; port.feed('ets Jun  8 2016 00:22:57\r\nrst:0x1 (POWERON_RESET)\r\ninvalid header: 0xffffffff\r\n'); return; }
     ecu.mode = 'app';
     ecu.hbArmed = false; ecu.st.link = 'IDLE'; ecu.st.trip = 'NONE'; ecu.st.purge = 0; outputsOff(false);
+    ecu.everOn = false; ecu.egtSeenHot = false;
     if (app) ecu.build = app.md5.slice(0, 8);      // = first 8 hex of ESP.getSketchMD5()
     port.feed('ets Jun  8 2016 00:22:57\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n');
     ecu.booting = true;      // setup() runs: no telemetry before EV:BOOT (it is printed at the end of setup)
-    RT.setTimeout(() => { ecu.booting = false; if (ecu.mode === 'app') emit('EV:BOOT|RST=POWERON|VER=8.1|PROTO=2|BUILD=' + (ecu.build || 'deadbeef')); }, 300);
+    const bootLine = () => 'EV:BOOT|RST=POWERON|VER=8.0|PROTO=2|BUILD=' + (ecu.build || 'deadbeef');
+    if (!cfg.bootMs) { RT.setTimeout(() => { ecu.booting = false; if (ecu.mode === 'app') emit(bootLine()); }, 300); return; }
+    // cfg.bootMs: the firmware's real start-up (setupDelay(400) + setupDelay(4000) = 4400 ms): NVS / SD lines after
+    // 400 ms, silence, then "ECU Manual V1 booted", "Boot EGT=", EV:BOOT and the first telemetry at once (first loop
+    // pass). Lines received meanwhile are kept and handled after EV:BOOT as stale: STOP executed, hb taken, any other
+    // line "-> [RX STALE DROPPED]: <line>". A newer reset cancels an unfinished boot.
+    const seq = ++ecu.bootSeq;
+    ecu.bootRx = [];
+    RT.setTimeout(() => {
+      if (seq !== ecu.bootSeq || ecu.mode !== 'app') return;
+      ['NVS: No saved config found in flash NVS.', 'SD: Mounted OK.', 'SD LOG: OK (Async Core 0) file=/ECU000.CSV'].forEach(emit);
+    }, Math.min(400, cfg.bootMs));
+    RT.setTimeout(() => {
+      if (seq !== ecu.bootSeq || ecu.mode !== 'app') return;
+      ecu.booting = false;
+      emit('ECU Manual V1 booted (Serial-only, fully manual) - VERSION 8.0');
+      emit('Boot EGT=' + (ecu.egtInvalid ? 'ERR(OPEN)' : ecu.st.egt.toFixed(1) + 'C') + ' | dEGT=0.0');
+      emit(bootLine());
+      if (ecu.telemetry && port.isOpen) emit(teleLine());
+      const q = ecu.bootRx || []; ecu.bootRx = null;
+      for (const raw of q) {
+        const c = parseRaw(raw).c;
+        if (c === 'hb' || c === 'estop' || c === 'coolstop' || c === 'alloff' || c === 'stop' || c === 'off' || c === 'shutdown') handleCmd(raw);
+        else emit('-> [RX STALE DROPPED]: ' + raw);
+      }
+    }, cfg.bootMs);
   }
   function romInput(chunk) {
     if (port.baud !== rom.chipBaud) return;          // wrong baud: the chip sees garbage
@@ -495,7 +546,7 @@ function harnessInit(cfg) {
           ents.forEach(e => { e.tDue = t0 + delay; });   // when the frame should be done (timer lateness = tDone - tDue)
           return new Promise(res => RT.setTimeout(() => {
             const t1 = performance.now();
-            ents.forEach(e => { e.tDone = t1; try { handleCmd(e.raw); } catch (err) { console.warn('fake ecu', err); } });
+            ents.forEach(e => { e.tDone = t1; try { if (ecu.bootRx) ecu.bootRx.push(e.raw); else handleCmd(e.raw); } catch (err) { console.warn('fake ecu', err); } });
             res();
           }, delay));
         }
@@ -528,6 +579,7 @@ function harnessInit(cfg) {
   }, 5);
   // ECU periodic work (real timers: the ECU is another device, never throttled)
   RT.setInterval(() => {
+    noteHistory();
     if (!port.isOpen || ecu.mode !== 'app' || ecu.booting) return;
     const now = performance.now();
     // LINK_TO=0: link watchdog off
