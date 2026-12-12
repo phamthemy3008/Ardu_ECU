@@ -156,6 +156,7 @@ static void sc_ota_https_verified() {
 }
 
 // ---- earlier repository default URLs (also with the name typo) from NVS / an imported file become "" with one notice ----
+static void rebootKeep(const std::string& what, const std::function<void()>& fn);   // scenarios_telemetry.inc
 static void sc_ota_url_typo() {
   const std::string tail = "_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin";
   const std::string typo = "https://raw.githubusercontent.com/someone/Adru" + tail, raw = "https://raw.githubusercontent.com/someone/Ardu" + tail;
@@ -199,6 +200,37 @@ static void sc_ota_url_typo() {
     sdFiles["/ECUCFG.TXT"] = "otaurl=" + u + "\n";
     size_t m = lines.size(); cmd("loadcfg");
     CHECK(std::string(otaUrl) == u && countSince(m, "CFG(") == 0, "kept as in the file ('%s')", otaUrl);
+  });
+  // the same firmware path on another host, or in another repository on that host: not the earlier default
+  for (const std::string& u : {"https://ecu.example/someone/Ardu" + tail, "https://raw.githubusercontent.com/someone/Other" + tail}) {
+    subCase("NVS without the migration key holds " + u + ": kept", [&u] {
+      nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = u;
+      boot(); runMs(1500);
+      CHECK(std::string(otaUrl) == u && nvsStore["otaurl"] == u && countSince(0, "CFG(") == 0 && nvsGet<uint8_t>("otamig", 0) == 1,
+            "kept, no notice, migration key set ('%s')", otaUrl);
+    });
+    subCase("loadcfg of a file with " + u + ": kept", [&u] {
+      boot(); waitEgtOk(); strcpy(otaUrl, SIM_OTA_URL);
+      sdFiles["/ECUCFG.TXT"] = "otaurl=" + u + "\n";
+      size_t m = lines.size(); cmd("loadcfg");
+      CHECK(std::string(otaUrl) == u && countSince(m, "CFG(") == 0, "kept as in the file ('%s')", otaUrl);
+    });
+  }
+  subCase("set ota url <earlier default>, then loadcfg of a file without otaurl: the URL is kept", [&raw] {
+    boot(); waitEgtOk(); runMs(100);
+    cmd("set ota url " + raw);
+    sdFiles["/ECUCFG.TXT"] = "pegtmax=740\n";
+    size_t m = lines.size(); cmd("loadcfg");
+    CHECK(std::string(otaUrl) == raw && countSince(m, "CFG(") == 0 && hasLine(m, "LOADCFG: applied 1 keys."), "kept, no notice ('%s')", otaUrl);
+  });
+  subCase("NVS holds the earlier default, first boot powered off right after setup: gone at the next boot", [&raw] {
+    nvsStore.clear(); nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = raw;
+    rebootKeep("first boot: setup only", [] { boot(); });
+    CHECK(nvsStore["otaurl"] == "" && nvsGet<uint8_t>("otamig", 0) == 1, "cleared URL and the migration key written during setup");
+    rebootKeep("second boot", [] {
+      boot(); runMs(1500);
+      CHECK(otaUrl[0] == '\0' && nvsStore["otaurl"] == "" && countSince(0, "CFG(") == 0, "no URL, no notice ('%s')", otaUrl);
+    });
   });
   for (int wifi = 0; wifi < 2; wifi++) subCase(std::string("empty URL, WiFi ") + (wifi ? "on" : "off") + ": ota check / ota confirm -> NO_URL", [wifi] {
     boot(); waitEgtOk(); runMs(100);

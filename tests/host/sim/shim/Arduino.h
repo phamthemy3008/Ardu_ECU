@@ -205,11 +205,20 @@ inline void pinMode(uint8_t p, uint8_t m) {
   simEvtPush("pinmode", p, m);
   simEgtPinMode(p, m);
 }
+// Optional scenario hooks: simPinWriteHook runs after every GPIO write; simPinReadHook gives an input level as a function
+// of time (return -1: use pinInput[pin]).
+extern void (*simPinWriteHook)(uint8_t pin, uint8_t v);
+extern int (*simPinReadHook)(uint8_t pin);
 inline void digitalWrite(uint8_t pin, uint8_t v) {
   if (simEgtPinWrite(pin, v)) return;
   pinState[pin] = v; pinLog.push_back({sim_us, pin, v, "gpio"}); simEvtPush("gpio", pin, v);
+  if (simPinWriteHook) simPinWriteHook(pin, v);
 }
-inline int digitalRead(uint8_t pin) { int v; if (simEgtPinRead(pin, v)) return v; return pinInput[pin]; }
+inline int digitalRead(uint8_t pin) {
+  int v; if (simEgtPinRead(pin, v)) return v;
+  if (simPinReadHook && (v = simPinReadHook(pin)) >= 0) return v;
+  return pinInput[pin];
+}
 // real core 3.x ledcAttach() re-reads the channel duty register: after a CPU reset the old duty survives
 inline bool ledcAttach(uint8_t pin, uint32_t, uint8_t) { pinRoute[pin] = 1; simEvtPush("route_ledc", pin, dutyToUs(ledcDuty[pin])); return true; }
 inline uint32_t ledcReadFreq(uint8_t) { return 50; }

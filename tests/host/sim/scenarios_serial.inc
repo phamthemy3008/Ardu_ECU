@@ -383,7 +383,7 @@ static void sc_safety_button_supervisor() {
     unsetenv("SIM_KEEP_BUTTON");
   });
   // a press that begins 20 ms before the stall (the loop debounce has not accepted it yet), phases of the 50 ms tick
-  // (a sample is 4 reads over 180 us: a 100 ms press holds two complete samples unless it starts within 180 us before a tick)
+  // (a sample is 4 reads over 177 us: a 100 ms press holds two complete samples unless it starts within 177 us before a tick)
   for (int ph = 1; ph < 50; ph += 5) {
     subCase("100 ms press beginning 20 ms before a 700 ms stall, tick phase " + std::to_string(ph) + " ms", [ph] {
       boot(); settleEgt(300); startFuel(1300); runMs(500);
@@ -417,7 +417,8 @@ static void sc_safety_button_supervisor() {
     stallMs(700); runMs(500);
     CHECK(fuelOn() && pinState[PIN_VALVE_1] == 1 && countSince(m, "EV:A0") == 0, "one LOW tick at a time never cuts fuel");
   });
-  subCase("1 ms LOW on two consecutive supervisor ticks of a stall: cut", [] {
+  // interference that holds the line LOW over two consecutive samples is a press for the supervisor (accepted residual)
+  subCase("1 ms LOW on two consecutive supervisor ticks of a stall: cut (accepted residual)", [] {
     boot(); settleEgt(300); startFuel(1300); runMs(500);
     size_t m = lines.size();
     const uint64_t t = btnSupNextTickUs() + 100000 - 10;
@@ -428,9 +429,10 @@ static void sc_safety_button_supervisor() {
 }
 
 // ---- interference on the button input while the loop runs; reports and the 3 s hold after a supervisor cut ----
+// (9970 / 500 us, LOW over two consecutive samples, is the accepted residual: scenario button_residual)
 static void sc_safety_button_interference() {
   struct P { double period, low; };
-  for (P p : {P{9970.0, 500}, P{500.01, 50}, P{9990.0, 200}, P{10010.0, 100}}) {
+  for (P p : {P{500.01, 50}, P{9990.0, 200}, P{10010.0, 100}}) {
     char tag[96]; snprintf(tag, sizeof(tag), "loop running, 20 s of LOW pulses %.2f us / %.0f us: no cut", p.period, p.low);
     subCase(tag, [p] {
       boot(); settleEgt(300); startFuel(1300); runMs(200);
@@ -441,19 +443,22 @@ static void sc_safety_button_interference() {
             "fuel stays on, no E-STOP (%d EV:A0)", countSince(m, "EV:A0"));
     });
   }
-  subCase("supervisor cut, then 6 s of 9970 / 500 us pulses: no 3 s hold, purge kept", [] {
-    boot(); settleEgt(300); startFuel(1300); runMs(500);
-    size_t m = lines.size();
-    const uint64_t s0 = sim_us;
-    btnPulses(1e9, 620000, s0 + 100000, s0 + 720000);   // press from 100 ms into the stall until 20 ms after it
-    stallMs(700); runUntilUs(s0 + 720000);
-    btnPulses(9970.0, 500, sim_us, sim_us + 6000000);
-    runMs(6100);
-    CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1, "one E-STOP with purge (%d EV:A03)", countSince(m, "EV:A03"));
-    CHECK(countSince(m, "EV:A05") == 0 && purgeActive && startTargetUs >= PURGE_STARTER_US,
-          "no ALL-OFF, purge running (A05 %d, purge %d, starter %d)", countSince(m, "EV:A05"), (int)purgeActive, startTargetUs);
-  });
-  subCase("press in a stall released, pressed again after the stall: one report, hold counted from the new press", [] {
+  for (P p : {P{9970.0, 500}, P{500.01, 50}, P{10010.0, 100}}) {
+    char tag[112]; snprintf(tag, sizeof(tag), "supervisor cut, then 6 s of %.2f / %.0f us pulses: no further report, no 3 s hold, purge kept", p.period, p.low);
+    subCase(tag, [p] {
+      boot(); settleEgt(300); startFuel(1300); runMs(500);
+      size_t m = lines.size();
+      const uint64_t s0 = sim_us;
+      btnPulses(1e9, 620000, s0 + 100000, s0 + 720000);   // press from 100 ms into the stall until 20 ms after it
+      stallMs(700); runUntilUs(s0 + 720000);
+      btnPulses(p.period, p.low, sim_us, sim_us + 6000000);
+      runMs(6100);
+      CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1, "one E-STOP with purge (%d EV:A03)", countSince(m, "EV:A03"));
+      CHECK(countSince(m, "EV:A05") == 0 && purgeActive && startTargetUs >= PURGE_STARTER_US,
+            "no ALL-OFF, purge running (A05 %d, purge %d, starter %d)", countSince(m, "EV:A05"), (int)purgeActive, startTargetUs);
+    });
+  }
+  subCase("press in a stall released, pressed again after the stall: a second report, hold counted from the new press", [] {
     boot(); settleEgt(300); startFuel(1300); runMs(500);
     size_t m = lines.size();
     const uint64_t s0 = sim_us;
@@ -461,10 +466,10 @@ static void sc_safety_button_interference() {
     stallMs(700); runUntilUs(s0 + 800000);
     btnPulses(1e9, 3200000, sim_us, sim_us + 3200000);
     runMs(2900);
-    CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A05") == 0,
-          "one E-STOP, no ALL-OFF 2.9 s into the new press (%d EV:A03, %d EV:A05)", countSince(m, "EV:A03"), countSince(m, "EV:A05"));
+    CHECK(countSince(m, "EV:A03") == 2 && countSince(m, "-> [BUTTON]") == 2 && countSince(m, "EV:A05") == 0,
+          "two E-STOP reports, no ALL-OFF 2.9 s into the new press (%d EV:A03, %d EV:A05)", countSince(m, "EV:A03"), countSince(m, "EV:A05"));
     runMs(400);
-    CHECK(countSince(m, "EV:A05") == 1 && countSince(m, "EV:A03") == 1, "ALL-OFF after 3 s of the new press");
+    CHECK(countSince(m, "EV:A05") == 1 && countSince(m, "EV:A03") == 2, "ALL-OFF after 3 s of the new press");
   });
   subCase("hold of 3.2 s that starts inside a stall: E-STOP, then ALL-OFF", [] {
     boot(); settleEgt(300); startFuel(1300); runMs(500);

@@ -35,6 +35,7 @@ checked by the ESP32 build (`arduino-cli compile --warnings all`).
 | `scenarios_egt.inc` | EGT frames, faults, glitches, E02 / E03, refusals, purge with EGT invalid, noise |
 | `scenarios_rpm.inc` | RPM measurement, E06 / E07 / W07 / W08, noise, storms, start interlock, UART cadence |
 | `scenarios_serial.inc` | serial back-pressure: pasted bursts, deadlines during a burst, dashboard sequences, STOP-line order, button in the supervisor tick |
+| `scenarios_button.inc` | E-stop button: presses with loop gaps and stalls (fixed cases and a 3000-case random sweep against a reference model), one report per press, 3 s hold, two-core orders, interference trains, accepted residual |
 | `scenarios_estop.inc` | E-STOP decision table, purge-speed raise, link loss while latched, alloff warning |
 | `experiments.inc` | diagnostics without verdict |
 | `shim/` | Arduino / ESP-IDF / FreeRTOS / SD / NVS / WiFi / HTTP stand-ins (below) |
@@ -51,6 +52,10 @@ GPIO33).
   `stallMs()` advances time without `loop()` (a stalled loop task). esp_timer callbacks (supervisor) fire at their
   period, also during stalls; a callback that calls `delayMicroseconds()` (the supervisor's spread button reads)
   advances time itself, and other timers (for example `btnPulses()`, microsecond button-input edges) fire in between.
+  Scenario hooks: `simPinReadHook` (an input level as a function of time, read by every `digitalRead()`),
+  `simPinWriteHook` (after every GPIO write) and `simTimerNow` (the timer whose callback is running) - used to run one
+  loop pass in the middle of a supervisor tick, or a supervisor tick in the middle of a loop pass (the two cores in a
+  chosen order).
   Task WDT: the subscribed loop task not fed for the configured time -> simulated panic (panic hook called).
 - Outputs: pad model per pin (GPIO or LEDC route, LEDC duty kept across `ledcAttach` like core 3.x), register writes
   (`W1TC/W1TS`, brown-out register), ordered event log for "what happened first in setup()" checks.
@@ -99,9 +104,10 @@ GPIO33).
 | EGT: E03 on a flapping sensor, E02 2-of-3, `egt.ok` age 600 ms, PEGT = EGT without gradient, report shows the trip sample (A13) | `egt_e03`, `egt_e02_alternating`, `egt_e02_ramp`, `egt_frames`, `egt_boot`, `egt_glitch` |
 | E-STOP table: thermal reason -> purge (running starter below 1300 us raised), cold / never energised -> EV:A04, operator keeps a running starter, automatic cause bounds it; link loss while latched arms the purge timer; alloff warning (A14 a, e) | `safety_estop_table`, `safety_estop_raise`, `safety_trip2_e04_purge`, `safety_alloff_warning`, `safety_purge`, `safety_purge_cancel`, `egt_estop_purge` |
 | serial output never blocks loop(): non-STOP lines refused BUSY without room, STOP lines always run outputs first, one write per reply, quiet stale/noise drops, dashboard sequences never refused (A14 b) | `ser_burst`, `ser_deadlines`, `ser_dash_seq`, `ser_stop_lines`, `rpm_cadence`, `tel_help_cfg` |
-| button sampled in the supervisor tick only while loop() has not serviced the button for > 40 ms, 4 reads per sample, no phantom 3 s hold (A14 c); E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d), purge decided as EGT invalid; STOP after the last control byte, else before the first one (A14 k) | `safety_button_supervisor`, `safety_button_interference`, `egt_e03_unconfirmed`, `egt_e03_unconfirmed_purge`, `cmd_rx_rescue`, `cmd_rx_limits` |
+| button sampled in the supervisor tick whatever loop() does: two consecutive LOW samples cut fuel/igniter, a sample is 4 reads at 0 / 60 / 99 / 177 us (all LOW), a press is never later than the supervisor alone; one E-STOP report per physical press, the 3 s hold of a press the supervisor reported timed from its cut, a new press after a release (seen by loop() or a supervisor sample) is a new report; no phantom 3 s hold (A14 c) | `safety_button_supervisor`, `safety_button_interference`, `button_press_gaps`, `button_press_sweep`, `button_hold`, `button_race`, `button_interference`, `button_residual` |
+| E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d), purge decided as EGT invalid; STOP after the last control byte, else before the first one (A14 k) | `egt_e03_unconfirmed`, `egt_e03_unconfirmed_purge`, `cmd_rx_rescue`, `cmd_rx_limits` |
 | STOP floods (`off` x3000, `estop` / `alloff` x1500 on fuel): longest write <= 3 ms, loop pass <= 5 ms, RPM service gap <= 10 ms; floods of different STOP lines: outputs off after the first line, loop pass <= 60 ms | `ser_burst`, `ser_stop_mixed` |
-| HTTP OTA: no default URL (the earlier repository default file cleared once per device and in imported files, a URL set by the operator kept), automatic check only cold + stopped after a power-on / software reset, no x-MD5 -> `NO_MD5` on the automatic check, the checked MD5 bound to the confirm (`CHANGED`, `NO_MD5`), URL change cancels the window, truthful error tokens, a silent download ends in bounded time (A14 f) | `ota_url_typo`, `ota_auto_check`, `ota_refusals`, `ota_update`, `ota_update_unverified`, `ota_pending_window`, `ota_stall` |
+| HTTP OTA: no default URL (the earlier repository default file cleared once per device and when an imported file sets it, a URL set by the operator kept), automatic check only cold + stopped after a power-on / software reset, no x-MD5 -> `NO_MD5` on the automatic check, the checked MD5 bound to the confirm (`CHANGED`, `NO_MD5`), URL change cancels the window, truthful error tokens, a silent download ends in bounded time (A14 f) | `ota_url_typo`, `ota_auto_check`, `ota_refusals`, `ota_update`, `ota_update_unverified`, `ota_pending_window`, `ota_stall` |
 | WiFi: `%XX` SSID encoding in one WIFISCAN write, connected line on every association, driver retries off after the connect time-out; bench build: energising commands refused `OTA_BUSY` during an upload (A14 g, j) | `wifi_scan`, `wifi_connect`, `ota_arduino_ota` |
 | SD: re-mount continues only in this boot's file, another card -> new file + header, every name used -> separator + header; refusal rows rate-limited with a `REPEAT=` row; the last 4 queue slots for trip / E-STOP / ACK / BOOT rows (A14 i) | `tel_sd_swap`, `tel_logidx`, `tel_refuse_flood`, `tel_sd_priority` |
 | recorded bench interference: never a trusted value at rest, W08, E06 with fuel above the limit, E06 SD row carries `RNOISE=` | `rpm_tone_recorded` |
@@ -123,7 +129,9 @@ HTTP). Keep an expected text exact when the dashboard parses it.
 ## Limits
 
 - Single-threaded: the esp_timer callback and the SD task run between `loop()` passes or during injected stalls, never
-  in the middle of a statement; the real cross-core interleaving (Core-0 prints, mutex contention) is not exercised.
+  in the middle of a statement (except the chosen orders of `button_race`, which run one loop pass at a GPIO write
+  inside a supervisor tick, or a supervisor tick at the button read inside a loop pass); the real cross-core
+  interleaving (Core-0 prints, mutex contention) is not exercised.
 - No time cost for NVS, SD, WiFi or HTTP calls; blocking calls are injected explicitly (`simHttpGetHook`, `stallMs`).
   Serial costs time only with the UART model. Each RPM ISR run costs the loop 3 us.
 - LEDC period quantisation is not modelled; the ESC PWM is checked as pulse widths on the pad model only.
@@ -132,3 +140,10 @@ HTTP). Keep an expected text exact when the dashboard parses it.
   or refusing every write.
 - Hardware facts (ESC arming, MAX31855 noise on the real wiring, brown-out, DTR/RTS resets by the USB serial port)
   need bench tests on the real ECU.
+- E-stop button, accepted residual (pinned by `button_residual`, not a goal): interference that holds the button input
+  LOW over two consecutive supervisor samples (all 4 reads of each, 50 ms apart; for example 500 us LOW every 9970 us,
+  in step with the tick) is a press for the supervisor and stops the engine (one E-STOP report, the purge runs, no
+  ALL-OFF). A single LOW pulse shorter than 177 us never makes a LOW sample, nor do spike trains with a LOW duty of
+  10 % (periods 20.8 us .. 1 ms tested, `button_interference`). Remedy on the hardware:
+  an RC filter on the button input. The loop debounce (one read per pass, 30 ms) can alias with periodic interference
+  at slow loop passes; that path is unchanged.

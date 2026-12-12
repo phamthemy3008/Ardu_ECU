@@ -222,10 +222,8 @@ volatile uint32_t loopBeatMs = 0;
 volatile bool supTrip = false;
 volatile bool supBtnCut = false;             // the supervisor cut fuel/igniter on a button press; loop() reports the E-STOP
 static int8_t supBtnLow = -1;                // supervisor: consecutive LOW button samples (-1: LOW since boot, wait for HIGH)
-volatile bool supBtnArm = false;             // two consecutive LOW samples seen since updateButton() last ran
-volatile uint32_t btnSvcMs = 0;              // last updateButton() run
+volatile bool supBtnHigh = false;            // supervisor: a HIGH button sample since its last button cut (released)
 volatile uint32_t supBtnCutMs = 0;           // millis() of the supervisor's button cut
-static const uint32_t BTN_DEBOUNCE_MS = 30;  // loop debounce; the supervisor acts on the button only after a gap of +10 ms
 volatile uint32_t supStallMs = 0;            // loop beat age when the supervisor cut
 static const uint32_t SUP_PERIOD_US = 50000;
 static const uint32_t SUP_STALL_MS = 800;
@@ -804,7 +802,9 @@ static bool otaUrlOldDefault(const char* u) {
   return strncmp(u, "https://raw.githubusercontent.com/", 34) == 0 && (strstr(u, "/Adru_ECU/") || strstr(u, "/Ardu_ECU/")) &&
          n > t && strcmp(u + n - t, tail) == 0;
 }
-static bool otaUrlMigrate = false;   // NVS load on a device whose NVS has no "otamig" key yet (one-shot migration)
+// the URL being validated may hold the earlier default: NVS load on a device whose NVS has no "otamig" key yet
+// (one-shot migration), or an imported file that sets otaurl
+static bool otaUrlMigrate = false;
 
 void validateConfig(const char* src) {
   if (!cfgFloatOk(pegtLimit, 300.0f, 1200.0f))      { pegtLimit = CFG_DEF_PEGT_C;     cfgNotice(src, "pegtmax", "invalid -> default", CFG_DEF_PEGT_C); }
@@ -822,8 +822,9 @@ void validateConfig(const char* src) {
   if (pumpStepUs < 1 || pumpStepUs > 100)   { pumpStepUs = CFG_DEF_STEP_US;  cfgNotice(src, "pumpstep", "invalid -> default", CFG_DEF_STEP_US); }
   if (!linkTimeoutValid((long)linkTimeoutMs)) { linkTimeoutMs = LINK_TO_DEF_MS; cfgNotice(src, "linktimeout", "invalid -> default", LINK_TO_DEF_MS); }
   wifiSsid[sizeof(wifiSsid) - 1] = '\0'; wifiPass[sizeof(wifiPass) - 1] = '\0'; otaUrl[sizeof(otaUrl) - 1] = '\0';
-  // Earlier default URL -> no URL: once per device at the NVS load, and in an imported file. 'set ota url' keeps it.
-  if ((strcmp(src, "SD") == 0 || (strcmp(src, "NVS") == 0 && otaUrlMigrate)) && otaUrlOldDefault(otaUrl)) {
+  // Earlier default URL -> no URL: once per device at the NVS load, and from an imported file's otaurl. 'set ota url'
+  // keeps it.
+  if (otaUrlMigrate && otaUrlOldDefault(otaUrl)) {
     otaUrl[0] = '\0'; cfgNotice(src, "otaurl", "old repository default -> empty (set ota url <your server>)");
   }
   rpmApplyConfig();   // the RPM module always runs the validated config
@@ -957,6 +958,7 @@ bool loadConfigFromSd() {
     File f = SD.open(CONFIG_PATH, FILE_READ);
     if (f) {
       int applied = 0;
+      bool urlInFile = false;
       while (f.available()) {
         String line = f.readStringUntil('\n'); line.trim();
         if (line.length() == 0 || line[0] == '#') continue;
@@ -980,7 +982,7 @@ bool loadConfigFromSd() {
         else if (key == "maxrpm")      maxRpmLimit = parseFloatStrict(v, x) ? x : NAN;
         else if (key == "wifissid")    val.toCharArray(wifiSsid, sizeof(wifiSsid));
         else if (key == "wifipass")    val.toCharArray(wifiPass, sizeof(wifiPass));
-        else if (key == "otaurl")      val.toCharArray(otaUrl, sizeof(otaUrl));
+        else if (key == "otaurl")      { val.toCharArray(otaUrl, sizeof(otaUrl)); urlInFile = true; }
         else if (key == "pump" || key == "start") {
           Serial.print("LOADCFG: '"); Serial.print(key); Serial.println("=' ignored (a config file never sets an output).");
           continue;
@@ -990,7 +992,9 @@ bool loadConfigFromSd() {
         applied++;
       }
       f.close();
+      otaUrlMigrate = urlInFile;
       validateConfig("SD");
+      otaUrlMigrate = false;
       Serial.print("LOADCFG: applied "); Serial.print(applied); Serial.println(" keys.");
       success = (applied > 0);
     } else {
@@ -1594,12 +1598,14 @@ void printSdStatus() {
 
 // ---------------- Output apply ----------------
 static int outLastPumpUs = -1, outLastStartUs = -1;   // last ESC values written (-1 = rewrite)
+static bool supBtnForced = false;   // applyOutputs() switched commands off for a pending supervisor button cut
 
 void invalidateOutputCache() { outLastPumpUs = -1; outLastStartUs = -1; }
 
 void applyOutputs() {
   if (supTrip || supBtnCut) {
     // Supervisor forced fuel/igniter off; never re-energise before loop() has handled the trip / button press
+    if (supBtnCut && (fuelOn() || ignCmd)) supBtnForced = true;
     pumpTargetUs = ESC_SAFE_US; pumpUs = ESC_SAFE_US;
     ignCmd = false; valve1Cmd = false; valve2Cmd = false;
   }
@@ -1859,28 +1865,27 @@ static void IRAM_ATTR ecuPanicSafe(arduino_panic_info_t*, void*) { ecuOutputsSaf
 #endif
 static void IRAM_ATTR ecuShutdownSafe() { ecuOutputsSafeRegs(); }
 
-// Supervisor button sample: LOW only when 4 reads spread over 180 us are all LOW (a short pulse cannot fake a press)
+// Supervisor button sample: LOW only when all 4 reads are LOW (a short pulse cannot fake a press). Read instants in us;
+// uneven, so that a spike train whose period (nearly) divides an even spacing cannot put a spike on every read.
+static const uint8_t SUP_BTN_READ_US[4] = {0, 60, 99, 177};
 static bool supButtonLow() {
   for (int i = 0; i < 4; i++) {
-    if (i) delayMicroseconds(60);
+    if (i) delayMicroseconds(SUP_BTN_READ_US[i] - SUP_BTN_READ_US[i - 1]);
     if (digitalRead(PIN_BUTTON) != LOW) return false;
   }
   return true;
 }
 
 // esp_timer callback (CPU0): only GPIO/LEDC writes and flags; loop() does the rest. Cuts fuel/igniter when loop() stops
-// beating, or on the E-stop button while updateButton() has not run for more than BTN_DEBOUNCE_MS + 10 ms (two
-// consecutive LOW samples, 50 ms apart; a button LOW since boot needs a release first) - a press inside a loop stall is
-// not lost. While loop() services the button, its debounce is the only button path.
+// beating, or on the E-stop button: two consecutive LOW samples, 50 ms apart, whatever loop() does (a button LOW since
+// boot needs a release first). loop() reports the button cut once per press.
 static void supervisorTick(void*) {
-  if (supButtonLow()) { if (supBtnLow >= 0 && supBtnLow < 2) supBtnLow++; } else supBtnLow = 0;
-  if (supBtnLow >= 2) supBtnArm = true;            // kept until updateButton() runs: a press just before a stall counts
-  uint32_t beat = loopBeatMs, svc = btnSvcMs;      // read before millis(): differences never negative
+  if (supButtonLow()) { if (supBtnLow >= 0 && supBtnLow < 2) supBtnLow++; } else { supBtnLow = 0; supBtnHigh = true; }
+  uint32_t beat = loopBeatMs;                       // read before millis(): difference never negative
   const uint32_t now = millis();
   int32_t age = (int32_t)(now - beat);
   const bool stall = age > (int32_t)SUP_STALL_MS;
-  const bool btnCut = supBtnArm && (int32_t)(now - svc) > (int32_t)(BTN_DEBOUNCE_MS + 10);
-  if (!stall && !btnCut) return;
+  if (!stall && supBtnLow < 2) return;
   if (!fuelOn() && !ignCmd) return;
   digitalWrite(PIN_VALVE_1, LOW); digitalWrite(PIN_VALVE_2, LOW); digitalWrite(PIN_IGN, LOW);
   escWriteUs(PIN_ESC_PUMP, LEDC_CH_PUMP, ESC_SAFE_US, escPumpPeriodUs);   // starter untouched (cooling)
@@ -1888,7 +1893,7 @@ static void supervisorTick(void*) {
     if (!supTrip) supStallMs = (uint32_t)age;
     supTrip = true;
   } else if (!stall && !supTrip) {
-    if (!supBtnCut) supBtnCutMs = now;
+    if (!supBtnCut) { supBtnCutMs = now; supBtnHigh = false; }
     supBtnCut = true;
   }
 }
@@ -1898,7 +1903,7 @@ void startSupervisor() {
   esp_timer_create_args_t a = {};
   a.callback = supervisorTick;
   a.name = "ecu_sup";
-  loopBeatMs = millis(); btnSvcMs = loopBeatMs;
+  loopBeatMs = millis();
   if (esp_timer_create(&a, &supTimer) != ESP_OK || esp_timer_start_periodic(supTimer, SUP_PERIOD_US) != ESP_OK) {
     Serial.println("SUPERVISOR: start FAILED");
   }
@@ -2636,11 +2641,11 @@ unsigned long lastHeartbeatMs = 0;
 bool ledState = false;
 
 // Button (GPIO22, active LOW): debounced press = estop at once; held >= 3 s = alloff. Never confirms an OTA.
+static const uint32_t BTN_DEBOUNCE_MS = 30;
 static const uint32_t BTN_HOLD_MS = 3000;
 static bool btnRawLast = HIGH, btnStable = HIGH, btnHoldDone = true;
 static uint32_t btnRawChangeMs = 0, btnPressMs = 0;
-static bool supBtnReported = false, supBtnHeld = false;   // supervisor press reported / still held as the loop sees it
-static uint32_t supBtnReportMs = 0;
+static bool btnSupPress = false;   // the press of the last supervisor report, no release seen since (loop or supervisor)
 
 // A button already held at boot is not a press (avoids a purge start from a stuck button).
 void initButtonState() {
@@ -2658,36 +2663,35 @@ static void buttonEstop() {
 void updateButton() {
   uint32_t now = millis();
   bool raw = digitalRead(PIN_BUTTON);
-  btnSvcMs = now; supBtnArm = false;        // the loop debounce owns the button while this runs
   if (raw != btnRawLast) { btnRawLast = raw; btnRawChangeMs = now; }
-  if (raw == HIGH) supBtnHeld = false;
-  if (supBtnReported && now - supBtnReportMs > 300) supBtnReported = false;
+  if (raw == HIGH || supBtnHigh) btnSupPress = false;   // released: the next press is a new one
 
   if (raw != btnStable && now - btnRawChangeMs >= BTN_DEBOUNCE_MS) {
     btnStable = raw;
     if (btnStable == LOW) {
       btnPressMs = now; btnHoldDone = false;
-      // accepted <= 300 ms after a supervisor report: the same press (no second report); held since then: hold from the cut
-      if (!supBtnReported) buttonEstop();
-      else if (supBtnHeld) btnPressMs = supBtnCutMs;
-      supBtnReported = false;
+      if (btnSupPress) btnPressMs = supBtnCutMs;   // the press the supervisor reported: no second report, hold from its cut
+      else buttonEstop();
     }
   }
 
-  if (btnStable == LOW && !btnHoldDone && now - btnPressMs >= BTN_HOLD_MS) {
+  if (btnStable == LOW && raw == LOW && !btnHoldDone && now - btnPressMs >= BTN_HOLD_MS) {
     btnHoldDone = true;
     allOffReport("BUTTON");
     sendWebStatus();
   }
 }
 
-// The supervisor cut fuel/igniter on a press that loop() had not handled yet (stall): one normal E-STOP report.
-// Press / release / 3 s hold stay with the loop debounce (updateButton()).
+// The supervisor cut fuel/igniter on a button press: one normal E-STOP report per press, and one more for each cut of
+// something energised again while the button stays pressed. Debounced state and 3 s hold stay with updateButton().
 static void buttonSupervisorCut() {
   const uint32_t now = millis();
+  const bool forced = supBtnForced;                          // this pending cut switched something off in applyOutputs()
+  supBtnForced = false;
   if (btnStable == LOW && now - btnPressMs <= 200) return;   // already reported by updateButton()
+  if (btnSupPress && !forced && !fuelOn() && !ignCmd) return;   // this press already reported, nothing energised since
   buttonEstop();
-  supBtnReported = true; supBtnReportMs = now; supBtnHeld = digitalRead(PIN_BUTTON) == LOW;
+  btnSupPress = true;
 }
 
 // "wifi scan" result: one line in one write, "WIFISCAN: <ssid>,<rssi>,<OPEN|SEC>|..." (as many networks as fit tline).

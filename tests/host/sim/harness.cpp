@@ -30,6 +30,8 @@ std::vector<PinEvent> pinLog;
 std::vector<SimEvt> simEvt;
 int pinState[64] = {0};
 int pinInput[64] = {0};
+void (*simPinWriteHook)(uint8_t, uint8_t) = nullptr;
+int (*simPinReadHook)(uint8_t) = nullptr;
 int pinRoute[64] = {0};
 uint32_t ledcDuty[64] = {0};
 voidFuncPtr rpmIsrPtr = nullptr;
@@ -66,6 +68,7 @@ double simEgtC = 25.0;                 // MAX31855 model inputs (max31855_model.
 uint8_t simEgtFault = 0;               // fault bits of the next conversions,
 std::function<void()> simEgtHook;      // called once per conversion before the frame is built
 std::vector<SimTimer*> simTimers;
+SimTimer* simTimerNow = nullptr;
 esp_task_wdt_config_t simTwdtCfg = {5000, 1, true};   // IDF default before the firmware reconfigures it
 int simTwdtReconfigCalls = 0;
 bool simLoopWdtSubscribed = false;
@@ -226,7 +229,9 @@ void sim_advance_us(uint64_t us) {
       rpmIsrPtr();
     } else if (which == 3) {
       tim->next_us += tim->period_us;
+      SimTimer* outer = simTimerNow; simTimerNow = tim;
       tim->cb(tim->arg);
+      simTimerNow = outer;
     } else {
       simPanic("task_wdt");
     }
@@ -478,6 +483,7 @@ static void startFuel(int pumpUsSet = 1300, int starterUs = 0) {
 #include "scenarios_rpm.inc"
 #include "scenarios_telemetry.inc"
 #include "scenarios_serial.inc"
+#include "scenarios_button.inc"
 #include "scenarios_estop.inc"
 #include "experiments.inc"
 
@@ -497,7 +503,13 @@ static const Scenario scenarios[] = {
   {"safety_button",              sc_button,              "button: debounced press = estop, 3 s = alloff, never OTA"},
   {"safety_button_stuck_boot",   sc_button_stuck_at_boot,"button held during boot is not a press"},
   {"safety_button_supervisor", sc_safety_button_supervisor, "button sampled in the supervisor tick: short press during a loop stall cuts fuel"},
-  {"safety_button_interference", sc_safety_button_interference, "button input interference: no cut while the loop runs; after a supervisor cut no phantom 3 s hold"},
+  {"safety_button_interference", sc_safety_button_interference, "button input pulse trains that never cover two consecutive samples, loop running: no cut; after a supervisor cut no phantom 3 s hold"},
+  {"button_press_gaps",        sc_button_press_gaps,   "button press with loop gaps / stalls: cut at the supervisor's second LOW sample, one report"},
+  {"button_press_sweep",       sc_button_press_sweep,  "3000 random presses (tick phase, bounce, loop gaps, stalls): never later than the supervisor alone, one report"},
+  {"button_hold",              sc_button_hold,         "3 s hold timed from the supervisor's cut; a new press after a release is a new report with its own hold"},
+  {"button_race",              sc_button_race,         "supervisor cut and loop handling in every order: one report; fuel commanded again while held: cut again"},
+  {"button_interference",      sc_button_interference, "LOW pulse and spike trains with the loop stalled: no cut, no LOW sample"},
+  {"button_residual",          sc_button_residual,     "interference LOW over two consecutive samples (accepted residual): one report, no ALL-OFF, purge kept"},
   {"safety_purge",               sc_purge,               "purge: EGT invalid start, COOL_DONE 5 s, 60/120 s time-outs"},
   {"safety_purge_cancel",        sc_purge_cancel,        "purge cancelled by starter/alloff, handed over on fuel"},
   {"safety_estop_table",         sc_estop_table,         "E-STOP table: thermal -> purge; cold/never energised -> EV:A04; operator keeps a running starter; automatic cause bounds it"},

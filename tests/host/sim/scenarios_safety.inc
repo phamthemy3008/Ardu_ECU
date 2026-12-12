@@ -491,19 +491,22 @@ static void sc_limit_setters() {
   CHECK(hasLine(m, "egtMaxLimit=780.0"), "case/space tolerant");
 }
 
-// A1: one E-stop = exactly one EV line, in the three cases
+// A1: one E-stop = exactly one EV line (one UART write), in the three cases
 static void sc_estop_single_ev() {
   boot();
   runMs(500);
+  simTxChunks.clear(); simTxChunkLog = true;
+  auto oneWrite = [](const std::string& l) { return std::count(simTxChunks.begin(), simTxChunks.end(), l + "\r\n") == 1; };
   size_t m = lines.size(); cmd("estop"); runMs(200);
-  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A04"), "cool, starter off: EV:A04 only");
+  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A04") && oneWrite("EV:A04"), "cool, starter off: EV:A04 only, one write");
   runMs(1600);
   simEgtC = 250; runMs(500);
   m = lines.size(); cmd("coolstop"); runMs(200);
-  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A03|EGT=250.0"), "hot: EV:A03|EGT=250.0 only");
+  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A03|EGT=250.0") && oneWrite("EV:A03|EGT=250.0"), "hot: EV:A03|EGT=250.0 only, one write");
   cmd("starter 1400"); runMs(1500);
   m = lines.size(); cmd("estop"); runMs(200);
-  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A03|START=1400"), "starter running: EV:A03|START=1400 only");
+  CHECK(since(m, "EV:").size() == 1 && hasLine(m, "EV:A03|START=1400") && oneWrite("EV:A03|START=1400"), "starter running: EV:A03|START=1400 only, one write");
+  simTxChunkLog = false;
   int bare = 0; for (auto& l : lines) if (l.s == "EV:A03") bare++;
   CHECK(bare == 0, "no bare EV:A03 line (%d)", bare);
   // estop during ESC calibration (cold); the 2000 us phase is also forced here so the check does not depend on
