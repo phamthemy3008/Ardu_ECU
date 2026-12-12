@@ -309,9 +309,11 @@ ECUCHK=(--http1.0 -H "User-Agent: ESP32HTTPClient" -H "Cache-Control: no-cache" 
 newip; eq "ECU check (HTTP/1.0, other sketch md5) -> 200" "$(req $PA "$(url $PA /firmware.bin)" "${ECUCHK[@]}" -H "x-ESP32-sketch-md5: $CIMD5")" 200
 eq "ECU check: x-MD5 is 32 lower-case hex = body md5" "$(hdr x-MD5 | grep -E '^[0-9a-f]{32}$') $(md5f $T/b)" "$AMD5 $AMD5"
 eq "ECU check: Content-Length = file size" "$(hdr Content-Length)" "$(stat -c %s $T/valid_a.bin)"
-eq "ECU check: no chunked transfer" "$(hdr Transfer-Encoding)" ""
 eq "ECU check: no redirect (no Location)" "$(hdr Location)" ""
 eq "ECU check: binary content type" "$(hdr Content-Type)" application/octet-stream
+# A body that is streamed without a length would be chunked for an HTTP/1.1 client (an HTTP/1.0 answer never is).
+newip; eq "same file over HTTP/1.1 -> 200" "$(req $PA "$(url $PA /firmware.bin)" --http1.1 -H "x-ESP32-sketch-md5: $CIMD5")" 200
+eq "HTTP/1.1: Content-Length = file size, no chunked transfer" "$(hdr Content-Length) [$(hdr Transfer-Encoding)]" "$(stat -c %s $T/valid_a.bin) []"
 newip; eq "ECU check (HTTP/1.0, own md5) -> 304" "$(req $PA "$(url $PA /firmware.bin)" "${ECUCHK[@]}" -H "x-ESP32-sketch-md5: $AMD5")" 304
 eq "ECU check 304: x-MD5, empty body, no Location" "$(hdr x-MD5) $(stat -c %s $T/b) [$(hdr Location)]" "$AMD5 0 []"
 # The update download itself (HTTPUpdate request headers).
@@ -492,7 +494,12 @@ R1=$(rss $PID_N)
 for k in 1 2 3; do node "$T/flood.mjs" $PN v4many 10300 $((k * 20000)) >/dev/null; done
 sleep 0.5; R2=$(rss $PID_N)
 echo "      N RSS: start ${R0} kB, after 1st flood ${R1} kB, after 3 more floods of 10,300 new keys ${R2} kB"
-[ $((R2 - R1)) -lt 40000 ] && ok "memory bounded: RSS growth over 30,900 further new keys $((R2 - R1)) kB < 40 MB" || bad "RSS grew by $((R2 - R1)) kB over 30,900 further keys"
+G=$((R2 - R1)); GN=""
+if [ $G -ge 40000 ]; then   # R1 may have been read right after a garbage collection: measure the next 30,900 new keys against R2
+  for k in 4 5 6; do node "$T/flood.mjs" $PN v4many 10300 $((k * 20000)) >/dev/null; done
+  sleep 0.5; R3=$(rss $PID_N); GN=" (second measurement ${R2} -> ${R3} kB; the first showed $G kB)"; G=$((R3 - R2))
+fi
+[ $G -lt 40000 ] && ok "memory bounded: RSS growth over 30,900 further new keys $G kB < 40 MB$GN" || bad "RSS grew by $G kB over 30,900 further keys$GN"
 eq "auth-fail table stays fail-closed: 10,300 distinct clients with wrong tokens -> 10,005 x 401 then 429" "$(node "$T/flood.mjs" $PO authfail 10300)" '{"401":10005,"429":295}'
 eq "auth-fail table full: never-seen client is blocked (fail-closed, admin endpoints only)" "$(probe $PO 198.51.100.79 /api/auth/check -H "$AUTH")" 429
 eq "auth-fail table full: public endpoints still served" "$(probe $PO 198.51.100.80 /firmware.bin)" 200
@@ -544,16 +551,24 @@ has   "system prompt: EV:TRIP2" "$SP" 'EV:TRIP2|<mã>: thêm một điều kiệ
 has   "system prompt: NO_ROTATION definition" "$SP" 'đề > 1000 µs hoặc RPM hợp lệ, đáng tin > 1000'
 has   "system prompt: PEGT equals EGT without a gradient" "$SP" 'PEGT = EGT + 3 × dEGT khi có độ dốc, bằng EGT khi chưa tính được độ dốc'
 has   "system prompt: stop table, thermal reason purges" "$SP" 'EGT không hợp lệ trong khi máy có thể còn nóng'
-has   "system prompt: stop table, operator stop on a cool engine leaves the starter running" "$SP" 'đề chạy tiếp ở mức đang đặt, PURGE=0, ECU KHÔNG tự tắt đề'
+has   "system prompt: stop table, operator stop on a cool engine leaves the starter running (LIVE=1)" "$SP" 'đề chạy tiếp ở mức đang đặt, PURGE=0, LIVE=1, ECU KHÔNG tự tắt đề: người vận hành tắt bằng nút'
+has   "system prompt: ... and how to stop it (starter-off button or all-off)" "$SP" 'Tắt Đề\" hoặc ⚡ TẮT TOÀN BỘ.'
 has   "system prompt: stop table, automatic stop bounds the starter" "$SP" 'thổi làm mát có giới hạn, PURGE=1, ECU tự tắt đề khi xong'
 has   "system prompt: stop table, EV:A04 starts nothing" "$SP" 'EV:A04: không có lý do nhiệt và đề không chạy: không khởi động gì'
 has   "system prompt: alloff / stop / off / shutdown / 3 s hold never purge" "$SP" 'KHÔNG thổi làm mát (hủy cả lần thổi đang chạy): nút ⚡ TẮT TOÀN BỘ, lệnh alloff / stop / off / shutdown, hoặc giữ nút dừng cứng ≥ 3 s'
 has   "system prompt: hot-engine warning with the cooling button" "$SP" 'nút 🌀 Thổi làm mát (coolstop)'
 has   "system prompt: stop button = one report per press, held input keeps cutting" "$SP" 'mỗi lần cắt báo một lần dừng khẩn cấp'
+has   "system prompt: a button LOW from power-on is not a press and the hardware stop has no effect until released" "$SP" 'nút đã ở mức LOW ngay từ lúc bật nguồn thì KHÔNG được coi là nhấn - nút dừng cứng không có tác dụng (không cắt, không báo) cho tới khi ECU thấy nút được nhả ra một lần'
+has   "system prompt: press without a [BUTTON] line -> check button and wiring" "$SP" '-> [BUTTON]\": kiểm tra nút và dây trước khi chạy tiếp'
+has   "system prompt: no fuel advice when the RPM value is not trusted" "$SP" 'khi RPM không hợp lệ hoặc chưa đáng tin (SIG khác OK, hoặc SIG=OK mà RNOISE=UNTRUSTED)'
+has   "system prompt: E05 only with fuel or igniter on" "$SP" 'vòng lặp điều khiển bị treo > 800 ms trong lúc nhiên liệu hoặc bugi đang bật'
+has   "system prompt: stop commands by name" "$SP" 'pump off, ign off, valve1 off, valve2 off, starter off, esccal cancel / esccal off) luôn được thực hiện, kể cả lúc bận'
+has   "system prompt: ACK needs LIVE=0" "$SP" 'nút chỉ bấm được khi LIVE=0 (nhiên liệu, bugi và đề đều đã tắt; đang thổi làm mát thì đợi thổi xong)'
+has   "system prompt: update error tokens HTTP_<code> and HTTP_CODE" "$SP" 'HTTP_<mã> (mã trạng thái server trả về, vd. HTTP_404) hoặc HTTP_CODE'
 has   "system prompt: serial gate BUSY (not executed, resend)" "$SP" 'ERR:REFUSED|BUSY|<lệnh> và EV:RX_BUSY|DROPPED=n'
 has   "system prompt: serial gate, check state and resend" "$SP" 'KHÔNG được thực hiện; người vận hành kiểm tra lại trạng thái rồi gửi lại'
 has   "system prompt: OTA_BUSY" "$SP" 'OTA_BUSY (chỉ bản bench'
-has   "system prompt: OTA default URL empty, NO_URL" "$SP" 'URL mặc định để trống: EV:OTA_ERR|NO_URL (kể cả khi chưa có Wi-Fi)'
+has   "system prompt: OTA default URL empty, NO_URL from ota check / ota confirm, plain line from the automatic check" "$SP" 'URL mặc định để trống: ota check / ota confirm trả EV:OTA_ERR|NO_URL (kể cả khi chưa có Wi-Fi); lần kiểm tra tự động chỉ in \"no OTA URL set - automatic check skipped\"'
 has   "system prompt: OTA use-this-server button" "$SP" 'Dùng máy chủ này'
 has   "system prompt: OTA check refusals" "$SP" 'EGT không hợp lệ (EGT_INVALID) hoặc EGT > 100 °C (ENGINE_HOT)'
 has   "system prompt: OTA unverified offer may be older" "$SP" 'EV:OTA_NEW_VER|UNVERIFIED (server không gửi x-MD5: file chưa xác minh, CÓ THỂ LÀ BẢN CŨ HƠN)'
@@ -562,7 +577,8 @@ has   "system prompt: never advise force" "$SP" 'không tự khuyên dùng'
 has   "system prompt: never bypass a refusal" "$SP" 'Không bao giờ khuyên lách một lệnh bị từ chối'
 has   "system prompt: reconnect may reset the ECU (DTR/RTS)" "$SP" 'kết nối lại có thể KHỞI ĐỘNG LẠI ECU trên board có mạch tự reset DTR/RTS'
 has   "system prompt: advanced command line, engine stopped only" "$SP" '(chỉ khi động cơ đã dừng, LIVE=0): gửi một lệnh firmware như set ppr / set rpmfilter / set rpmedge / set linktimeout, set sdlog on|off, sdstatus'
-has   "system prompt: advanced command line sends no energising command" "$SP" 'Ô này không gửi lệnh bật bơm / van / bugi / đề và coolstop'
+has   "system prompt: advanced command line blocks energising commands" "$SP" 'Ô này chặn các lệnh bật bơm / van / bugi / đề và coolstop'
+has   "system prompt: esccal start is not blocked there and is not advised" "$SP" 'Lệnh esccal start (hiệu chuẩn ESC: phát xung 2000 µs ra hai ESC, van đóng, chỉ khi LIVE=0) không bị chặn nhưng là thao tác bảo trì: không khuyên dùng khi chẩn đoán'
 has   "system prompt: masked values are placeholders" "$SP" '<ssid>, <url>, <ip>, <đã ẩn> và **** là chỗ che, KHÔNG phải giá trị thật'
 has   "system prompt: never ask to fix or guess a masked value" "$SP" 'không bao giờ yêu cầu người vận hành sửa chúng, không đoán giá trị bị che'
 # Statements that contradicted the firmware are gone.
