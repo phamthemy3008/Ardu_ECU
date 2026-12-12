@@ -13,7 +13,8 @@ Every request that is not to that origin (or `blob:`/`data:`) is aborted and rec
 
 Each check prints `PASS <scenario>: ...` or `FAIL <scenario>: ... -> detail`; each scenario ends with
 `SUMMARY`; `run_all.js` prints `TOTAL` and `ALL PASS` (exit 0) or the list of failed scenarios (exit 1).
-Runtime about 7-8 minutes (s19 waits ~50 s for the "no bootloader answer" cases, run in parallel).
+Runtime about 9-10 minutes on an idle machine (s19 waits ~50 s for the "no bootloader answer" cases, run in parallel;
+s32 ~100 s).
 
 ## Files
 
