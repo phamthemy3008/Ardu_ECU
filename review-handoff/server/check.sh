@@ -38,6 +38,9 @@ newip
 
 # req <port> <curl args...>: headers -> $T/h, body -> $T/b, prints status code
 req() { shift; rm -f "$T/b"; curl -s --noproxy '*' -m 30 -D "$T/h" -o "$T/b" -w '%{http_code}' -H "CF-Connecting-IP: $IP" "$@"; [ -e "$T/b" ] || : > "$T/b"; }
+# reqr: req for an over-size body with a declared length. The server answers at once and closes while curl is still
+# sending, so curl can miss the answer and report only the interim 100 (or nothing): asked again, at most 3 times.
+reqr() { local c i; for i in 1 2 3; do c=$(req "$@"); [ "$c" != 100 ] && [ "$c" != 000 ] && break; done; echo "$c"; }
 url() { echo "http://127.0.0.1:$1$2"; }
 hdr() { grep -i "^$1:" "$T/h" | head -1 | cut -d' ' -f2- | tr -d '\r'; }
 body() { cat "$T/b"; }
@@ -262,7 +265,7 @@ for f in rnd nodesc too_small; do
   re "upload $f body" "$(body)" '^\{"error":"invalid_image","detail":"[^"]+"\}$'
 done
 newip; eq "upload empty -> 400" "$(req $PA "$(url $PA /api/firmware/upload-bin)" -H "$AUTH" -H "$CTB" --data-binary '')" 400
-newip; eq "upload 1,310,721 B -> 413" "$(req $PA "$(url $PA /api/firmware/upload-bin)" -H "$AUTH" -H "$CTB" --data-binary @$T/over.bin)" 413
+newip; eq "upload 1,310,721 B -> 413" "$(reqr $PA "$(url $PA /api/firmware/upload-bin)" -H "$AUTH" -H "$CTB" --data-binary @$T/over.bin)" 413
 eq "413 body" "$(body)" '{"error":"payload_too_large"}'
 newip; eq "upload 5 MB chunked (no length) -> 413" "$(req $PA "$(url $PA /api/firmware/upload-bin)" -H "$AUTH" -H "$CTB" -H 'Transfer-Encoding: chunked' --data-binary @$T/huge5m.bin)" 413
 [ ! -e "$RUN/uploads/firmware.bin" ] && ok "nothing stored after rejected uploads" || bad "a rejected upload was stored"
@@ -300,6 +303,22 @@ eq "HEAD x-MD5" "$(hdr x-MD5)" "$AMD5"
 eq "/api/firmware/download-bin -> 200" "$(req $PA "$(url $PA /api/firmware/download-bin)")" 200
 eq "/api/firmware/download-bin same file" "$(md5f $T/b) $(hdr x-MD5)" "$AMD5 $AMD5"
 eq "/Firmware.BIN (case-insensitive route)" "$(req $PA "$(url $PA /Firmware.BIN)")" 200
+# The ECU's update check: HTTP/1.0 GET, redirects not followed, x-ESP32-sketch-md5 = running firmware, Cache-Control:
+# no-cache. It needs 200 + Content-Length + x-MD5 (32 hex) + a non-text content type, or 304 for its own firmware.
+ECUCHK=(--http1.0 -H "User-Agent: ESP32HTTPClient" -H "Cache-Control: no-cache" -H "Connection: close")
+newip; eq "ECU check (HTTP/1.0, other sketch md5) -> 200" "$(req $PA "$(url $PA /firmware.bin)" "${ECUCHK[@]}" -H "x-ESP32-sketch-md5: $CIMD5")" 200
+eq "ECU check: x-MD5 is 32 lower-case hex = body md5" "$(hdr x-MD5 | grep -E '^[0-9a-f]{32}$') $(md5f $T/b)" "$AMD5 $AMD5"
+eq "ECU check: Content-Length = file size" "$(hdr Content-Length)" "$(stat -c %s $T/valid_a.bin)"
+eq "ECU check: no chunked transfer" "$(hdr Transfer-Encoding)" ""
+eq "ECU check: no redirect (no Location)" "$(hdr Location)" ""
+eq "ECU check: binary content type" "$(hdr Content-Type)" application/octet-stream
+newip; eq "ECU check (HTTP/1.0, own md5) -> 304" "$(req $PA "$(url $PA /firmware.bin)" "${ECUCHK[@]}" -H "x-ESP32-sketch-md5: $AMD5")" 304
+eq "ECU check 304: x-MD5, empty body, no Location" "$(hdr x-MD5) $(stat -c %s $T/b) [$(hdr Location)]" "$AMD5 0 []"
+# The update download itself (HTTPUpdate request headers).
+ECUUPD=(--http1.0 -H "User-Agent: ESP32-http-Update" -H "x-ESP32-mode: sketch" -H "x-ESP32-free-space: 1966080" -H "x-ESP32-sketch-size: 1220000" -H "x-ESP32-STA-MAC: 02:00:00:00:00:01")
+newip; eq "ECU update download (HTTP/1.0) -> 200" "$(req $PA "$(url $PA /firmware.bin)" "${ECUUPD[@]}" -H "x-ESP32-sketch-md5: $CIMD5")" 200
+eq "ECU update download: body, x-MD5, Content-Length, no Location" "$(md5f $T/b) $(hdr x-MD5) $(hdr Content-Length) [$(hdr Location)]" "$AMD5 $AMD5 $(stat -c %s $T/valid_a.bin) []"
+newip; eq "ECU update download, own md5 -> 304" "$(req $PA "$(url $PA /firmware.bin)" "${ECUUPD[@]}" -H "x-ESP32-sketch-md5: $AMD5")" 304
 touch "$FW/firmware.bin"   # CI file now newest
 eq "CI newer -> serves CI" "$(req $PA "$(url $PA /firmware.bin)" >/dev/null; md5f $T/b) $(hdr x-MD5)" "$CIMD5 $CIMD5"
 eq "info source ci" "$(req $PA "$(url $PA /api/firmware/info)" >/dev/null; python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["source"], d["md5"])' $T/b)" "ci $CIMD5"
@@ -504,8 +523,55 @@ has   "system prompt: never advise linktimeout 0" "$SP" 'Không bao giờ khuyê
 for w in 'maxrpm <5000..250000>' '<300..1200>' '5000..250000' '250000' '1200>'; do hasnt "system prompt: no upper range '$w' as allowed advice" "$SP" "$w"; done
 has   "system prompt: never raise egtmax/pegtmax/maxrpm (rule)" "$SP" 'không bao giờ khuyên nâng egtmax/pegtmax/maxrpm (chỉ được khuyên giữ nguyên hoặc hạ xuống)'
 has   "system prompt: egtmax/pegtmax/maxrpm only lowered (settings list)" "$SP" 'set egtmax / set pegtmax / set maxrpm: chỉ được khuyên HẠ giới hạn đang dùng (hoặc giữ nguyên), không bao giờ nâng lên'
-has   "system prompt: W07 = not VALID now (incl. STALE) and not qualified, E07 not armed" "$SP" 'EV:W07|RPM_UNVERIFIED: đang cấp nhiên liệu > 3 s, RPM hiện không hợp lệ (SIG khác OK, kể cả STALE) và động cơ chưa đạt chuẩn, nên E07 chưa được kích hoạt'
+has   "system prompt: W07 = not VALID or not trusted now (incl. STALE, SIG=OK+UNTRUSTED) and not qualified, E07 not armed" "$SP" 'EV:W07|RPM_UNVERIFIED: đang cấp nhiên liệu > 3 s, RPM hiện không hợp lệ hoặc chưa đáng tin (SIG khác OK, kể cả STALE, hoặc SIG=OK với RNOISE=UNTRUSTED) và động cơ chưa đạt chuẩn, nên E07 chưa được kích hoạt'
 hasnt "system prompt: no old W07 'never had a valid RPM' text" "$SP" 'chưa từng có RPM hợp lệ'
+# Trip rules, RPM / EGT meanings and the stop table as the firmware implements them.
+has   "system prompt: E02 = current sample over and 2 of the last 3" "$SP" 'Lỗi khi mẫu hiện tại vượt VÀ ít nhất 2 trong 3 mẫu gần nhất vượt'
+has   "system prompt: E03 flapping rule (13 of the last 24 reads)" "$SP" '≥ 13 trong 24 lần đọc gần nhất'
+has   "system prompt: E03 no confirmed sample for 1.8 s" "$SP" 'không có mẫu EGT nào được xác nhận trong 1,8 s'
+has   "system prompt: E03 FAULT=UNCONFIRMED" "$SP" 'UNCONFIRMED (có số đo nhưng không mẫu nào được xác nhận trong 1,8 s'
+has   "system prompt: E03 handled as EGT not known (A03 EGT=ERR, purge)" "$SP" 'E03 luôn được xử lý như'
+has   "system prompt: E06 counts untrusted VALID values" "$SP" 'Mọi RPM hợp lệ đều được tính, kể cả RNOISE=UNTRUSTED'
+has   "system prompt: E06 on an ambiguous train at about half the limit" "$SP" 'có thể cắt khi tốc độ thật chỉ khoảng một nửa giới hạn'
+has   "system prompt: E06 with an unreliable RPM signal" "$SP" 'tín hiệu RPM không đáng tin, có thể do nhiễu hoặc xung đôi'
+has   "system prompt: E07 qualification needs a trusted value" "$SP" 'RPM hợp lệ VÀ đáng tin ≥ 30000 trong ≥ 2 s khi có nhiên liệu'
+has   "system prompt: E07 fast rule" "$SP" '≥ 85 % maxrpm mà phép đo mất hợp lệ trong lúc xung vẫn tiếp tục'
+has   "system prompt: RNOISE full set" "$SP" 'RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL / AMBIG / UNTRUSTED'
+has   "system prompt: AMBIG incl. two unequal pulses per revolution, never valid" "$SP" 'hai xung không cách đều mỗi vòng): báo SIG=LOST, RPM=0, không bao giờ thành hợp lệ'
+has   "system prompt: RPM is rotation proof only with SIG=OK and not UNTRUSTED" "$SP" 'RPM chỉ là bằng chứng trục quay khi SIG=OK và RNOISE khác UNTRUSTED'
+has   "system prompt: EV:W08" "$SP" 'EV:W08|RPM_UNTRUSTED|RPM='
+has   "system prompt: EV:TRIP2" "$SP" 'EV:TRIP2|<mã>: thêm một điều kiện lỗi khác trong lúc đã chốt lỗi'
+has   "system prompt: NO_ROTATION definition" "$SP" 'đề > 1000 µs hoặc RPM hợp lệ, đáng tin > 1000'
+has   "system prompt: PEGT equals EGT without a gradient" "$SP" 'PEGT = EGT + 3 × dEGT khi có độ dốc, bằng EGT khi chưa tính được độ dốc'
+has   "system prompt: stop table, thermal reason purges" "$SP" 'EGT không hợp lệ trong khi máy có thể còn nóng'
+has   "system prompt: stop table, operator stop on a cool engine leaves the starter running" "$SP" 'đề chạy tiếp ở mức đang đặt, PURGE=0, ECU KHÔNG tự tắt đề'
+has   "system prompt: stop table, automatic stop bounds the starter" "$SP" 'thổi làm mát có giới hạn, PURGE=1, ECU tự tắt đề khi xong'
+has   "system prompt: stop table, EV:A04 starts nothing" "$SP" 'EV:A04: không có lý do nhiệt và đề không chạy: không khởi động gì'
+has   "system prompt: alloff / stop / off / shutdown / 3 s hold never purge" "$SP" 'KHÔNG thổi làm mát (hủy cả lần thổi đang chạy): nút ⚡ TẮT TOÀN BỘ, lệnh alloff / stop / off / shutdown, hoặc giữ nút dừng cứng ≥ 3 s'
+has   "system prompt: hot-engine warning with the cooling button" "$SP" 'nút 🌀 Thổi làm mát (coolstop)'
+has   "system prompt: stop button = one report per press, held input keeps cutting" "$SP" 'mỗi lần cắt báo một lần dừng khẩn cấp'
+has   "system prompt: serial gate BUSY (not executed, resend)" "$SP" 'ERR:REFUSED|BUSY|<lệnh> và EV:RX_BUSY|DROPPED=n'
+has   "system prompt: serial gate, check state and resend" "$SP" 'KHÔNG được thực hiện; người vận hành kiểm tra lại trạng thái rồi gửi lại'
+has   "system prompt: OTA_BUSY" "$SP" 'OTA_BUSY (chỉ bản bench'
+has   "system prompt: OTA default URL empty, NO_URL" "$SP" 'URL mặc định để trống: EV:OTA_ERR|NO_URL (kể cả khi chưa có Wi-Fi)'
+has   "system prompt: OTA use-this-server button" "$SP" 'Dùng máy chủ này'
+has   "system prompt: OTA check refusals" "$SP" 'EGT không hợp lệ (EGT_INVALID) hoặc EGT > 100 °C (ENGINE_HOT)'
+has   "system prompt: OTA unverified offer may be older" "$SP" 'EV:OTA_NEW_VER|UNVERIFIED (server không gửi x-MD5: file chưa xác minh, CÓ THỂ LÀ BẢN CŨ HƠN)'
+has   "system prompt: OTA confirm flashes only the checked file (NO_MD5 / CHANGED)" "$SP" 'EV:OTA_ERR|NO_MD5 hoặc EV:OTA_ERR|CHANGED'
+has   "system prompt: never advise force" "$SP" 'không tự khuyên dùng'
+has   "system prompt: never bypass a refusal" "$SP" 'Không bao giờ khuyên lách một lệnh bị từ chối'
+has   "system prompt: reconnect may reset the ECU (DTR/RTS)" "$SP" 'kết nối lại có thể KHỞI ĐỘNG LẠI ECU trên board có mạch tự reset DTR/RTS'
+has   "system prompt: advanced command line, engine stopped only" "$SP" '(chỉ khi động cơ đã dừng, LIVE=0): gửi một lệnh firmware như set ppr / set rpmfilter / set rpmedge / set linktimeout, set sdlog on|off, sdstatus'
+has   "system prompt: advanced command line sends no energising command" "$SP" 'Ô này không gửi lệnh bật bơm / van / bugi / đề và coolstop'
+has   "system prompt: masked values are placeholders" "$SP" '<ssid>, <url>, <ip>, <đã ẩn> và **** là chỗ che, KHÔNG phải giá trị thật'
+has   "system prompt: never ask to fix or guess a masked value" "$SP" 'không bao giờ yêu cầu người vận hành sửa chúng, không đoán giá trị bị che'
+# Statements that contradicted the firmware are gone.
+for w in 'trên 2 mẫu liên tiếp' 'EGT không hợp lệ liên tục ≥ 1 s khi đang cấp nhiên liệu (FAULT' 'RPM hợp lệ > maxrpm trên 2 lần đánh giá 100 ms liên tiếp (hoặc' \
+         '(RPM hợp lệ ≥ 30000 trong ≥ 2 s)' 'RPM hiện không hợp lệ (SIG khác OK, kể cả STALE) và' 'RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL.' \
+         'RPM = RPM đã kiểm chứng' 'NO_ROTATION (bugi + nhiên liệu khi trục chưa quay)' 'PEGT = EGT + 3 × dEGT.' \
+         'EV:A04: dừng khẩn cấp, máy nguội, không cần thổi' 'nếu EGT không hợp lệ hoặc > 80 °C thì motor đề tự thổi làm mát'; do
+  hasnt "system prompt: old statement gone '$w'" "$SP" "$w"
+done
 mockreset
 newip; eq "analyze caps -> 200" "$(req $PA "$(url $PA /api/analyze-logs)" -H "$AUTH" -H "$CTJ" --data-binary @$T/caps.json)" 200
 CAP=$(mockcalls | python3 -I -c '
@@ -513,7 +579,7 @@ import json,sys
 c=json.load(sys.stdin)[0]; b=json.loads(c["body"]); t=json.dumps(b["contents"], ensure_ascii=False)
 print(len(t) < 120000, "TAIL-OF-LOG" in t, t.count("EEEE"*75) <= 200, "E"*301 not in t, "T"*1001 not in t, "PHÂN TÍCH CHUYÊN SÂU" in t)')
 eq "prompt capped (size, log tail kept, <=200 errors x 300, telemetry 1000, deep flag)" "$CAP" "True True True True True True"
-newip; eq "analyze body > 2 MB -> 413" "$(req $PA "$(url $PA /api/analyze-logs)" -H "$AUTH" -H "$CTJ" --data-binary @$T/big_json.json)" 413
+newip; eq "analyze body > 2 MB -> 413" "$(reqr $PA "$(url $PA /api/analyze-logs)" -H "$AUTH" -H "$CTJ" --data-binary @$T/big_json.json)" 413
 eq "analyze 413 body" "$(body)" '{"error":"payload_too_large"}'
 newip; eq "analyze chunked body > 2 MB -> 413" "$(req $PA "$(url $PA /api/analyze-logs)" -H "$AUTH" -H "$CTJ" -H 'Transfer-Encoding: chunked' --data-binary @$T/big_json.json)" 413
 newip; eq "analyze malformed JSON -> 400" "$(req $PA "$(url $PA /api/analyze-logs)" -H "$AUTH" -H "$CTJ" -d '{bad')" 400
