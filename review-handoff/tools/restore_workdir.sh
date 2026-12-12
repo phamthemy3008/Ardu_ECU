@@ -3,7 +3,7 @@
 #
 # Re-creates, outside the repository, the working directory the work orders were written for:
 #   <work_dir>/fix/{SPEC.md,HW_DECISIONS.md,review_final_note.txt,review2/,notes/,orders/}   copies of review-handoff/
-#   <work_dir>/fix/review2/work/<area>/...     the reviewers' experiments (review2/work-experiments.zip)
+#   <work_dir>/fix/review2/work/<area>/...     the reviewers' experiments (review2/work-experiments*.zip)
 #   <work_dir>/fix/web/harness, fix/server     links to the tracked folders review-handoff/web/harness and server
 #   <work_dir>/fix/build/                      build output of the firmware compiles
 #   <work_dir>/toolchain/                      arduino-cli + pinned ESP32 core (tools/toolchain/install.sh)
@@ -25,7 +25,7 @@ mkdir -p "$W/fix/review2/work" "$W/fix/build" "$W/fix/web"
 cp -p "$HAND/SPEC.md" "$HAND/HW_DECISIONS.md" "$HAND/review_final_note.txt" "$W/fix/"
 cp -pr "$HAND/notes" "$HAND/orders" "$W/fix/"
 cp -p "$HAND"/review2/*.md "$W/fix/review2/"
-unzip -q "$HAND/review2/work-experiments.zip" -d "$W/fix/review2/work"
+for z in "$HAND"/review2/work-experiments*.zip; do unzip -q "$z" -d "$W/fix/review2/work"; done
 ln -s "$HAND/web/harness" "$W/fix/web/harness"
 ln -s "$HAND/server" "$W/fix/server"
 

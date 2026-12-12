@@ -14,8 +14,11 @@ history, no round or finding ids, no host names, no personal data.
    supervisor reported the press.
 3. ACCEPTED LIMITS to state: (a) interference that holds the input LOW for longer than about 0.2 ms at two consecutive
    samples stops the engine (one E-STOP report, no ALL-OFF) - recommend an RC filter on the button input and a short,
-   shielded or twisted button lead; (b) a button input that is LOW since power-on: every attempt to energise is cut and
-   reported as an E-STOP until the input was seen HIGH once; (c) a HIGH glitch at a supervisor sample while the button
+   shielded or twisted button lead; (b) a button input that is LOW from power-on is NOT a press: the hardware stop is ignored
+   entirely (no cut, no report, no 3 s hold) until the input was seen HIGH once; an input that sticks LOW after it was
+   HIGH keeps cutting - every attempt to energise is cut and reported as an E-STOP. Bench checklist: before every
+   start press the stop button once and expect `-> [BUTTON]`; without that line check button and wiring before
+   running. Owner option, NOT implemented: refuse energising commands while the button input is LOW; (c) a HIGH glitch at a supervisor sample while the button
    is held counts as a release (a second report and a later ALL-OFF are possible); (d) the main loop's debounce (one
    read per pass, 30 ms) can alias with periodic interference when loop passes are slow; (e) a button hold that is
    released during a long loop stall gives no ALL-OFF; a release and a new press inside one stall look like one press;

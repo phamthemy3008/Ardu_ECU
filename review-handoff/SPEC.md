@@ -483,3 +483,18 @@ where they differ; details and acceptance tests: `fix/orders/order-r3-fw-main.md
     writes valve 1, valve 2, igniter off and the pump ESC to the safe value again. The cut outputs therefore end
     off whichever core wrote last. No critical section (the LEDC write may take a lock).
     ACCEPTED: a cut output can carry a pulse of about a microsecond when the loop's write and the cut cross.
+
+A17 (firmware, RPM module; lead decisions of ROUND 3 after the independent re-verification of the A15 a work - they
+refine A15 a and win where they differ; details and acceptance tests: `fix/orders/order-r3-fw-rpm.md`):
+ a. Basis: at ppr 1 the pair value is 2 x the true speed (over-read, fail-safe); at ppr 2 it is the true speed when
+    the pulses are real and an evenly spaced single train can be an under-read by half. The pair value is therefore
+    needed for over-speed protection at ppr 2 only.
+ b. A pair candidate 1.8..2.2 x a live reference set by VALID evaluations is an occurrence whatever the age of that
+    reference (a doubling is not a plausible step because the reference is old).
+ c. ppr 2 only, E06 only: the over-speed check uses the pair value from the FIRST occurrence (window path counts an
+    over-limit pair value; the fast path is armed at >= 85 % of the limit), and a second over-limit occurrence within
+    1500 ms trips E06 even when the hypothesis expired in between. Reference, state and E07 logic stay as in A15 a.
+    ACCEPTED: at ppr 2 a structured burst on a healthy, evenly spaced train above half the limit can trip E06
+    (never a wrong VALID, never E07). At ppr 1 the first occurrence never feeds E06.
+ d. While a pair is established, a single-train measurement 1.6..2.5 x the kept reference is another occurrence
+    (never VALID); only a measurement that agrees with the kept reference ends the hypothesis.

@@ -17,7 +17,7 @@ bash review-handoff/tools/restore_workdir.sh "$W"
 | Trong thư mục làm việc | Lấy từ |
 |---|---|
 | `$W/fix/SPEC.md`, `fix/review2/*.md`, `fix/notes/`, `fix/orders/` | bản sao của `review-handoff/` (ký hiệu `SCR/` được đổi thành `$W/`) |
-| `$W/fix/review2/work/<nhánh>/` | `review2/work-experiments.zip` (bản thử và thí nghiệm của người review) |
+| `$W/fix/review2/work/<nhánh>/` | `review2/work-experiments*.zip` (bản thử và thí nghiệm của người review và người kiểm chứng) |
 | `$W/fix/web/harness`, `$W/fix/server` | liên kết tới `review-handoff/web/harness` và `review-handoff/server` (file được git theo dõi) |
 | `$W/toolchain/` | `tools/toolchain/install.sh`: arduino-cli 1.6.0 + ESP32 core 3.3.11 (đúng bản CI ghim), chỉ tải từ GitHub |
 | `$W/fix/orders/args.json` | tham số khởi chạy cho từng bước, đã điền đường dẫn thật |
@@ -32,7 +32,7 @@ Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`,
 | `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.228.547 byte (93 %) |
 | như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.281.802 byte (97 %) |
 | `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 899 pass, 0 fail in 36 scenarios` (khoảng 10 phút) |
-| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 436 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
+| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 446 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
 
 Nếu một dòng không khớp thì dừng lại tìm nguyên nhân trước khi sửa bất cứ thứ gì.
 
