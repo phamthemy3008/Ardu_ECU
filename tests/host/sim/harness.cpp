@@ -31,6 +31,7 @@ std::vector<SimEvt> simEvt;
 int pinState[64] = {0};
 int pinInput[64] = {0};
 void (*simPinWriteHook)(uint8_t, uint8_t) = nullptr;
+void (*simPwmWriteHook)(uint8_t, bool) = nullptr;
 int (*simPinReadHook)(uint8_t) = nullptr;
 int pinRoute[64] = {0};
 uint32_t ledcDuty[64] = {0};
@@ -507,7 +508,7 @@ static const Scenario scenarios[] = {
   {"button_press_gaps",        sc_button_press_gaps,   "button press with loop gaps / stalls: cut at the supervisor's second LOW sample, one report"},
   {"button_press_sweep",       sc_button_press_sweep,  "3000 random presses (tick phase, bounce, loop gaps, stalls): never later than the supervisor alone, one report"},
   {"button_hold",              sc_button_hold,         "3 s hold timed from the supervisor's cut; a new press after a release is a new report with its own hold"},
-  {"button_race",              sc_button_race,         "supervisor cut and loop handling in every order: one report; fuel commanded again while held: cut again"},
+  {"button_race",              sc_button_race,         "supervisor cut and loop handling in every order: one report, cut outputs end off; fuel commanded again while held: cut again"},
   {"button_interference",      sc_button_interference, "LOW pulse and spike trains with the loop stalled: no cut, no LOW sample"},
   {"button_residual",          sc_button_residual,     "interference LOW over two consecutive samples (accepted residual): one report, no ALL-OFF, purge kept"},
   {"safety_purge",               sc_purge,               "purge: EGT invalid start, COOL_DONE 5 s, 60/120 s time-outs"},

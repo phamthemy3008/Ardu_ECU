@@ -1620,6 +1620,13 @@ void applyOutputs() {
   digitalWrite(PIN_IGN,     (ignCmd == IGN_ACTIVE_HIGH) ? HIGH : LOW);
   digitalWrite(PIN_VALVE_1, (valve1Cmd == VALVE_ACTIVE_HIGH) ? HIGH : LOW);
   digitalWrite(PIN_VALVE_2, (valve2Cmd == VALVE_ACTIVE_HIGH) ? HIGH : LOW);
+
+  // The supervisor (other core) raises its flag before it writes the outputs. A cut that arrived after the look at the
+  // flags above: its outputs off again here, so they end off whatever the order of the two cores' writes was.
+  if (supTrip || supBtnCut) {
+    digitalWrite(PIN_VALVE_1, LOW); digitalWrite(PIN_VALVE_2, LOW); digitalWrite(PIN_IGN, LOW);
+    escWriteUs(PIN_ESC_PUMP, LEDC_CH_PUMP, ESC_SAFE_US, escPumpPeriodUs);
+  }
 }
 
 void startEstopHold() { estopHoldActive = true; estopHoldStartMs = millis(); }
@@ -1887,8 +1894,7 @@ static void supervisorTick(void*) {
   const bool stall = age > (int32_t)SUP_STALL_MS;
   if (!stall && supBtnLow < 2) return;
   if (!fuelOn() && !ignCmd) return;
-  digitalWrite(PIN_VALVE_1, LOW); digitalWrite(PIN_VALVE_2, LOW); digitalWrite(PIN_IGN, LOW);
-  escWriteUs(PIN_ESC_PUMP, LEDC_CH_PUMP, ESC_SAFE_US, escPumpPeriodUs);   // starter untouched (cooling)
+  // Flag first, outputs second: a flag is always set when the outputs are written (applyOutputs() relies on this order)
   if (stall && !supBtnCut) {                       // after a button cut the button press is the one report
     if (!supTrip) supStallMs = (uint32_t)age;
     supTrip = true;
@@ -1896,6 +1902,8 @@ static void supervisorTick(void*) {
     if (!supBtnCut) { supBtnCutMs = now; supBtnHigh = false; }
     supBtnCut = true;
   }
+  digitalWrite(PIN_VALVE_1, LOW); digitalWrite(PIN_VALVE_2, LOW); digitalWrite(PIN_IGN, LOW);
+  escWriteUs(PIN_ESC_PUMP, LEDC_CH_PUMP, ESC_SAFE_US, escPumpPeriodUs);   // starter untouched (cooling)
 }
 
 static esp_timer_handle_t supTimer = NULL;
@@ -2685,11 +2693,10 @@ void updateButton() {
 // The supervisor cut fuel/igniter on a button press: one normal E-STOP report per press, and one more for each cut of
 // something energised again while the button stays pressed. Debounced state and 3 s hold stay with updateButton().
 static void buttonSupervisorCut() {
-  const uint32_t now = millis();
-  const bool forced = supBtnForced;                          // this pending cut switched something off in applyOutputs()
+  const bool forced = supBtnForced;   // this pending cut switched something off in applyOutputs()
   supBtnForced = false;
-  if (btnStable == LOW && now - btnPressMs <= 200) return;   // already reported by updateButton()
-  if (btnSupPress && !forced && !fuelOn() && !ignCmd) return;   // this press already reported, nothing energised since
+  // this press already reported (by updateButton() or here) and nothing energised since its report
+  if ((btnStable == LOW || btnSupPress) && !forced && !fuelOn() && !ignCmd) return;
   buttonEstop();
   btnSupPress = true;
 }

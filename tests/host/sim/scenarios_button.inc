@@ -222,21 +222,47 @@ static void sc_button_hold() {
 
 // ---- the two cores: the supervisor's cut and the loop's handling in every order ----
 static bool btnHookArmed = false;
-static void btnRaceHook(uint8_t pin, uint8_t v) {   // runs one loop pass between the supervisor's fuel check and its flags
+static void btnRaceHook(uint8_t pin, uint8_t v) {   // runs one loop pass inside the supervisor's cut: flag raised, outputs being written
   if (btnHookArmed && pin == PIN_VALVE_1 && v == LOW && simTimerNow && simTimerNow->name == "ecu_sup") { btnHookArmed = false; loopOnce(); }
 }
 static bool btnMidArmed = false;
+static uint64_t btnMidUntilUs = 0;   // 0: the next supervisor tick
 static int btnMidPassHook(uint8_t pin) {   // armed: the next supervisor tick runs inside the loop pass that reads the button
   if (pin != PIN_BUTTON) return -1;
-  if (btnMidArmed && !simTimerNow) { btnMidArmed = false; sim_advance_us(btnSupNextTickUs() + 300 - sim_us); }
+  if (btnMidArmed && !simTimerNow) { btnMidArmed = false; sim_advance_us((btnMidUntilUs ? btnMidUntilUs : btnSupNextTickUs() + 300) - sim_us); }
   return btnLevelAt(sim_us);
 }
+static bool btnApplyArmed = false;
+static void btnApplyHook(uint8_t pin, uint8_t) {   // armed: the next supervisor tick runs inside applyOutputs(), after its look
+  if (btnApplyArmed && pin == PIN_IGN && !simTimerNow && valve1Cmd) {   // at the cut flags and before its valve writes
+    btnApplyArmed = false; sim_advance_us(btnSupNextTickUs() + 300 - sim_us);
+  }
+}
+static int btnPwmArmed = 0;
+static void btnPwmHook(uint8_t pin, bool written) {
+  if (pin != PIN_ESC_PUMP) return;
+  // 1: the next supervisor tick runs inside applyOutputs(), before its pump ESC write lands
+  if (btnPwmArmed == 1 && !written && !simTimerNow) { btnPwmArmed = 0; sim_advance_us(btnSupNextTickUs() + 300 - sim_us); }
+  // 2: one loop pass runs right after the supervisor's pump ESC write
+  if (btnPwmArmed == 2 && written && simTimerNow && simTimerNow->name == "ecu_sup") { btnPwmArmed = 0; loopOnce(); }
+}
+// time valve 1 was on between t and now, us (GPIO log)
+static uint64_t btnValveHighUs(uint64_t t) {
+  uint64_t high = 0, since = t; bool on = false;
+  for (auto& e : pinLog) {
+    if (e.pin != PIN_VALVE_1) continue;
+    if (e.t_us > t && on) high += e.t_us - since;
+    on = e.value != 0; since = e.t_us > t ? e.t_us : t;
+  }
+  return on ? high + (sim_us - since) : high;
+}
 static void sc_button_race() {
-  // a: the supervisor finds fuel on; before it raises its cut flag the loop debounce accepts the press and reports it
-  // b: the supervisor raises its cut flag; the next loop pass reports it and the debounce accepts in the same pass
+  // a: the supervisor has raised its cut flag and is writing its outputs; a loop pass in between reports the cut and its
+  //    debounce accepts the press
+  // b: the supervisor's cut is complete; the next loop pass reports it and the debounce accepts in the same pass
   for (int order : {0, 1}) {
     subCase(order ? "cut flag raised first, the next pass reports it and accepts the press: one report, hold from the cut"
-                  : "debounce accepts and reports while the supervisor is cutting: one report", [order] {
+                  : "loop pass reports the cut and accepts the press while the supervisor is writing its outputs: one report", [order] {
       btnEngineRunning();
       const size_t m = lines.size();
       uint64_t t2 = btnSupNextTickUs(); while (t2 < sim_us + 200000) t2 += SUP_PERIOD_US;   // second LOW sample
@@ -254,8 +280,8 @@ static void sc_button_race() {
       CHECK(countSince(m, "EV:A05") == 1 && a05 >= 2950000 && a05 <= 3100000, "one ALL-OFF, 3 s after the press was cut");
     });
   }
-  // c: the loop reports the pending cut while the supervisor is cutting again in its next tick (flag raised again)
-  subCase("cut flag raised again while the loop reports the first cut: one report, hold from a cut", [] {
+  // c: the loop reports the pending cut inside the supervisor's next tick, which finds fuel still on and cuts again
+  subCase("loop reports the first cut while the supervisor is cutting again in its next tick: one report, hold from a cut", [] {
     btnEngineRunning();
     const size_t m = lines.size(); const uint64_t s0 = sim_us;
     uint64_t t1 = btnSupNextTickUs(); while (t1 < s0 + 100000) t1 += SUP_PERIOD_US;
@@ -271,24 +297,44 @@ static void sc_button_race() {
     CHECK(hookRan && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A03") == 1 && !fuelOn() && !ignCmd, "one E-STOP report, outputs off");
     CHECK(countSince(m, "EV:A05") == 1 && a05 >= 3000000 && a05 <= 3150000, "one ALL-OFF, 3 s (+- one tick) after the cut");
   });
-  // the button still held after the 1.5 s E-STOP hold and fuel commanded again: the supervisor cuts and it is reported
-  for (int sup : {0, 1}) {
-    subCase(std::string("button held (reported by the ") + (sup ? "supervisor" : "debounce") +
-            "), valve1 commanded on again after the E-STOP hold: cut again and reported", [sup] {
+  // d: the supervisor's fuel check ran before the loop switched the commands off for the cut it was reporting, its flag is
+  //    raised right after (no hook point between the two: the flag is set here as that tick sets it)
+  subCase("cut flag raised again right after the loop reported the cut and switched the commands off: one report, hold from a cut", [] {
+    btnEngineRunning();
+    const size_t m = lines.size(); const uint64_t s0 = sim_us;
+    uint64_t t1 = btnSupNextTickUs(); while (t1 < s0 + 100000) t1 += SUP_PERIOD_US;
+    btnContact(t1 - 10000, t1 + 3400000);
+    stallMs((uint32_t)((t1 + 90000 - sim_us) / 1000));               // LOW samples at t1 and t1 + 50 ms: cut, flag pending
+    loopOnce();                                                      // the loop reports the cut; the debounce has its first LOW read
+    const bool reported = countSince(m, "-> [BUTTON]") == 1 && !supBtnCut && !fuelOn() && !ignCmd;
+    supBtnCutMs = millis(); supBtnHigh = false; supBtnCut = true;    // the next tick's flag, its fuel check done before that pass
+    runUntilUs(t1 + 3300000);
+    const double a05 = serFirstLineUs(t1, "EV:A05");
+    printf("      reported by the first pass %d; [BUTTON] %d, EV:A03 %d, EV:A05 %d (%.1f ms after the first LOW sample)\n", (int)reported,
+           countSince(m, "-> [BUTTON]"), countSince(m, "EV:A03"), countSince(m, "EV:A05"), a05 / 1e3);
+    CHECK(reported && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A03") == 1 && !supBtnCut && !fuelOn() && !ignCmd, "one E-STOP report, outputs off");
+    CHECK(countSince(m, "EV:A05") == 1 && a05 >= 3000000 && a05 <= 3150000, "one ALL-OFF, 3 s (+- one tick) after the cut");
+  });
+  // the button still held after the 1.5 s E-STOP hold and fuel or the igniter commanded again: the supervisor cuts and
+  // it is reported
+  for (int what : {0, 1}) for (int sup : {0, 1}) {
+    subCase(std::string("button held (reported by the ") + (sup ? "supervisor" : "debounce") + "), " + (what ? "igniter" : "valve1") +
+            " commanded on again after the E-STOP hold: cut again and reported", [what, sup] {
       btnEngineRunning();
+      const int pin = what ? PIN_IGN : PIN_VALVE_1;
       const size_t m = lines.size(); const uint64_t p = sim_us + 10000;
       btnContact(p, p + 4000000);
       if (sup) stallMs(400);                                       // reported at the stall end, E-STOP hold from there
       runUntilUs(p + (sup ? 400000 : 0) + 1700000);
       const int rep1 = countSince(m, "-> [BUTTON]");
-      cmd("valve1 on");
-      const uint64_t on = sim_us;
+      cmd(what ? "ign on" : "valve1 on");
+      const uint64_t on = sim_us; const bool wasOn = pinState[pin] == 1;
       runMs(300);
-      const uint64_t cut = btnFirstValveLowUs(on);
-      printf("      reports before %d, after %d; valve1 LOW %.1f ms after the command; valve1 now %d\n", rep1, countSince(m, "-> [BUTTON]"),
-             cut ? (cut - on) / 1e3 : -1.0, pinState[PIN_VALVE_1]);
-      CHECK(rep1 == 1 && countSince(m, "-> [BUTTON]") == 2 && !fuelOn() && pinState[PIN_VALVE_1] == 0 && cut && cut - on <= 110000,
-            "fuel cut within two supervisor ticks and reported, fuel stays off");
+      const double cut = serFirstPinUs(on, pin, [](long v) { return v == 0; });
+      printf("      output on after the command %d; reports before %d, after %d; output LOW %.1f ms after the command; output now %d\n", (int)wasOn, rep1,
+             countSince(m, "-> [BUTTON]"), cut / 1e3, pinState[pin]);
+      CHECK(wasOn && rep1 == 1 && countSince(m, "-> [BUTTON]") == 2 && !fuelOn() && !ignCmd && pinState[pin] == 0 && cut >= 0 && cut <= 110000,
+            "cut within two supervisor ticks and reported, stays off");
     });
   }
   // the same with the supervisor tick inside a loop pass: after the pass has handled the cut flag, before it updates the
@@ -347,6 +393,147 @@ static void sc_button_race() {
     CHECK(repNext == 2 && !calNext, "calibration cancelled and reported by the pass after the tick");
     CHECK(!escCalActive && dutyToUs(ledcDuty[PIN_ESC_PUMP]) == ESC_SAFE_US && dutyToUs(ledcDuty[PIN_ESC_START]) <= PURGE_STARTER_US && purgeActive &&
           countSince(m, "-> [BUTTON]") == 2 && !supBtnForced, "one report: pump ESC at the safe value, starter back under the cooling purge");
+  });
+  // the supervisor cuts inside the pass in which the debounce accepts the press (which reports it); the next pass comes late
+  for (int late : {300, 1000}) {
+    subCase("supervisor cut inside the pass in which the debounce accepts the press, next pass " + std::to_string(late) + " ms later: one report", [late] {
+      btnEngineRunning();
+      uint64_t t0 = btnSupNextTickUs(); while (t0 < sim_us + 150000) t0 += SUP_PERIOD_US;
+      const uint64_t p = t0 - 20000;                               // LOW samples at t0 and t0 + 50 ms
+      btnContact(p, p + 3500000);
+      runUntilUs(p - 1000);
+      sim_advance_us(t0 + 19500 - sim_us); flushOut();
+      const size_t m = lines.size();
+      loopOnce();                                                  // the loop's first LOW read, 30.5 ms before the second sample
+      while (sim_us + 1000 < t0 + 46500) { sim_advance_us(1000); loopOnce(); }
+      sim_advance_us(t0 + 50000 - 120 - sim_us);
+      const bool fuelWas = fuelOn();
+      simPinReadHook = btnMidPassHook; btnMidArmed = true;
+      loopOnce();                                                  // the tick cuts at updateButton()'s read; the debounce accepts and reports
+      const bool inPass = !btnMidArmed; btnMidArmed = false;
+      simPinReadHook = btnReadHook;
+      const int repPass = countSince(m, "-> [BUTTON]"); const bool pending = supBtnCut;
+      stallMs((uint32_t)late);
+      runMs(300);
+      printf("      fuel on before %d, tick inside the pass %d, cut flag pending after it %d; reports after that pass %d, after the late pass %d, EV:A0 %d\n",
+             (int)fuelWas, (int)inPass, (int)pending, repPass, countSince(m, "-> [BUTTON]"), countSince(m, "EV:A0"));
+      CHECK(fuelWas && inPass && pending && repPass == 1, "cut by the supervisor and reported by the debounce in one pass, cut flag pending");
+      CHECK(countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A0") == 1 && !fuelOn() && !supBtnCut, "one E-STOP report for the press (%d)", countSince(m, "-> [BUTTON]"));
+    });
+  }
+  // the two cores write the outputs in every order: the supervisor tick falls inside applyOutputs() (after its look at
+  // the cut flags, before its valve writes), or a whole loop pass runs while the supervisor is writing its outputs. The
+  // outputs end off: the button is released and the loop stalled right after, so nothing else would switch them off.
+  for (int where : {0, 1}) for (int sup : {0, 1}) {
+    subCase(std::string("button held (reported by the ") + (sup ? "supervisor" : "debounce") + "), valve1 on again, " +
+            (where ? "a loop pass runs while the supervisor writes its outputs" : "the supervisor tick falls inside applyOutputs()") +
+            ", button released, loop stalled 700 ms: valve 1 stays off", [where, sup] {
+      btnEngineRunning();
+      const size_t m = lines.size(); const uint64_t p = sim_us + 10000;
+      btnContact(p, p + 9000000);
+      if (sup) stallMs(400);
+      runUntilUs(p + (sup ? 400000 : 0) + 1700000);
+      runUntilUs(btnSupNextTickUs() + 1000);
+      const int rep1 = countSince(m, "-> [BUTTON]");
+      cmd("valve1 on");
+      const uint64_t on = sim_us; const bool wasOn = pinState[PIN_VALVE_1] == 1;
+      const uint64_t tick = btnSupNextTickUs();
+      btnTog.back() = tick + 5000;                                 // released 5 ms after that tick
+      runUntilUs(tick - loopStepUs);
+      const uint64_t before = sim_us;
+      if (where) { simPinWriteHook = btnRaceHook; btnHookArmed = true; sim_advance_us(tick + 300 - sim_us); flushOut(); }
+      else { simPinWriteHook = btnApplyHook; btnApplyArmed = true; loopOnce(); }
+      const bool hookRan = !btnHookArmed && !btnApplyArmed && before < tick && sim_us - before < 1000; btnHookArmed = btnApplyArmed = false;
+      simPinWriteHook = nullptr;
+      const uint64_t cut = btnFirstValveLowUs(on);
+      const int vTick = pinState[PIN_VALVE_1]; const bool pending = supBtnCut;
+      stallMs(700);
+      const int vStall = pinState[PIN_VALVE_1]; const uint64_t highUs = cut ? btnValveHighUs(cut) : 0;
+      runMs(300);
+      printf("      valve1 was on %d, hook ran %d, cut flag pending %d; valve1 after the tick %d, after the stall %d, on for %.1f ms after the cut; reports before %d, after %d\n",
+             (int)wasOn, (int)hookRan, (int)pending, vTick, vStall, highUs / 1e3, rep1, countSince(m, "-> [BUTTON]"));
+      CHECK(wasOn && hookRan && rep1 == 1 && cut && cut - on <= 60000, "cut by the supervisor tick with the loop writing the outputs at the same time");
+      CHECK(vTick == 0 && vStall == 0 && highUs == 0, "valve 1 off after that tick and through the stall (on for %.1f ms)", highUs / 1e3);
+      CHECK(countSince(m, "-> [BUTTON]") == 2 && countSince(m, "ERR:E05") == 0 && !fuelOn() && pinState[PIN_VALVE_1] == 0 && !supBtnCut && !supBtnForced,
+            "the cut is reported once (%d [BUTTON] lines)", countSince(m, "-> [BUTTON]"));
+    });
+  }
+  subCase("pump ramping, press cut by the supervisor inside applyOutputs() before its pump ESC write lands, button released, loop stalled 700 ms: pump ESC stays at the safe value", [] {
+    btnEngineRunning();
+    cmd("valve2 on"); cmd("pump 1500"); runMs(500);                // 1.5 s ramp, a third done
+    const size_t m = lines.size();
+    uint64_t t2 = btnSupNextTickUs(); while (t2 < sim_us + 200000) t2 += SUP_PERIOD_US;
+    btnContact(t2 - 51000, t2 + 5000);                             // LOW samples at t2 - 50 ms and t2, released 5 ms later
+    runUntilUs(t2 - 52000);
+    const long pumpWas = dutyToUs(ledcDuty[PIN_ESC_PUMP]);
+    const bool allOn = pinState[PIN_VALVE_1] == 1 && pinState[PIN_VALVE_2] == 1 && pinState[PIN_IGN] == 1;
+    sim_advance_us(t2 - 4000 - sim_us); flushOut();                // loop blocked 48 ms: the ramp moves on, the next pass writes the pump ESC
+    simPwmWriteHook = btnPwmHook; btnPwmArmed = 1;
+    loopOnce();                                                    // the tick at t2 runs inside applyOutputs(), then the pump write lands
+    const bool hookRan = !btnPwmArmed && sim_us > t2 && sim_us - t2 < 1000; btnPwmArmed = 0;
+    simPwmWriteHook = nullptr;
+    auto outs = [] { return std::to_string(pinState[PIN_VALVE_1]) + std::to_string(pinState[PIN_VALVE_2]) + std::to_string(pinState[PIN_IGN]); };
+    const long pumpTick = dutyToUs(ledcDuty[PIN_ESC_PUMP]); const std::string oTick = outs(); const bool pending = supBtnCut;
+    stallMs(700);
+    const long pumpStall = dutyToUs(ledcDuty[PIN_ESC_PUMP]); const std::string oStall = outs();
+    runMs(300);
+    printf("      outputs on before %d, pump %ld us before, hook ran %d, cut flag pending %d; after the tick: pump %ld us, valve1/valve2/igniter %s; after the stall: pump %ld us, %s; reports %d\n",
+           (int)allOn, pumpWas, (int)hookRan, (int)pending, pumpTick, oTick.c_str(), pumpStall, oStall.c_str(), countSince(m, "-> [BUTTON]"));
+    CHECK(allOn && pumpWas > 1300 && pumpWas < 1500 && hookRan && pending, "valves and igniter on, pump mid-ramp, cut by the supervisor tick inside applyOutputs(), cut flag pending");
+    CHECK(pumpTick == ESC_SAFE_US && oTick == "000" && pumpStall == ESC_SAFE_US && oStall == "000", "pump ESC safe, valves and igniter off after that pass and through the stall");
+    CHECK(countSince(m, "-> [BUTTON]") == 1 && countSince(m, "ERR:E05") == 0 && !fuelOn() && !supBtnCut, "one E-STOP report once the loop runs again");
+  });
+  subCase("button held, pump on again, a loop pass with a new pump command runs right after the supervisor's pump ESC write, button released, loop stalled 700 ms: pump ESC stays at the safe value", [] {
+    btnEngineRunning();
+    cmd("set pumpramp off");                                       // a pump command acts at once
+    const size_t m = lines.size(); const uint64_t p = sim_us + 10000;
+    btnContact(p, p + 9000000);
+    runUntilUs(p + 1700000);
+    runUntilUs(btnSupNextTickUs() + 1000);
+    const int rep1 = countSince(m, "-> [BUTTON]");
+    cmd("valve1 on"); cmd("pump 1200");
+    const long pumpWas = dutyToUs(ledcDuty[PIN_ESC_PUMP]);
+    const uint64_t tick = btnSupNextTickUs();
+    btnTog.back() = tick + 5000;                                   // released 5 ms after that tick
+    runUntilUs(tick - loopStepUs);
+    sendRaw("pump 1400");                                          // read by the next loop pass: the one inside the tick
+    const size_t m2 = lines.size();
+    simPwmWriteHook = btnPwmHook; btnPwmArmed = 2;
+    sim_advance_us(tick + 300 - sim_us); flushOut();
+    const bool hookRan = !btnPwmArmed; btnPwmArmed = 0;
+    simPwmWriteHook = nullptr;
+    const long pumpTick = dutyToUs(ledcDuty[PIN_ESC_PUMP]);
+    stallMs(700);
+    const long pumpStall = dutyToUs(ledcDuty[PIN_ESC_PUMP]);
+    runMs(300);
+    printf("      pump %ld us before, hook ran %d; pump after the tick %ld us, after the stall %ld us; reports before %d, after %d; pump command read inside the tick: %s\n",
+           pumpWas, (int)hookRan, pumpTick, pumpStall, rep1, countSince(m, "-> [BUTTON]"), countSince(m2, "PUMP=1400") ? "accepted" : "refused");
+    CHECK(rep1 == 1 && pumpWas == 1200 && hookRan, "pump on again with the button held, loop pass inside the supervisor's cut");
+    CHECK(pumpTick == ESC_SAFE_US && pumpStall == ESC_SAFE_US, "pump ESC at the safe value after that tick and through the stall (%ld / %ld us)", pumpTick, pumpStall);
+    CHECK(countSince(m, "-> [BUTTON]") == 2 && countSince(m, "ERR:E05") == 0 && !fuelOn() && !supBtnCut, "the cut is reported once (%d [BUTTON] lines)", countSince(m, "-> [BUTTON]"));
+  });
+  subCase("loop pass blocked 0.85 s, the supervisor's stall cut falls inside its applyOutputs(): valve 1 stays off, E05", [] {
+    btnEngineRunning();
+    const size_t m = lines.size();
+    runUntilUs(btnSupNextTickUs() + 1000);
+    const bool wasOn = pinState[PIN_VALVE_1] == 1 && fuelOn();
+    const uint64_t t0 = sim_us; uint64_t tick = btnSupNextTickUs(); while (tick < t0 + (uint64_t)(SUP_STALL_MS + 2) * 1000) tick += SUP_PERIOD_US;
+    simPinReadHook = btnMidPassHook; btnMidUntilUs = tick - 500; btnMidArmed = true;   // blocked at updateButton()'s read until 0.5 ms before that tick
+    simPinWriteHook = btnApplyHook; btnApplyArmed = true;
+    loopOnce();
+    const uint64_t passUs = sim_us - t0;
+    const bool inPass = !btnMidArmed && !btnApplyArmed && sim_us > tick && sim_us - tick < 1000; btnMidArmed = btnApplyArmed = false; btnMidUntilUs = 0;
+    simPinReadHook = nullptr; simPinWriteHook = nullptr;
+    const uint64_t cut = btnFirstValveLowUs(t0);
+    const int vPass = pinState[PIN_VALVE_1]; const bool trip = supTrip;
+    stallMs(40);                                                   // less than one supervisor period: no further tick
+    const int vStall = pinState[PIN_VALVE_1]; const uint64_t highUs = cut ? btnValveHighUs(cut) : 0;
+    runMs(300);
+    printf("      valve1 was on %d, pass blocked %.1f ms with the stall cut inside applyOutputs() %d, trip flag %d; valve1 after the pass %d, 40 ms later %d, on for %.1f ms after the cut; E05 %d\n",
+           (int)wasOn, passUs / 1e3, (int)inPass, (int)trip, vPass, vStall, highUs / 1e3, countSince(m, "ERR:E05"));
+    CHECK(wasOn && inPass && trip && cut, "stall cut by the supervisor tick inside applyOutputs(), trip flag pending");
+    CHECK(vPass == 0 && vStall == 0 && highUs == 0, "valve 1 off after that pass (on for %.1f ms)", highUs / 1e3);
+    CHECK(countSince(m, "ERR:E05") == 1 && !fuelOn() && pinState[PIN_VALVE_1] == 0, "E05 once the loop runs again");
   });
 }
 

@@ -223,6 +223,14 @@ static void sc_ota_url_typo() {
     size_t m = lines.size(); cmd("loadcfg");
     CHECK(std::string(otaUrl) == raw && countSince(m, "CFG(") == 0 && hasLine(m, "LOADCFG: applied 1 keys."), "kept, no notice ('%s')", otaUrl);
   });
+  subCase("loadcfg of a file with another otaurl, then set ota url <earlier default>: the URL is kept", [&raw] {
+    boot(); waitEgtOk(); runMs(100);
+    sdFiles["/ECUCFG.TXT"] = "otaurl=https://ecu.example/fw.bin\n";
+    cmd("loadcfg");
+    const bool loaded = std::string(otaUrl) == "https://ecu.example/fw.bin";
+    size_t m = lines.size(); cmd("set ota url " + raw);
+    CHECK(loaded && std::string(otaUrl) == raw && countSince(m, "CFG(") == 0, "file URL loaded, then the operator's URL kept, no notice ('%s')", otaUrl);
+  });
   subCase("NVS holds the earlier default, first boot powered off right after setup: gone at the next boot", [&raw] {
     nvsStore.clear(); nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = raw;
     rebootKeep("first boot: setup only", [] { boot(); });

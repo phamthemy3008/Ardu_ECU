@@ -205,9 +205,11 @@ inline void pinMode(uint8_t p, uint8_t m) {
   simEvtPush("pinmode", p, m);
   simEgtPinMode(p, m);
 }
-// Optional scenario hooks: simPinWriteHook runs after every GPIO write; simPinReadHook gives an input level as a function
-// of time (return -1: use pinInput[pin]).
+// Optional scenario hooks: simPinWriteHook runs after every GPIO write; simPwmWriteHook runs before a LEDC duty write
+// takes effect (written false) and after it (written true); simPinReadHook gives an input level as a function of time
+// (return -1: use pinInput[pin]).
 extern void (*simPinWriteHook)(uint8_t pin, uint8_t v);
+extern void (*simPwmWriteHook)(uint8_t pin, bool written);
 extern int (*simPinReadHook)(uint8_t pin);
 inline void digitalWrite(uint8_t pin, uint8_t v) {
   if (simEgtPinWrite(pin, v)) return;
@@ -223,10 +225,12 @@ inline int digitalRead(uint8_t pin) {
 inline bool ledcAttach(uint8_t pin, uint32_t, uint8_t) { pinRoute[pin] = 1; simEvtPush("route_ledc", pin, dutyToUs(ledcDuty[pin])); return true; }
 inline uint32_t ledcReadFreq(uint8_t) { return 50; }
 inline bool ledcWrite(uint8_t pin, uint32_t duty) {
+  if (simPwmWriteHook) simPwmWriteHook(pin, false);
   ledcDuty[pin] = duty;
   long us = dutyToUs(duty);
   pinLog.push_back({sim_us, pin, us, "pwm_us"});
   simEvtPush("pwm", pin, us);
+  if (simPwmWriteHook) simPwmWriteHook(pin, true);
   return true;
 }
 // what the pad emits: LEDC pulse width in us, or for plain GPIO 0 (LOW) / -1 (constant HIGH)
