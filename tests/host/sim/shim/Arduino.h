@@ -148,6 +148,9 @@ struct IPAddress {
 };
 
 // ---------------- Serial ----------------
+// Optional scenario hook: runs at the start of every Serial.available() call (e.g. a supervisor tick inside
+// processSerialRx(), before the pass reads its command line).
+extern void (*simSerAvailHook)();
 class HardwareSerial {
  public:
   std::deque<char> rx;
@@ -161,7 +164,7 @@ class HardwareSerial {
   // a write blocks (simulated time advances, interrupts and timers run) only while the ring is full.
   size_t txBufSize = 0; bool txSizeSetBeforeBegin = false;
   size_t setTxBufferSize(size_t n) { if (!begun) { txBufSize = n > 128 ? n : 0; txSizeSetBeforeBegin = true; } return begun ? 0 : txBufSize; }
-  int available() { return (int)rx.size(); }
+  int available() { if (simSerAvailHook) simSerAvailHook(); return (int)rx.size(); }
   int read() { if (rx.empty()) return -1; char c = rx.front(); rx.pop_front(); return (unsigned char)c; }
   void w(const std::string& t);   // one call = one UART write (one "serial" event with its size)
   size_t write(const uint8_t* b, size_t n) { w(std::string((const char*)b, n)); return n; }

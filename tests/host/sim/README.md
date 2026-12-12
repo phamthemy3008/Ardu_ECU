@@ -53,9 +53,11 @@ GPIO33).
   period, also during stalls; a callback that calls `delayMicroseconds()` (the supervisor's spread button reads)
   advances time itself, and other timers (for example `btnPulses()`, microsecond button-input edges) fire in between.
   Scenario hooks: `simPinReadHook` (an input level as a function of time, read by every `digitalRead()`),
-  `simPinWriteHook` (after every GPIO write) and `simTimerNow` (the timer whose callback is running) - used to run one
-  loop pass in the middle of a supervisor tick, or a supervisor tick in the middle of a loop pass (the two cores in a
-  chosen order).
+  `simPinWriteHook` (after every GPIO write), `simPwmWriteHook` (before and after every LEDC duty write),
+  `simSerAvailHook` (at the start of every `Serial.available()` call, e.g. before `processSerialRx()` reads a command
+  line) and `simTimerNow` (the timer whose callback is running) - used to run one loop pass in the middle of a
+  supervisor tick, or a supervisor tick in the middle of a loop pass (the two cores in a chosen order). Every scenario
+  and every sub-case runs in its own forked process, so a hook set in one never reaches another.
   Task WDT: the subscribed loop task not fed for the configured time -> simulated panic (panic hook called).
 - Outputs: pad model per pin (GPIO or LEDC route, LEDC duty kept across `ledcAttach` like core 3.x), register writes
   (`W1TC/W1TS`, brown-out register), ordered event log for "what happened first in setup()" checks.
@@ -104,7 +106,7 @@ GPIO33).
 | EGT: E03 on a flapping sensor, E02 2-of-3, `egt.ok` age 600 ms, PEGT = EGT without gradient, report shows the trip sample (A13) | `egt_e03`, `egt_e02_alternating`, `egt_e02_ramp`, `egt_frames`, `egt_boot`, `egt_glitch` |
 | E-STOP table: thermal reason -> purge (running starter below 1300 us raised), cold / never energised -> EV:A04, operator keeps a running starter, automatic cause bounds it; link loss while latched arms the purge timer; alloff warning (A14 a, e) | `safety_estop_table`, `safety_estop_raise`, `safety_trip2_e04_purge`, `safety_alloff_warning`, `safety_purge`, `safety_purge_cancel`, `egt_estop_purge` |
 | serial output never blocks loop(): non-STOP lines refused BUSY without room, STOP lines always run outputs first, one write per reply, quiet stale/noise drops, dashboard sequences never refused (A14 b) | `ser_burst`, `ser_deadlines`, `ser_dash_seq`, `ser_stop_lines`, `rpm_cadence`, `tel_help_cfg` |
-| button sampled in the supervisor tick whatever loop() does: two consecutive LOW samples cut fuel/igniter, a sample is 4 reads at 0 / 60 / 99 / 177 us (all LOW), a press is never later than the supervisor alone; one E-STOP report per physical press (also when the next loop pass comes late), the 3 s hold of a press the supervisor reported timed from its cut, a new press after a release (seen by loop() or a supervisor sample) is a new report; no phantom 3 s hold; the supervisor's cut and the loop's output writes in every order: the cut outputs end off (A14 c) | `safety_button_supervisor`, `safety_button_interference`, `button_press_gaps`, `button_press_sweep`, `button_hold`, `button_race`, `button_interference`, `button_residual` |
+| button sampled in the supervisor tick whatever loop() does: two consecutive LOW samples cut fuel/igniter, a sample is 4 reads at 0 / 60 / 99 / 177 us (all LOW), a press is never later than the supervisor alone; one E-STOP report per physical press (also when the next loop pass comes late, or when the cut switched off a command handled in the pass in which the debounce accepts the press), the 3 s hold of a press the supervisor reported timed from its cut, a new press after a release (seen by loop() or a supervisor sample) is a new report; no phantom 3 s hold; the supervisor's cut (button or loop stall) and the loop's output writes in every order: the cut outputs end off (A14 c) | `safety_button_supervisor`, `safety_button_interference`, `button_press_gaps`, `button_press_sweep`, `button_hold`, `button_race`, `button_interference`, `button_residual` |
 | E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d), purge decided as EGT invalid; STOP after the last control byte, else before the first one (A14 k) | `egt_e03_unconfirmed`, `egt_e03_unconfirmed_purge`, `cmd_rx_rescue`, `cmd_rx_limits` |
 | STOP floods (`off` x3000, `estop` / `alloff` x1500 on fuel): longest write <= 3 ms, loop pass <= 5 ms, RPM service gap <= 10 ms; floods of different STOP lines: outputs off after the first line, loop pass <= 60 ms | `ser_burst`, `ser_stop_mixed` |
 | HTTP OTA: no default URL (the earlier repository default file cleared once per device and when an imported file sets it, a URL set by the operator kept), automatic check only cold + stopped after a power-on / software reset, no x-MD5 -> `NO_MD5` on the automatic check, the checked MD5 bound to the confirm (`CHANGED`, `NO_MD5`), URL change cancels the window, truthful error tokens, a silent download ends in bounded time (A14 f) | `ota_url_typo`, `ota_auto_check`, `ota_refusals`, `ota_update`, `ota_update_unverified`, `ota_pending_window`, `ota_stall` |
@@ -130,8 +132,9 @@ HTTP). Keep an expected text exact when the dashboard parses it.
 
 - Single-threaded: the esp_timer callback and the SD task run between `loop()` passes or during injected stalls, never
   in the middle of a statement (except the chosen orders of `button_race`, which run one loop pass at an output write
-  inside a supervisor tick, or a supervisor tick inside a loop pass: at the button read, or inside applyOutputs() at
-  an output write); the real cross-core interleaving (Core-0 prints, mutex contention) is not exercised.
+  inside a supervisor tick, or a supervisor tick inside a loop pass: at the serial read, at the button read, or inside
+  applyOutputs() at an output write); the real cross-core interleaving (Core-0 prints, mutex contention) is not
+  exercised.
 - No time cost for NVS, SD, WiFi or HTTP calls; blocking calls are injected explicitly (`simHttpGetHook`, `stallMs`).
   Serial costs time only with the UART model. Each RPM ISR run costs the loop 3 us.
 - LEDC period quantisation is not modelled; the ESC PWM is checked as pulse widths on the pad model only.

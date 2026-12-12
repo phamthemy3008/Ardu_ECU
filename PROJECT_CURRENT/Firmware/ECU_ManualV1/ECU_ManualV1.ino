@@ -2663,6 +2663,7 @@ void initButtonState() {
 }
 
 static void buttonEstop() {
+  supBtnForced = false;   // this report covers a switch-off that a pending supervisor cut forced earlier in this pass
   emergencyStop("BUTTON");
   if (txRoom(104)) TX_LIT("-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot). Hold 3 s = ALL OFF incl. starter, NO purge.\r\n");
   sendWebStatus();

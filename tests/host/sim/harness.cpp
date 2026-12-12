@@ -32,6 +32,7 @@ int pinState[64] = {0};
 int pinInput[64] = {0};
 void (*simPinWriteHook)(uint8_t, uint8_t) = nullptr;
 void (*simPwmWriteHook)(uint8_t, bool) = nullptr;
+void (*simSerAvailHook)() = nullptr;
 int (*simPinReadHook)(uint8_t) = nullptr;
 int pinRoute[64] = {0};
 uint32_t ledcDuty[64] = {0};
