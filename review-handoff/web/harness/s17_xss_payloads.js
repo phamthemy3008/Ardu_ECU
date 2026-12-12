@@ -51,11 +51,16 @@ new Tester('s17').run(async (T) => {
   }, PAYLOADS);
   await sleep(1200);
   await page.evaluate(() => { window.__ecu.fields = {}; });
-  // operator clicks an SSID from the hostile list: fills the input only
+  // operator clicks SSIDs from the hostile list: a name "set wifi" can carry fills the input only (as text); a name
+  // with '"' (cannot be sent) is not taken at all
   await page.evaluate(() => openWifiModal());
   await sleep(200);
   const items = await page.$$('#wifiScanList > div');
+  const ssidBefore = await page.inputValue('#wifiSsidInput');
   if (items.length) await items[0].click();
+  await sleep(200);
+  const ssidQuote = await page.inputValue('#wifiSsidInput');
+  if (items.length > 1) await items[1].click();
   await sleep(300);
   let st = await domState(page);
   T.check('ECU strings: no script ran', st.xss === undefined, st.xss);
@@ -66,7 +71,8 @@ new Tester('s17').run(async (T) => {
   const consoleText = await page.evaluate(() => consoleText('console') + consoleText('webStatusConsole'));
   T.check('console shows the hostile lines as text', consoleText.includes(P_SCRIPT) && consoleText.includes(P_IFR));
   const ssidVal = await page.inputValue('#wifiSsidInput');
-  T.check('clicking a hostile SSID only fills the input', ssidVal.includes('<img'), ssidVal);
+  T.check('clicking a hostile SSID only fills the input', ssidVal === P_SCRIPT, ssidVal);
+  T.check('a hostile SSID with \'"\' is not taken (set wifi cannot carry it)', ssidQuote === ssidBefore, ssidQuote);
   const cmds = (await tx(page)).slice(n0).map(e => e.cmd).filter(c => c !== 'hb');
   T.check('no command written to the ECU because of the hostile strings (only getcfg re-read after EV:BOOT allowed)',
     cmds.every(c => c === 'getcfg'), cmds);

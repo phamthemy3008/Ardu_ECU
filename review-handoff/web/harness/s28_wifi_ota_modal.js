@@ -1,6 +1,6 @@
 // s28: Wi-Fi / OTA modal against the firmware OTA commands:
 //  - opening reads the config (getcfg) and fills the URL; nothing is written;
-//  - "Kiểm Tra Bản Mới" sends only "ota check" (URL untouched) or "set ota host <url>" then "ota check" (URL edited);
+//  - "Kiểm Tra Bản Mới" sends only "ota check" (URL untouched) or "set ota url <url>" then "ota check" (URL edited);
 //    invalid / too long URL -> nothing sent;
 //  - pending update: confirm sends "ota confirm"; ENGINE_HOT / EGT_INVALID refusals explained;
 //    changing the URL while pending warns and the ECU's EV:OTA_CANCELED is explained;
@@ -43,13 +43,13 @@ new Tester('s28').run(async (T) => {
     T.check(`invalid URL (${bad.length} chars) -> nothing sent, warning shown`, (await since(n)).length === 0 && /URL OTA không hợp lệ/.test(await last(/URL OTA/)), await since(n));
   }
 
-  // edited URL -> set ota host first, then ota check (same queue, in order)
+  // edited URL -> set ota url first, then ota check (same queue, in order)
   await page.fill('#otaHostInput', 'https://ecu.example/fw2/firmware.bin');
   n = await mark();
   await page.click('#wifiTabContent_ota button:has-text("Kiểm Tra Bản Mới (HTTP OTA)")');
   await sleep(600);
   const ed = await since(n);
-  T.check('edited URL -> "set ota host <url>" then "ota check"', ed[0] === 'set ota host https://ecu.example/fw2/firmware.bin' && ed[1] === 'ota check' && ed.length === 2, ed);
+  T.check('edited URL -> "set ota url <url>" then "ota check"', ed[0] === 'set ota url https://ecu.example/fw2/firmware.bin' && ed[1] === 'ota check' && ed.length === 2, ed);
   T.check('ECU stored the new URL (CONFIG_DATA echoed it back to the field)', await page.evaluate(() => window.__ecu.otaUrl) === 'https://ecu.example/fw2/firmware.bin' && await page.inputValue('#otaHostInput') === 'https://ecu.example/fw2/firmware.bin');
   n = await mark();
   await page.click('#wifiTabContent_ota button:has-text("Kiểm Tra Bản Mới (HTTP OTA)")');
@@ -60,7 +60,9 @@ new Tester('s28').run(async (T) => {
   await page.evaluate(() => { window.__ecu.otaCheck = 'new'; });
   await page.click('#wifiTabContent_ota button:has-text("Kiểm Tra Bản Mới (HTTP OTA)")');
   await sleep(700);
-  T.check('EV:OTA_NEW_VER -> announcement toast, status PENDING in the modal', /PHÁT HIỆN FIRMWARE MỚI/.test(await last(/FIRMWARE MỚI/)) && /PENDING/.test(await page.textContent('#otaModalStatus')));
+  // verified check: the ECU only knows the file DIFFERS from the running build (never claims "newer")
+  T.check('EV:OTA_NEW_VER -> announcement toast "KHÁC bản ECU đang chạy" (not "mới"), status PENDING in the modal',
+    /Server có file firmware KHÁC bản ECU đang chạy/.test(await last(/firmware KHÁC/)) && !/FIRMWARE MỚI/.test(await last(/firmware KHÁC/)) && /PENDING/.test(await page.textContent('#otaModalStatus')), await last(/firmware/));
   T.check('pending dialog shown (engine stopped)', await visible(page, '#otaPendingModal'));
   // hot engine: ECU refuses the confirm with ENGINE_HOT
   await page.evaluate(() => { window.__ecu.st.egt = 150; });
@@ -88,7 +90,7 @@ new Tester('s28').run(async (T) => {
   await sleep(700);
   T.check('URL change while PENDING: warning that it cancels the pending update', /HỦY bản cập nhật đang chờ/.test(await last(/HỦY bản cập nhật/)));
   T.check('ECU EV:OTA_CANCELED explained (incl. URL change)', /Cập nhật OTA đã hủy.*URL OTA vừa đổi/.test(await last(/đã hủy/)), await last(/hủy/));
-  T.check('commands: set ota host then ota check', (await since(n))[0] === 'set ota host https://ecu.example/fw3/firmware.bin' && (await since(n))[1] === 'ota check', await since(n));
+  T.check('commands: set ota url then ota check', (await since(n))[0] === 'set ota url https://ecu.example/fw3/firmware.bin' && (await since(n))[1] === 'ota check', await since(n));
   await page.evaluate(() => { window.__ecu.otaCheck = ''; window.__ecu.otaPending = false; window.__ecu.fields.OTA = 'OFF'; });
   await sleep(400);
 

@@ -85,7 +85,9 @@ function harnessInit(cfg) {
     stopCount: 0, holdUntil: 0,
     tx: [], rx: [], trips: [],
     failWrites: false,
-    otaCheck: '',            // answer to "ota check": 'new' (pending update) or a line such as 'EV:OTA_ERR|NO_WIFI'
+    otaCheck: '',            // answer to "ota check": 'new' / 'unverified' (pending update) or a line such as 'EV:OTA_ERR|NO_WIFI'
+    egtInvalid: false,       // EGT invalid: telemetry EGT=ERR(OPEN), ota check / confirm refused EGT_INVALID unless "force"
+    wifiScan: 'WIFISCAN: NONE',   // answer line to "wifi scan" (firmware: SSID bytes % | , < 0x20 > 0x7e as %XX)
     otaPending: false, otaUrl: 'https://ecu.example/firmware.bin', otaCmds: [],
   };
   window.__ecu = ecu;
@@ -99,16 +101,19 @@ function harnessInit(cfg) {
 
   function live() { const s = ecu.st; return (s.pump > 1000 || s.v1 || s.v2 || s.ign || s.start > 1000) ? 1 : 0; }
   function rpm() { return ecu.fields.RPM !== undefined ? Number(ecu.fields.RPM) : (ecu.st.start > 1000 ? (ecu.st.start - 1000) * 20 : 0); }
-  // Firmware serial gate (cfg.txGate = { reserve, replyPad }): the ECU's TX ring (4096 bytes) drains at 115200 baud;
-  // while its free room is below `reserve` a non-STOP line is NOT executed (hb is always processed): the first one of
-  // an episode is answered ERR:REFUSED|BUSY|<first word>, and one EV:RX_BUSY|DROPPED=<n> follows when room returns.
-  // `replyPad` = extra reply bytes per executed command (the firmware's confirmation lines).
-  const gate = cfg.txGate ? Object.assign({ ring: 4096, reserve: 1900, replyPad: 32, used: 0, t: 0, dropped: 0, episode: false, maxUsed: 0, busy: 0 }, cfg.txGate) : null;
+  // Firmware serial gate (cfg.txGate = { reserve, replyPad }), numbers of ECU_ManualV1.ino (core 3.3.11): TX ring 4096
+  // bytes drained at 115200 baud, every write call costs its bytes + CR LF + a 28-byte ring item (20 B event + 8 B data
+  // header), availableForWrite() reports at most 2020 bytes while the queued data wraps; a non-STOP line other than `hb`
+  // and a fuel-reducing `pump <us>` is executed only while the free room is >= `reserve` (RX_EXEC_RESERVE = 1536): the
+  // first line of an episode is answered ERR:REFUSED|BUSY|<first word>, and one EV:RX_BUSY|DROPPED=<n> follows when room
+  // returns. `replyPad` = extra reply bytes per executed command (the firmware's confirmation lines).
+  const gate = cfg.txGate ? Object.assign({ ring: 4096, reserve: 1536, essReserve: 384, replyPad: 32, itemBytes: 28, wrapCap: 2020, used: 0, t: 0, dropped: 0, episode: false, maxUsed: 0, busy: 0 }, cfg.txGate) : null;
   ecu.gate = gate;
   function gateDrain() { const now = performance.now(); gate.used = Math.max(0, gate.used - (now - gate.t) * ecu.baud / 10000); gate.t = now; }
+  function gateRoom() { gateDrain(); const free = gate.ring - gate.used; return gate.used > 0 ? Math.min(free, gate.wrapCap) : free; }
   function emit(line) {
     ecu.rx.push({ t: performance.now(), line });
-    if (gate) { gateDrain(); gate.used += line.length + 1; gate.maxUsed = Math.max(gate.maxUsed, gate.used); }
+    if (gate) { gateDrain(); gate.used += line.length + 2 + gate.itemBytes; gate.maxUsed = Math.max(gate.maxUsed, gate.used); }
     port.feed(line + '\n');
   }
   ecu.mode = 'app';         // 'app' (firmware runs) | 'reset' (EN low) | 'rom' (download mode) | 'stub' | 'dead' (no app)
@@ -133,6 +138,21 @@ function harnessInit(cfg) {
     if (/^(valve1|valve2|ign) on$/.test(c) || /^esccal start/.test(c)) return true;
     const m = /^pump (\d+)$/.exec(c); return !!(m && +m[1] > 1000);
   }
+  // the firmware's echo (rxEcho): after a word "wifi " the SSID (quoted or not) is kept and the rest becomes " ****"
+  function echoMask(s) {
+    for (let i = 0; i + 5 <= s.length; i++) {
+      if ((i > 0 && s[i - 1] !== ' ') || s.substr(i, 5).toLowerCase() !== 'wifi ') continue;
+      let j = i + 5, unterminated = false;
+      while (j < s.length && s[j] === ' ') j++;
+      if (s[j] === '"') { const q = s.indexOf('"', j + 1); if (q >= 0) j = q + 1; else { j++; unterminated = true; } }
+      else while (j < s.length && s[j] !== ' ') j++;
+      let k = j;
+      while (k < s.length && s[k] === ' ') k++;
+      if (k < s.length || unterminated) return s.slice(0, j) + ' ****';
+      break;
+    }
+    return s;
+  }
   function parseRaw(raw) {
     let cmd = raw, crcOk = null;
     const m = /^(.*)#([0-9A-Fa-f]{2})$/.exec(raw);
@@ -153,9 +173,9 @@ function harnessInit(cfg) {
       else emit(stopResponse());
       return;
     }
-    if (gate && c !== 'hb') {
-      gateDrain();
-      if (gate.ring - gate.used < gate.reserve) {
+    const fuelCut = (() => { const m = /^pump (\d+)$/.exec(c); return !!(m && +m[1] >= 1000 && +m[1] <= ecu.st.pump); })();
+    if (gate && c !== 'hb' && !fuelCut) {
+      if (gateRoom() < gate.reserve) {
         gate.dropped++; gate.busy++;
         if (!gate.episode) { gate.episode = true; emit('ERR:REFUSED|BUSY|' + c.split(' ')[0]); }
         return;
@@ -167,9 +187,16 @@ function harnessInit(cfg) {
       if (!ecu.hbArmed) { ecu.hbArmed = true; ecu.st.link = 'ARMED'; emit('EV:LINK|ARMED'); }
       return;
     }
-    emit('-> [RX OK]: ' + cmd);
+    emit('-> [RX OK]: ' + echoMask(cmd));
     if (gate && gate.replyPad > 0) emit('> ' + c.slice(0, 20) + ' '.repeat(Math.max(0, gate.replyPad - 3 - Math.min(20, c.length))));
-    if (c === 'help') { for (let i = 0; i < 30; i++) emit('HELP ' + String(i).padStart(2, '0') + ' ' + '.'.repeat(52)); return; }   // ~1.8 kB like HELP_TEXT
+    // help: one write of ~1150 bytes in 16 lines (the firmware's HELP_TEXT), printed only when it leaves TX_ESS_RESERVE
+    // (384 bytes) free, otherwise the short busy line (printHelp)
+    if (c === 'help') {
+      const text = Array.from({ length: 16 }, (_, i) => 'HELP ' + String(i).padStart(2, '0') + ' ' + '.'.repeat(63)).join('\n');
+      if (gate && gateRoom() < text.length + 16 + gate.essReserve) emit('help: serial output busy - send help again.');
+      else emit(text);
+      return;
+    }
     const kw = c.split(' ')[0];
     if (isFuel(c)) {
       if (ecu.st.trip !== 'NONE') { emit('ERR:REFUSED|TRIP_LATCHED|' + kw); return; }
@@ -198,16 +225,33 @@ function harnessInit(cfg) {
         const v = Number(r[2]);
         if (r[1] === 'pegtmax') ecu.cfg.pegtMax = v; if (r[1] === 'egtmax') ecu.cfg.egtMax = v; if (r[1] === 'maxrpm') ecu.cfg.maxRpm = v;
       }
-    } else if (c === 'showcfg') emit('CFG: (old style)');
-    else if (c === 'ota check' || c === 'set ota check') {
+    } else if (c === 'showcfg') {
+      if (ecu.oldFw) emit('CFG: (old style)');
+      // the showcfg block: one write (~500 bytes), not gated (RX_EXEC_RESERVE leaves room for it)
+      else emit(['===== SETUP (NVS = boot config; savecfg = NVS + SD export, loadcfg = SD import) =====',
+        'pegtmax=' + ecu.cfg.pegtMax + '.0 C | egtmax=' + ecu.cfg.egtMax + '.0 C | maxrpm=' + ecu.cfg.maxRpm + ' | linktimeout=' + ecu.linkTo + ' ms',
+        'startset=1200 us | pumpset=1150 us | startstep=10 us | pumpstep=5 us | pumpramp=1 | starterramp=1', 'ppr=1', 'rpmfilter=40 us (effective 40 us)', 'rpmedge=RISING',
+        'wifi ssid=bench | ota url=' + (ecu.otaUrl || '-'), 'ESC period pump/start=2500.0/2500.0 us', 'SD=OK | BUILD=' + (ecu.build || 'deadbeef') + ' | VER=8.0 | NVS up to date',
+        '================='].join('\n'));
+    }
+    else if (c === 'wifi scan' || c === 'scan wifi') {
+      if (live()) emit('ERR:REFUSED|ENGINE_LIVE|wifi scan');
+      else { emit('WIFI: Starting async scan...'); RT.setTimeout(() => emit(ecu.wifiScan), 50); }
+    } else if (/^(set )?ota check( force)?$/.test(c) || c === 'check ota') {
+      // firmware: refused while live; EGT invalid / > 100 C refused unless "force" (force skips only the EGT checks)
       ecu.otaCmds.push(c);
       if (live()) emit('ERR:REFUSED|ENGINE_LIVE|ota check');
-      else if (ecu.otaCheck === 'new') { ecu.otaPending = true; ecu.fields.OTA = 'PENDING_30S'; emit('EV:OTA_NEW_VER'); }
+      else if (!/ force$/.test(c) && ecu.egtInvalid) emit('ERR:REFUSED|EGT_INVALID|ota check');
+      else if (!/ force$/.test(c) && ecu.st.egt > 100) emit('ERR:REFUSED|ENGINE_HOT|ota check');
+      else if (!ecu.otaUrl) emit('EV:OTA_ERR|NO_URL');
+      else if (ecu.otaCheck === 'new' || ecu.otaCheck === 'unverified') { ecu.otaPending = true; ecu.fields.OTA = 'PENDING_30S'; emit(ecu.otaCheck === 'new' ? 'EV:OTA_NEW_VER' : 'EV:OTA_NEW_VER|UNVERIFIED'); }
       else emit(ecu.otaCheck || 'EV:OTA_ERR|NO_WIFI');
-    } else if (c === 'ota confirm' || c === 'set ota confirm') {
+    } else if (/^(set )?ota confirm( force)?$/.test(c)) {
       ecu.otaCmds.push(c);
       if (live()) emit('ERR:REFUSED|ENGINE_LIVE|ota confirm');
-      else if (ecu.st.egt > 100) emit('ERR:REFUSED|ENGINE_HOT|ota confirm');
+      else if (!/ force$/.test(c) && ecu.egtInvalid) emit('ERR:REFUSED|EGT_INVALID|ota confirm');
+      else if (!/ force$/.test(c) && ecu.st.egt > 100) emit('ERR:REFUSED|ENGINE_HOT|ota confirm');
+      else if (!ecu.otaUrl) emit('EV:OTA_ERR|NO_URL');
       else if (!ecu.otaPending) emit('HTTP OTA: No update pending to confirm.');
       else { ecu.otaPending = false; ecu.fields.OTA = 'BUSY'; emit('HTTP OTA: User CONFIRMED! Starting update...'); }
     } else if (c === 'ota cancel' || c === 'set ota cancel') {
@@ -236,7 +280,7 @@ function harnessInit(cfg) {
   function teleLine() {
     const s = ecu.st, r = rpm();
     const f = Object.assign({
-      EGT: s.egt.toFixed(1) + 'C', dEGT: '0.0', PEGT: s.egt.toFixed(1), RPM: r, FRPM: r, RRPM: r, SIG: r > 0 ? 'OK' : 'NONE', RNOISE: 'CLEAN',
+      EGT: ecu.egtInvalid ? 'ERR(OPEN)' : s.egt.toFixed(1) + 'C', dEGT: '0.0', PEGT: ecu.egtInvalid ? 'ERR' : s.egt.toFixed(1), RPM: r, FRPM: r, RRPM: r, SIG: r > 0 ? 'OK' : 'NONE', RNOISE: 'CLEAN',
       PUMP: s.pump + 'us', START: s.start + 'us', IGN: s.ign, V1: s.v1, V2: s.v2, SD: 'OK', ALEARN: '0/0', PRAMP: 1, SRAMP: 1, OTA: 'OFF', WIFI: 'OFF',
       VER: ecu.oldFw ? '7.9' : '8.1'
     }, ecu.oldFw ? {} : { PROTO: 2, TRIP: s.trip, LINK: s.link, PURGE: s.purge, LIVE: live(), RQ: 100, REDGE: 0, LOOP: 2 }, ecu.fields);
@@ -480,7 +524,7 @@ function harnessInit(cfg) {
   if (gate) RT.setInterval(() => {
     if (!gate.episode) return;
     gateDrain();
-    if (gate.ring - gate.used >= gate.reserve) { gate.episode = false; const n = gate.dropped; gate.dropped = 0; emit('EV:RX_BUSY|DROPPED=' + n); }
+    if (gateRoom() >= gate.reserve) { gate.episode = false; const n = gate.dropped; gate.dropped = 0; emit('EV:RX_BUSY|DROPPED=' + n); }
   }, 5);
   // ECU periodic work (real timers: the ECU is another device, never throttled)
   RT.setInterval(() => {

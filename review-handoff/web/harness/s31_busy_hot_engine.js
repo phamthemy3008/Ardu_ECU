@@ -1,5 +1,5 @@
-// (1) The page's own command sequences never trigger the firmware's serial gate (fake ECU with the 4096-byte TX ring,
-// 1900-byte reserve and a confirmation line per command): boot + getcfg, threshold send (3 setters + getcfg), SD save
+// (1) The page's own command sequences never trigger the firmware's serial gate (fake ECU with the firmware's numbers:
+// 4096-byte TX ring, RX_EXEC_RESERVE 1536 bytes, 28-byte ring item per write, a confirmation line per command): boot + getcfg, threshold send (3 setters + getcfg), SD save
 // (4 setters + savecfg), both sliders at the maximum rate, telemetry running -> no ERR:REFUSED|BUSY, no EV:RX_BUSY.
 // Negative control: a burst written past the page's queue -> ERR:REFUSED|BUSY text, EV:RX_BUSY warning + console line,
 // STOP still executed. ERR:REFUSED|OTA_BUSY text.
@@ -16,11 +16,11 @@ const hot = (page) => page.evaluate(() => ({ shown: document.getElementById('hot
 new Tester('s31').run(async (T) => {
   // ---------------- (1) serial gate ----------------
   {
-    const P = await openPage({ ecu: { teleMs: 500, txGate: { reserve: 1900, replyPad: 32 } } });
+    const P = await openPage({ ecu: { teleMs: 500, txGate: { replyPad: 32 } } });
     const { page } = P;
     await connect(page);
-    // ECU boot output while connected, then EV:BOOT (the page re-reads the config)
-    await ecuSet(page, `['NVS: No saved config found in flash NVS.', 'SD: Mounted OK.', 'SD LOG: OK (Async Core 0) file=/ECU000.CSV',
+    // ECU boot output while connected, then EV:BOOT (the page re-reads the config); a reboot starts with an empty TX ring
+    await ecuSet(page, `ecu.gate.used = 0; ecu.gate.t = performance.now(); ['NVS: No saved config found in flash NVS.', 'SD: Mounted OK.', 'SD LOG: OK (Async Core 0) file=/ECU000.CSV',
       'ECU Manual V1 booted (Serial-only, fully manual) - VERSION 8.0', 'Boot EGT=25.0C | dEGT=0.0', 'EV:BOOT|RST=POWERON|VER=8.0|PROTO=2|BUILD=deadbeef'].forEach(l => ecu.emit(l));`);
     await sleep(800);
     // threshold send: 3 setters + getcfg
@@ -51,12 +51,13 @@ new Tester('s31').run(async (T) => {
     T.check('the page sent the sequences (getcfg after boot, 3 setters, savecfg, slider commands)', n(/^getcfg$/) >= 3 && n(/^set (pegtmax|egtmax|maxrpm) /) === 3 && n(/^savecfg$/) === 1 && n(/^pump \d+$/) >= 10 && n(/^starter \d+$/) >= 10,
       { getcfg: n(/^getcfg$/), setters: n(/^set /), pump: n(/^pump \d+$/), starter: n(/^starter \d+$/) });
     T.check('no line dropped by the ECU gate: no ERR:REFUSED|BUSY, no EV:RX_BUSY', g.busy === 0 && !rx.some(l => /BUSY/.test(l)), { busy: g.busy, maxUsed: g.maxUsed });
-    T.check('TX ring stays far below the reserve (max queued bytes < 1000 of 2196 allowed)', g.maxUsed < 1000, g.maxUsed);
+    T.check('TX ring stays far below the reserve (max queued bytes < 1000 of 2560 allowed)', g.maxUsed < 1000, g.maxUsed);
 
-    // negative control: burst past the page queue -> the gate drops lines
+    // negative control: burst past the page queue -> the gate drops lines (help ~1.2 kB + showcfg ~0.6 kB + help
+    // ~1.2 kB of ring leave less than RX_EXEC_RESERVE free for the next line)
     await ecuSet(page, `ecu.st.pump = 1000; ecu.st.start = 1000; ecu.st.v1 = 0;`);
     await sleep(2500);
-    await page.evaluate(() => writer.write(new TextEncoder().encode('help\nhelp\ngetcfg\nstarter 1100\n')));
+    await page.evaluate(() => writer.write(new TextEncoder().encode('help\nshowcfg\nhelp\ngetcfg\nstarter 1100\n')));
     await sleep(800);
     const rx2 = await rxLines(page);
     const busyLine = rx2.find(l => /^ERR:REFUSED\|BUSY\|/.test(l));
@@ -68,7 +69,7 @@ new Tester('s31').run(async (T) => {
     const cons = await page.evaluate(() => consoleText('console'));
     T.check('EV:RX_BUSY written to the console', /⚠️ ECU đã bỏ qua 2 lệnh do cổng serial bận/.test(cons));
     // a STOP in the middle of a busy episode is executed
-    await page.evaluate(() => writer.write(new TextEncoder().encode('help\nhelp\nvalve1 on\nestop\n')));
+    await page.evaluate(() => writer.write(new TextEncoder().encode('help\nshowcfg\nhelp\nvalve1 on\nestop\n')));
     await sleep(600);
     const rx3 = (await rxLines(page)).slice(rx2.length);
     T.check('STOP during a busy episode is executed (echo + EV:A04/A03)', rx3.includes('-> [RX OK]: estop') && rx3.some(l => /^EV:A0[34]/.test(l)) && !rx3.includes('-> [RX OK]: valve1 on'), rx3.filter(l => !/^HELP/.test(l)).slice(0, 8));

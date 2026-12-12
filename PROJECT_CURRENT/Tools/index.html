@@ -471,6 +471,8 @@
     .ai-content strong {
       color: #00ff87;
     }
+    /* Chip trên tiêu đề: không bao giờ gãy giữa chip, hàng xuống dòng theo nguyên chip */
+    .hchip { white-space: nowrap; display: inline-block; vertical-align: middle; line-height: 1.4; margin-top: 2px; margin-bottom: 2px; }
   </style>
 </head>
 
@@ -787,7 +789,7 @@
   </div>
 
   <div class="header">
-    <h2>ECU Manual V1 - Web Dashboard <span style="font-size: 0.5em; font-weight: normal; color: var(--subtext); margin-left: 15px;"><span id="webUiVerLabel">Web UI v8.0</span> | ECU: <span id="ecuVersion" style="color: var(--accent);">Unknown</span> <span id="ecuBuild" style="font-size: 11px; color: var(--subtext);" title="BUILD = 8 ký tự đầu MD5 của firmware đang chạy"></span> <span id="buildMatch" style="font-size: 11px; font-weight: bold;"></span> <span id="rxHzBadge" style="font-size: 11px; font-weight: bold; color: #00ff87; background: rgba(0, 255, 135, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(0, 255, 135, 0.3); margin-left: 10px;" title="Tần số mẫu (Sampling Rate) nhận dữ liệu từ Serial / Telemetry">📡 Serial Rx: <span id="rxHzVal" style="color:#00ff87;">0.0</span> Hz</span> <span id="otaBadge" style="font-size: 11px; font-weight: bold; color: #74b9ff; background: rgba(116, 185, 255, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(116, 185, 255, 0.3); margin-left: 6px;" title="Trạng thái OTA trên ECU (OFF / READY / BUSY / PENDING = có bản mới chờ xác nhận)">📶 OTA: <span id="otaVal" style="color:#74b9ff;">OFF</span></span> <span id="wifiBadge" style="font-size: 11px; font-weight: bold; color: #fdcb6e; background: rgba(253, 203, 110, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(253, 203, 110, 0.3); margin-left: 6px;" title="Địa chỉ IP Wi-Fi ESP32">📶 Wi-Fi: <span id="wifiVal" style="color:#fdcb6e;">OFF</span></span></span></h2>
+    <h2>ECU Manual V1 - Web Dashboard <span style="font-size: 0.5em; font-weight: normal; color: var(--subtext); margin-left: 15px;"><span id="webUiVerLabel">Web UI v8.0</span> | ECU: <span id="ecuVersion" style="color: var(--accent);">Unknown</span> <span id="ecuBuild" class="hchip" style="font-size: 11px; color: var(--subtext);" title="BUILD = 8 ký tự đầu MD5 của firmware đang chạy"></span> <span id="buildMatch" class="hchip" style="font-size: 11px; font-weight: bold;"></span> <span id="rxHzBadge" class="hchip" style="font-size: 11px; font-weight: bold; color: #00ff87; background: rgba(0, 255, 135, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(0, 255, 135, 0.3); margin-left: 10px;" title="Tần số mẫu (Sampling Rate) nhận dữ liệu từ Serial / Telemetry">📡 Serial Rx: <span id="rxHzVal" style="color:#00ff87;">0.0</span> Hz</span> <span id="otaBadge" class="hchip" style="font-size: 11px; font-weight: bold; color: #74b9ff; background: rgba(116, 185, 255, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(116, 185, 255, 0.3); margin-left: 6px;" title="Trạng thái OTA trên ECU (OFF / READY / BUSY / PENDING = server có file firmware khác bản đang chạy, chờ xác nhận)">📶 OTA: <span id="otaVal" style="color:#74b9ff;">OFF</span></span> <span id="wifiBadge" class="hchip" style="font-size: 11px; font-weight: bold; color: #fdcb6e; background: rgba(253, 203, 110, 0.12); padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(253, 203, 110, 0.3); margin-left: 6px;" title="Địa chỉ IP Wi-Fi ESP32">📶 Wi-Fi: <span id="wifiVal" style="color:#fdcb6e;">OFF</span></span></span></h2>
     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
       <button id="wifiConfigBtn" class="btn" style="background-color: #00b894;" onclick="openWifiModal()">📶 Cấu Hình Wi-Fi & OTA</button>
       <button id="audioAlertBtn" class="btn" style="background-color: #2d3436; border: 1px solid #555;" onclick="toggleAudioAlert()">🔔 Âm Cảnh Báo: Bật</button>
@@ -798,15 +800,13 @@
     </div>
   </div>
 
-  <!-- MODAL THÔNG BÁO CÓ FIRMWARE MỚI OTA (30s Countdown) -->
+  <!-- MODAL: ECU BÁO SERVER CÓ FILE FIRMWARE KHÁC, CHỜ XÁC NHẬN OTA (30s Countdown) -->
   <div id="otaPendingModal" class="modal-overlay ecu-modal" style="display:none; align-items:center; justify-content:center; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:10000; backdrop-filter:blur(5px);">
     <div style="background:#1e1e24; border:2px solid #74b9ff; border-radius:12px; padding:24px; max-width:480px; width:90%; text-align:center; box-shadow:0 0 25px rgba(116, 185, 255, 0.4);">
       <div style="font-size:40px; margin-bottom:10px;">🚀 📶</div>
-      <h3 style="margin:0 0 10px 0; color:#74b9ff; font-size:20px;">CÓ PHIÊN BẢN FIRMWARE MỚI TỪ SERVER!</h3>
-      <p style="font-size:14px; color:#ddd; margin-bottom:15px; line-height:1.5;">
-        Hệ thống phát hiện file bản nạp mới tại Remote HTTP OTA Server. Bạn có muốn tiến hành Cập Nhật OTA ngay không?
-        (ECU chỉ nạp khi động cơ đã dừng và EGT hợp lệ ≤ 100 °C.)
-      </p>
+      <h3 id="otaPendingTitle" style="margin:0 0 10px 0; color:#74b9ff; font-size:20px;">ECU BÁO CÓ FILE FIRMWARE CHỜ XÁC NHẬN</h3>
+      <p id="otaPendingText" style="font-size:14px; color:#ddd; margin-bottom:8px; line-height:1.5;"></p>
+      <p style="font-size:12px; color:#aaa; margin:0 0 15px 0; line-height:1.5;">ECU chỉ nạp khi động cơ đã dừng và EGT hợp lệ ≤ 100 °C; nạp xong ECU tự khởi động lại. Không chắc thì bấm Hủy.</p>
       <div style="background:#111; padding:10px; border-radius:8px; border:1px solid #333; margin-bottom:15px; font-size:13px; color:#fdcb6e;">
         ⏱️ Tự động HỦY nếu không phản hồi trong: <b id="otaCountdownVal" style="font-size:22px; color:#ff7675;">30</b> <b>giây</b>
       </div>
@@ -884,16 +884,22 @@
             <button data-live-lock class="btn" style="padding:4px 10px; font-size:11px; background-color:#6c5ce7;" onclick="checkOtaVersionCmd()">🔎 Kiểm Tra Bản Mới</button>
           </div>
           <div style="font-size:11px; color:#8b949e; line-height:1.5;">
-            Cập nhật qua Wi-Fi (HTTP OTA): bấm <b>Kiểm Tra Bản Mới</b> (lệnh <code>ota check</code>). Nếu ECU báo có bản mới,
-            xác nhận trong 30 s (<code>ota confirm</code>) — ECU chỉ nạp khi động cơ đã dừng và EGT hợp lệ ≤ 100 °C; hết 30 s tự hủy.
-            ECU cũng tự kiểm tra một lần sau khi khởi động, lúc Wi-Fi vừa kết nối và động cơ không chạy.
+            Cập nhật qua Wi-Fi (HTTP OTA): bấm <b>Kiểm Tra Bản Mới</b> (lệnh <code>ota check</code>, chỉ khi máy nguội: EGT hợp lệ ≤ 100 °C).
+            Nếu ECU báo server có file <b>khác</b> bản đang chạy, xác nhận trong 30 s (<code>ota confirm</code>) — ECU chỉ nạp khi động cơ
+            đã dừng và EGT hợp lệ ≤ 100 °C; hết 30 s tự hủy. ECU không biết file đó mới hơn hay cũ hơn: chỉ cập nhật bản bạn vừa tải lên.
+            Máy chủ phải gửi header <code>x-MD5</code>: không có x-MD5 thì ECU không xác minh được file (có thể là bản CŨ hơn) và lần kiểm tra
+            tự động sau khi khởi động (máy nguội, Wi-Fi vừa kết nối) không đề nghị cập nhật.
             Đổi URL sẽ <b>hủy</b> bản cập nhật đang chờ xác nhận.
           </div>
 
           <div style="display:flex; flex-direction:column; gap:10px;">
             <div>
               <label style="font-size:11px; color:#8b949e; display:block; margin-bottom:4px;">URL Nạp Firmware (.bin, tối đa 191 ký tự; gửi khi bấm Kiểm Tra hoặc Lưu Wi-Fi):</label>
-              <input type="text" id="otaHostInput" value="" placeholder="https://.../firmware.bin (để trống = giữ URL đang lưu trong ECU)" style="width:100%; padding:8px 12px; background:#161b22; border:1px solid #30363d; border-radius:6px; color:#fff; font-size:12px; font-family:monospace;">
+              <input type="text" id="otaHostInput" value="" placeholder="https://<máy chủ của bạn>/firmware.bin (để trống = giữ URL đang lưu trong ECU)" style="width:100%; padding:8px 12px; background:#161b22; border:1px solid #30363d; border-radius:6px; color:#fff; font-size:12px; font-family:monospace;">
+              <div id="otaNoUrlBox" style="display:none; margin-top:6px; font-size:11px; color:#fdcb6e; line-height:1.5;">
+                ECU chưa có URL OTA. Nhập URL file firmware trên máy chủ <b>của bạn</b> (máy chủ cần gửi header x-MD5 để ECU tự kiểm tra).
+                <button id="otaUseServerBtn" data-live-lock class="btn" style="display:none; margin-top:4px; padding:4px 10px; font-size:11px; background-color:#0984e3; color:#fff;" onclick="useThisServerOta()">🌐 Dùng máy chủ này: <span id="otaThisServerUrl"></span></button>
+              </div>
             </div>
 
             <!-- Direct .bin Upload Box -->
@@ -956,12 +962,12 @@
   <details class="card" style="margin-bottom: 20px; font-size: 13px; line-height: 1.6; color: #ddd;">
     <summary style="cursor: pointer; font-weight: bold; color: #00adb5;">❓ Hướng dẫn an toàn &amp; ý nghĩa trạng thái</summary>
     <ul style="margin: 8px 0 0 0; padding-left: 20px;">
-      <li><b>Space</b> = DỪNG KHẨN (cắt dầu + đánh lửa; ECU tự thổi làm mát nếu máy nóng). <b>Shift+Space</b> = TẮT TOÀN BỘ (cả mô-tơ đề, KHÔNG thổi làm mát — giống nút cứng giữ 3 s; nút Tắt Bơm cũng không thổi). Máy còn nóng mà không thổi thì trang hiện cảnh báo "Máy còn nóng, chưa thổi nguội" kèm nút 🌀 Thổi làm mát. Phím hoạt động ở mọi nơi trừ khi đang gõ chữ trong ô nhập. Lệnh dừng luôn được gửi trước mọi lệnh khác và gửi lại mỗi 0,3 s tới khi ECU xác nhận; sau 5 lần không xác nhận trang báo động đỏ — dùng nút dừng cứng trên ECU / ngắt nguồn bơm.</li>
+      <li><b>Space</b> (và nhấn nút cứng trên ECU) = DỪNG KHẨN: cắt dầu + đánh lửa ngay. Máy nóng (EGT &gt; 80 °C, hoặc EGT không hợp lệ sau khi đã cấp dầu / đánh lửa) → ECU thổi làm mát bằng mô-tơ đề (đề chạy chậm được nâng lên 1300 µs) rồi tự tắt đề khi nguội / hết giờ. Máy nguội mà đề đang chạy → đề VẪN CHẠY tới khi bạn tắt (TẮT TOÀN BỘ hoặc thanh trượt đề); khi ECU tự ngắt (TRIP, mất liên kết) thì đề tự tắt sau thời gian thổi. <b>Shift+Space</b> = TẮT TOÀN BỘ (cả mô-tơ đề, KHÔNG thổi làm mát — giống nút cứng giữ 3 s; nút Tắt Bơm cũng không thổi). Máy còn nóng mà không thổi thì trang hiện cảnh báo "Máy còn nóng, chưa thổi nguội" kèm nút 🌀 Thổi làm mát. Phím hoạt động ở mọi nơi trừ khi đang gõ chữ trong ô nhập. Lệnh dừng luôn được gửi trước mọi lệnh khác và gửi lại mỗi 0,3 s tới khi ECU xác nhận; sau 5 lần không xác nhận trang báo động đỏ — dùng nút dừng cứng trên ECU / ngắt nguồn bơm.</li>
       <li>Sau mỗi lần dừng, ECU không nhận lệnh tăng dầu / đánh lửa trong 1,5 s (ESTOP_HOLD).</li>
       <li><b>Liên kết (heartbeat)</b>: trang gửi tín hiệu sống mỗi 0,5 s (kể cả khi tab ở nền). Chỉ khi ECU báo <b>LINK=ARMED</b> (chip "HB ARMED"): nếu ECU không nhận được trong thời gian LINK_TO khi động cơ đang hoạt động, ECU tự dừng khẩn (lỗi E04) — đóng tab, tải lại trang, rút USB hay treo trình duyệt đều dẫn tới dừng. Khi LINK=OFF (LINK_TO=0), LINK=IDLE hoặc firmware cũ, ECU sẽ KHÔNG tự dừng khi mất kết nối — hãy DỪNG trước khi ngắt. Hiện tại: <span id="helpLinkNow">chưa kết nối</span>. Khi động cơ hoạt động, phím F5 / Ctrl+R / Alt+← → bị chặn (không tải lại trang).</li>
       <li><b>Chốt lỗi (TRIP E02–E07)</b>: ECU tự dừng, băng đỏ ghi lý do. Chỉ xóa được bằng nút ACK khi động cơ đã dừng hẳn (LIVE=0). Lỗi phát sinh thêm trong lúc đã ngắt chỉ ghi một dòng log, không đổi băng lỗi.</li>
       <li><b>LIVE=1</b> (động cơ đang hoạt động hoặc chưa có telemetry mới): các nút cấu hình, Wi-Fi, OTA và nạp firmware bị khóa.</li>
-      <li><b>RPM</b>: số chỉ hiện khi SIG=OK (STALE = số mờ, giá trị cũ). "---" = không có RPM hợp lệ, kể cả khi tín hiệu mập mờ (AMBIG). Số màu vàng có dấu "?" = RPM chưa đáng tin (UNTRUSTED) — không phải bằng chứng động cơ đang quay; trợ lý không dùng.</li>
+      <li><b>RPM</b>: số chỉ hiện khi SIG=OK (STALE = số mờ, giá trị cũ). "---" = không có RPM hợp lệ, kể cả khi tín hiệu mập mờ (AMBIG: hai xung không đều mỗi vòng — số không bao giờ hợp lệ nhưng ECU vẫn ngắt quá tốc E06). Số màu vàng có dấu "?" = RPM chưa đáng tin (UNTRUSTED) — không phải bằng chứng động cơ đang quay; trợ lý không dùng.</li>
       <li><b>EGT LỖI</b> = cảm biến không hợp lệ, không có bảo vệ quá nhiệt; ECU ngắt (E03) nếu đang cấp dầu.</li>
       <li><b>Trợ lý khởi động</b> chỉ hiện gợi ý theo số đo hợp lệ và ngưỡng ECU báo (CONFIG_DATA); không bao giờ gửi lệnh.</li>
       <li><b>Xuất CSV cả phiên</b>: toàn bộ telemetry của phiên (tối đa 6 giờ gần nhất, kèm SIG, TRIP, LINK, PURGE, LIVE, RQ và sự kiện); ô RPM để trống khi không có RPM hợp lệ.</li>
@@ -1118,6 +1124,22 @@
         DỪNG KHẨN CẤP (Tắt Nhiên Liệu - Giữ Đề Thổi Khí [Space])</button>
       <button type="button" class="btn" style="width:100%; padding: 10px; font-size:13px; background-color: #d63031; color: white;" onclick="stopAllShutdown()">⚡
         DỪNG TOÀN BỘ (Dừng Cả Đề - ALL OFF [Shift+Space])</button>
+
+      <!-- LỆNH NÂNG CAO: một dòng lệnh firmware, chỉ khi động cơ đã dừng -->
+      <details id="advCmdBox" style="margin-top:10px; font-size:12px; color:var(--subtext);">
+        <summary style="cursor:pointer; color:#00adb5; font-weight:bold;">⌨️ Lệnh nâng cao (chỉ khi động cơ đã dừng)</summary>
+        <div style="margin:6px 0; line-height:1.5;">
+          Gõ <b>một</b> lệnh firmware rồi Enter (ASCII, tối đa 120 ký tự), vd. <code>set sdlog on</code>, <code>sdstatus</code>, <code>status</code>
+          (txmin = chỗ trống thấp nhất của bộ đệm gửi, rxdrop = số lệnh ECU bỏ do bận), <code>showcfg</code>, <code>rpmdetail on|off</code>,
+          <code>set ppr|rpmfilter|rpmedge|linktimeout …</code>, <code>esccal start</code>, <code>ota confirm force</code>.
+          Lệnh bật <code>pump</code> / <code>valve1</code> / <code>valve2</code> / <code>ign</code> / <code>starter</code> và <code>coolstop</code> KHÔNG gửi từ đây — dùng các nút điều khiển.
+          ECU vẫn là bên quyết định (từ chối thì có thông báo).
+          <b>Trong ô này phím Space gõ dấu cách, không dừng máy</b>: để dừng bấm nút 🛑 DỪNG KHẨN CẤP trên thanh dừng, hoặc nhấn Escape để rời ô rồi Space / Shift+Space.
+        </div>
+        <input type="text" id="advCmdInput" maxlength="120" autocomplete="off" spellcheck="false" placeholder="vd. sdstatus" disabled
+          style="width:100%; padding:8px 10px; background:#161b22; border:1px solid #30363d; border-radius:6px; color:#fff; font-size:13px; font-family:monospace;">
+        <div id="advCmdState" style="margin-top:4px; font-size:11px; color:#fdcb6e;">Chưa kết nối ECU.</div>
+      </details>
     </div>
 
     <!-- BẢNG CÀI ĐẶT NGƯỠNG AN TOÀN -->
@@ -1306,7 +1328,14 @@
     function frameCmd(cmd) {
       return textEnc.encode(cmd + '#' + crc8(cmd).toString(16).toUpperCase().padStart(2, '0') + '\n');
     }
-    function normCmd(c) { return String(c).trim().replace(/\s+/g, ' '); }
+    // Chuẩn hoá khoảng trắng; với "set wifi" / "set ota host|url" chỉ chuẩn hoá phần từ khoá: tên Wi-Fi, mật khẩu và URL
+    // được gửi đúng như nhập (vd. mật khẩu có 2 dấu cách liền nhau). CRC tính trên đúng chuỗi được gửi.
+    function normCmd(c) {
+      const s = String(c).trim();
+      const m = /^(set\s+(?:wifi|ota\s+(?:host|url)))(?:\s+([\s\S]*))?$/i.exec(s);
+      if (m) return m[1].replace(/\s+/g, ' ') + (m[2] ? ' ' + m[2] : '');
+      return s.replace(/\s+/g, ' ');
+    }
     function isStopCmd(c) { return STOP_CMDS.has(c.toLowerCase()); }
     function isFuelDirection(c) {
       const s = c.toLowerCase();
@@ -1620,7 +1649,47 @@
       showToast('🔒 ' + what + ': bị khóa khi động cơ đang hoạt động (LIVE=1) hoặc chưa có telemetry mới.', 'warning', 4500);
       return true;
     }
+    // Ô "Lệnh nâng cao": chỉ bật khi telemetry mới báo LIVE=0 (hoặc Demo đã dừng), không khi đang nạp firmware
+    let advCmdKey = '';
+    function advCmdBlockReason() {
+      if (isFlashingInProgess) return 'Đang nạp firmware.';
+      if (isSimMode && !port) return tele.live ? 'Động cơ (Demo) đang hoạt động (LIVE=1) — khóa.' : '';
+      if (!port || link.fatal) return 'Chưa kết nối ECU.';
+      if (!tele.fresh) return 'Chưa có telemetry mới — không biết động cơ đã dừng chưa.';
+      if (tele.live) return 'Động cơ đang hoạt động (LIVE=1) — khóa.';
+      return '';
+    }
+    function updateAdvCmd() {
+      const why = advCmdBlockReason();
+      if (why === advCmdKey) return;
+      advCmdKey = why;
+      const el = $('advCmdInput');
+      el.disabled = !!why;
+      el.title = why || 'Gõ lệnh rồi Enter; Escape = rời ô';
+      $('advCmdState').textContent = why || 'Sẵn sàng (động cơ đã dừng). Enter = gửi, Escape = rời ô.';
+      $('advCmdState').style.color = why ? '#fdcb6e' : '#00ff87';
+      if (why && document.activeElement === el) el.blur();
+    }
+    const ADV_BLOCKED = /^(pump|valve1|valve2|ign|starter)\b(?! off$)|^coolstop$/;
+    function submitAdvCmd() {
+      const el = $('advCmdInput');
+      const why = advCmdBlockReason();
+      if (why) { showToast('Lệnh nâng cao bị khóa: ' + why, 'warning', 4000); return; }
+      const text = el.value.replace(/[\r\n]+/g, ' ').trim();
+      if (!text) return;
+      if (text.length > 120 || !/^[\x20-\x7e]+$/.test(text)) { showToast('Lệnh nâng cao: chỉ ký tự ASCII, tối đa 120 ký tự — KHÔNG gửi.', 'warning', 5000); return; }
+      const lc = normCmd(text).toLowerCase();
+      if (ADV_BLOCKED.test(lc)) {
+        showToast('"' + lc.slice(0, 40) + '" KHÔNG gửi từ ô lệnh nâng cao — dùng các nút điều khiển (bơm, van, đánh lửa, đề, thổi làm mát).', 'warning', 5000);
+        return;
+      }
+      el.value = '';
+      if (lc === 'estop') { stopEmergencyPurge(); return; }
+      if (ALLOFF_LIKE.has(lc)) { issueStop(lc); return; }
+      sendCmd(text);
+    }
     function applyLiveLock() {
+      updateAdvCmd();
       const locked = engineMaybeLive();
       const key = locked + '|' + isFlashingInProgess;
       if (key === lastLiveLockKey) return;
@@ -1639,6 +1708,14 @@
       updateTripBanner();
     }
 
+    // Thả file ra ngoài ô chọn file: không để trình duyệt mở file đó trong tab (rời trang khi đang điều khiển ECU)
+    function isFileInputTarget(t) { return !!(t && t.tagName === 'INPUT' && t.type === 'file'); }
+    window.addEventListener('dragover', (e) => {
+      if (isFileInputTarget(e.target)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    });
+    window.addEventListener('drop', (e) => { if (!isFileInputTarget(e.target)) e.preventDefault(); });
     window.addEventListener('beforeunload', (e) => {
       if ((port && engineMaybeLive()) || isFlashingInProgess) { e.preventDefault(); e.returnValue = ''; return ''; }
     });
@@ -1711,7 +1788,7 @@
 
     const TRIP_TEXT = {
       E02: 'QUÁ NHIỆT: EGT/PEGT vượt ngưỡng — ECU đã cắt nhiên liệu và đánh lửa.',
-      E03: 'CẢM BIẾN EGT KHÔNG HỢP LỆ khi đang cấp nhiên liệu (liên tục ≥ 1 s, hoặc chập chờn hơn nửa thời gian trong ~3 s) — ECU đã dừng khẩn cấp.',
+      E03: 'CẢM BIẾN EGT KHÔNG HỢP LỆ khi đang cấp nhiên liệu (liên tục ≥ 1 s, chập chờn hơn nửa thời gian trong ~3 s, hoặc không có mẫu EGT nào được xác nhận trong 1,8 s) — ECU đã dừng khẩn cấp.',
       E04: 'MẤT LIÊN KẾT VỚI DASHBOARD (không nhận heartbeat) — ECU đã dừng khẩn cấp.',
       E05: 'VÒNG LẶP ĐIỀU KHIỂN BỊ TREO — bộ giám sát đã ép mọi đầu ra về trạng thái an toàn.',
       E06: 'QUÁ TỐC ĐỘ: RPM vượt giới hạn — ECU đã dừng khẩn cấp.',
@@ -1841,7 +1918,8 @@
       simTick: 0,
       trip: '',
       purge: false,
-      holdUntil: 0
+      holdUntil: 0,
+      e02Votes: 0      // E02 như firmware: mẫu hiện tại vượt VÀ ít nhất 2 trong 3 mẫu gần nhất vượt
     };
 
     document.getElementById('simBtn').addEventListener('click', () => {
@@ -1874,6 +1952,7 @@
         simState.simTick = 0;
         simState.trip = '';
         simState.purge = false;
+        simState.e02Votes = 0;
         simState.holdUntil = 0;
 
         startSimulation();
@@ -1917,7 +1996,7 @@
       return 'EV:A04';
     }
     function simConfigLine() {
-      return `CONFIG_DATA|START_SET=1200 | PUMP_SET=1200 | START_STEP=10 | PUMP_STEP=10 | PEGT_MAX=${simState.pegtMax || DEFAULT_SAFETY_SETTINGS.pegtMax} | EGT_MAX=${simState.egtMax || DEFAULT_SAFETY_SETTINGS.egtMax} | MAX_RPM=${simState.maxRpm || DEFAULT_SAFETY_SETTINGS.maxRpm} | WIFI_SSID= | OTA_URL= | PPR=1 | RPM_FILTER=60 | RPM_EDGE=RISING | LINK_TO=3000 | PROTO=2 | BUILD=00000000`;
+      return `CONFIG_DATA|START_SET=1200 | PUMP_SET=1200 | START_STEP=10 | PUMP_STEP=10 | PEGT_MAX=${simState.pegtMax || DEFAULT_SAFETY_SETTINGS.pegtMax} | EGT_MAX=${simState.egtMax || DEFAULT_SAFETY_SETTINGS.egtMax} | MAX_RPM=${simState.maxRpm || DEFAULT_SAFETY_SETTINGS.maxRpm} | WIFI_SSID= | OTA_URL= | PPR=1 | RPM_FILTER=40 | RPM_EDGE=RISING | LINK_TO=3000 | PROTO=2 | BUILD=00000000`;
     }
     // Lệnh firmware từ chối khi động cơ đang hoạt động (ERR:REFUSED|ENGINE_LIVE|<lệnh>)
     const SIM_LIVE_REFUSED = /^(savecfg|loadcfg|set wifi|wifi scan|ota check|set ota check|ota confirm|set ota confirm|set ota on|set ota host|set ota url|set sdlog|set rpmfilter|set rpmedge|set ppr|esccal start)\b/;
@@ -2185,7 +2264,10 @@
         let activeEgtMax = simState.egtMax || DEFAULT_SAFETY_SETTINGS.egtMax;
         let activeMaxRpm = simState.maxRpm || DEFAULT_SAFETY_SETTINGS.maxRpm;
 
-        if (!simState.trip && fuelFlow > 0 && (quantizedEgt > activeEgtMax || (quantizedEgt > 100 && parseFloat(pEgtVal) > activePegtMax))) {
+        const e02Over = quantizedEgt > activeEgtMax || (quantizedEgt > 100 && parseFloat(pEgtVal) > activePegtMax);
+        simState.e02Votes = ((simState.e02Votes << 1) | (e02Over ? 1 : 0)) & 7;
+        const e02N = (simState.e02Votes & 1) + ((simState.e02Votes >> 1) & 1) + ((simState.e02Votes >> 2) & 1);
+        if (!simState.trip && fuelFlow > 0 && e02Over && e02N >= 2) {
           simState.trip = 'E02';
           simEmit(`ERR:E02|PEGT=${pEgtVal}|EGT=${quantizedEgt.toFixed(1)}`);
           simEmit(simEmergencyStop());
@@ -2227,6 +2309,14 @@
         if (e.key === 'Enter') { e.preventDefault(); finishAdminTokenAsk(true); }
         else if (e.key === 'Escape') { e.preventDefault(); finishAdminTokenAsk(false); }
       });
+      $('advCmdInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.target.blur(); return; }
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (e.repeat) return;                       // giữ phím Enter không gửi lặp
+        submitAdvCmd();
+      });
+      updateAdvCmd();
       const bar = $('safetyBar');
       const bstack = $('bannerStack');
       const setBarH = () => {
@@ -2617,8 +2707,14 @@
         return 'ArduinoOTA (nạp qua mạng LAN) không có trong bản firmware này — chỉ bản build thử nghiệm (ECU_ENABLE_ARDUINO_OTA=1) mới có. ' +
           'Cập nhật qua Wi-Fi dùng HTTP OTA: "Kiểm Tra Bản Mới" rồi xác nhận.';
       if (c.startsWith('ota confirm')) {
-        if (reason === 'EGT_INVALID') return 'cảm biến EGT không hợp lệ — ECU không xác nhận được động cơ đã nguội nên chưa cho cập nhật OTA.';
+        if (reason === 'EGT_INVALID') return 'cảm biến EGT không hợp lệ — ECU không xác nhận được động cơ đã nguội nên chưa cho cập nhật OTA.' +
+          ' Nếu chắc chắn động cơ đã dừng hẳn và nguội (cặp nhiệt rút ra / hỏng): bấm nút cập nhật lần nữa — trang hỏi xác nhận rồi gửi "ota confirm force" (bỏ qua kiểm tra EGT).';
         if (reason === 'ENGINE_HOT') return 'động cơ còn nóng (EGT > 100 °C) — chờ nguội rồi kiểm tra lại (bản chờ xác nhận tự hủy sau 30 s).';
+      }
+      if (c.startsWith('ota check')) {
+        if (reason === 'EGT_INVALID') return 'cảm biến EGT không hợp lệ — ECU không xác nhận được động cơ đã nguội nên chưa kiểm tra OTA (kiểm tra làm ECU bận vài giây).' +
+          ' Nếu chắc chắn động cơ đã dừng hẳn và nguội (cặp nhiệt rút ra / hỏng): bấm "Kiểm Tra Bản Mới" lần nữa — trang hỏi xác nhận rồi gửi "ota check force" (bỏ qua kiểm tra EGT).';
+        if (reason === 'ENGINE_HOT') return 'động cơ còn nóng (EGT > 100 °C) — chờ nguội (EGT ≤ 100 °C) rồi bấm "Kiểm Tra Bản Mới" lại.';
       }
       if (reason === 'RANGE' && /^set ota (host|url)/.test(c)) return 'URL OTA quá dài (tối đa ' + OTA_URL_MAX + ' ký tự).';
       return REFUSE_TEXT[reason] || ('lý do ' + reason + '.');
@@ -2633,6 +2729,11 @@
       recentRefusals.push({ t: performance.now(), reason, kw: cmd.toLowerCase().split(' ')[0] });
       if (recentRefusals.length > 20) recentRefusals.shift();
       if (reason === 'NO_ROTATION') lastNoRotAt = performance.now();
+      if (reason === 'EGT_INVALID' && /^ota (check|confirm)/i.test(cmd)) {
+        const kind = /^ota check/i.test(cmd) ? 'check' : 'confirm';
+        otaForce[kind] = performance.now();
+        if (kind === 'confirm' && /^PENDING/i.test($('otaVal').textContent)) { otaPrompt.dismissed = false; setOtaPendingText(); }
+      }
       showToast('ECU TỪ CHỐI "' + cmd + '": ' + refuseText(reason, cmd), 'warning', 6000);
       playBeepWarning();
       if (cfgVerify && /^set /i.test(cmd)) { cfgVerify = null; showToast('Ngưỡng an toàn KHÔNG được ECU chấp nhận — giá trị trong ô là của ECU sau khi đọc lại.', 'danger', 6000); requestEcuConfig(false); }
@@ -2660,20 +2761,38 @@
       }
     }
 
+    // SD= trong telemetry: OK = đang ghi; OFF = đã tắt bằng "set sdlog off"; - = không có thẻ / chưa chạy / lỗi ghi / vừa mất dòng
+    const SD_STATE_TEXT = {
+      OK: ['OK', 'Đang ghi log lên thẻ SD'],
+      OFF: ['TẮT (set sdlog off)', 'Ghi log SD đang tắt theo lệnh "set sdlog off" — bật lại: "set sdlog on" (Lệnh nâng cao).'],
+      '-': ['KHÔNG GHI', 'Không ghi log SD: không có thẻ, logger chưa chạy, lỗi ghi thẻ hoặc vừa mất dòng log (2 s gần nhất). Xem "sdstatus" (Lệnh nâng cao); cắm thẻ rồi "set sdlog on" hoặc khởi động lại ECU.']
+    };
+    const WIFI_TIMEOUT_TEXT = 'ECU không kết nối được Wi-Fi trong thời gian chờ và đã ngừng thử lại — kiểm tra tên / mật khẩu / router 2,4 GHz rồi "Lưu & Kết Nối Wi-Fi" lần nữa.';
+    let wifiTimedOut = false;
+    // Mã lỗi sau "EV:OTA_ERR|" (bộ mã cố định của firmware); HTTP_<mã> xử lý riêng; mã lạ hiện nguyên văn ("Lỗi OTA: <mã>")
     const OTA_ERR_TEXT = {
       REDIRECT: 'URL OTA đang bị chặn bởi trang đăng nhập — cần rule bypass cho /firmware.bin',
-      NOT_FIRMWARE: 'URL OTA trả về trang web, không phải file firmware (.bin).',
+      NOT_FIRMWARE: 'server trả về thứ không phải file firmware ESP32 (trang web, file sai loại hoặc cho chip / flash khác) — không cập nhật, firmware đang chạy không đổi.',
       NO_WIFI: 'ECU chưa kết nối Wi-Fi — chưa kiểm tra / cập nhật được.',
-      NO_URL: 'ECU chưa có URL OTA — nhập URL rồi bấm Kiểm Tra Bản Mới.',
+      NO_URL: 'ECU chưa có URL OTA — nhập URL file firmware trên máy chủ CỦA BẠN (máy chủ cần gửi header x-MD5 để ECU tự kiểm tra).',
       BAD_URL: 'URL OTA không hợp lệ (phải bắt đầu bằng https:// hoặc http://).',
       BAD_MD5: 'server gửi MD5 (x-MD5) không hợp lệ — không cập nhật.',
       NO_SIZE: 'server không báo kích thước file — không cập nhật.',
-      TOO_BIG: 'file firmware lớn hơn vùng OTA của ECU — không cập nhật.',
-      NETWORK: 'lỗi mạng khi kết nối server OTA — firmware đang chạy không đổi.',
+      TOO_BIG: 'file firmware lớn hơn vùng OTA của ECU (không đủ chỗ) — không cập nhật, firmware đang chạy không đổi.',
+      NETWORK: 'lỗi mạng: không kết nối được server OTA hoặc tải file bị ngắt / server ngừng gửi — firmware đang chạy không đổi.',
       HTTP_CODE: 'server trả mã HTTP không mong đợi — firmware đang chạy không đổi.',
       MD5_MISMATCH: 'file tải về sai MD5 — firmware đang chạy không đổi.',
-      FLASH: 'lỗi ghi flash khi cập nhật — firmware đang chạy không đổi.'
+      FLASH: 'lỗi ghi / xóa / đọc / kích hoạt bộ nhớ flash của ECU — firmware đang chạy không đổi; nếu lặp lại hãy nạp qua USB.',
+      NO_MD5: 'server không gửi mã kiểm tra (x-MD5) - không thể xác minh file (có thể là bản CŨ hơn) — ECU không cập nhật, firmware đang chạy không đổi.',
+      CHANGED: 'file trên server đã đổi so với lúc kiểm tra - bấm kiểm tra lại (Kiểm Tra Bản Mới) — chưa cập nhật gì, firmware đang chạy không đổi.'
     };
+    function otaErrText(token) {
+      const t = String(token || '').trim().toUpperCase().slice(0, 32);
+      const hm = /^HTTP_(\d{3})$/.exec(t);
+      if (OTA_ERR_TEXT[t]) return 'OTA: ' + OTA_ERR_TEXT[t] + (t === 'NO_URL' && thisServerOtaUrl() ? ' Hoặc bấm "Dùng máy chủ này" trong 📶 Cấu Hình Wi-Fi & OTA.' : '');
+      if (hm) return 'OTA: server trả mã HTTP ' + hm[1] + (hm[1] === '404' ? ' (không có file ở URL này)' : hm[1] === '403' ? ' (server từ chối truy cập)' : '') + ' — không cập nhật, firmware đang chạy không đổi.';
+      return 'Lỗi OTA: ' + (t || 'không rõ') + ' (mã lạ từ ECU) — xem dòng "HTTP OTA:" trong console.';
+    }
     const RPM_UNTRUSTED_TEXT = 'RPM chưa đáng tin (không tăng lên từ tốc độ thấp / không giảm khi dừng)';
     const RPM_AMBIG_TEXT = 'Tín hiệu RPM mập mờ (xung đôi) - chưa dùng được';
     let lastW08ToastAt = -1e9;
@@ -2681,10 +2800,30 @@
     const w07 = { phase: 0, fuel: false, seenPhase: -1, toastPhase: -1, toastAt: -1e9 };   // phase: đợt cấp dầu (theo telemetry)
     function w07Chip() { return w07.fuel && w07.seenPhase === w07.phase && !tele.rpmTrusted; }
     let lastNoiseToastAt = 0;
+    let pairNoted = false;
     function handleEventCode(line) {
       const m = /^(ERR:E\d\d|EV:[A-Z0-9_]+)/.exec(line);
       if (!m) {
-        if (/^-> \[RX (NOISE|STALE|OVERFLOW) DROPPED\]/.test(line)) {
+        if (/^WIFI: connect timeout/.test(line)) {
+          wifiTimedOut = true;
+          showToast('Wi-Fi: ' + WIFI_TIMEOUT_TEXT, 'warning', 7000);
+        } else if (/^-> \[BUTTON\]/.test(line)) {
+          showToast('Nút DỪNG cứng trên ECU vừa được nhấn: DỪNG KHẨN (cắt dầu + đánh lửa, thổi làm mát nếu máy nóng). Giữ 3 s = TẮT TOÀN BỘ kể cả đề, KHÔNG thổi làm mát.', 'warning', 7000);
+        } else if (/^-> WARNING: engine may be hot/.test(line)) {
+          const em = /EGT=([0-9.]+|ERR)/.exec(line);
+          showToast('ECU CẢNH BÁO: máy có thể còn nóng (' + (em && em[1] !== 'ERR' ? 'EGT ' + em[1] + ' °C' : 'EGT không hợp lệ') +
+            ') và KHÔNG có gì đang thổi nguội — bấm "🌀 Thổi làm mát" (hoặc DỪNG KHẨN CẤP) để mô-tơ đề thổi buồng đốt.', 'danger', 9000);
+          playBeepWarning();
+        } else if (/^HTTP OTA: SUCCESS/.test(line)) {
+          const md = /\(MD5 ([0-9a-fA-F]{32})\)/.exec(line);
+          showToast(md ? '✅ OTA: firmware mới đã ghi và kiểm tra đúng MD5 (' + md[1].slice(0, 8) + '…) — ECU đang khởi động lại.'
+            : '✅ OTA: firmware mới đã ghi (chỉ kiểm tra cấu trúc file — server không gửi MD5) — ECU đang khởi động lại.', 'info', 8000);
+        } else if (/^RPM_DETAIL=.* shape=PAIR\b/.test(line)) {
+          if (!pairNoted) { pairNoted = true; logConsole('ℹ️ rpmdetail shape=PAIR: hai xung không đều mỗi vòng — RPM không bao giờ hợp lệ (RNOISE=AMBIG), ECU vẫn ngắt quá tốc (E06) theo giá trị cặp xung. Kiểm tra PPR / cảm biến.'); }
+        } else if (/\| BUILD=[^|]*\| txmin=\d+ \| rxdrop=[1-9]/.test(line)) {
+          const rm = /rxdrop=(\d+)/.exec(line), tm = /txmin=(\d+)/.exec(line);
+          logConsole('ℹ️ status: ECU đã không thực hiện ' + rm[1] + ' dòng lệnh từ lúc khởi động vì cổng serial bận (rxdrop); txmin=' + (tm ? tm[1] : '?') + ' = chỗ trống thấp nhất của bộ đệm gửi (byte).');
+        } else if (/^-> \[RX (NOISE|STALE|OVERFLOW) DROPPED\]|^-> \[RX DROPPED\] \d+/.test(line)) {
           const n = performance.now();
           if (n - lastNoiseToastAt > 3000) { lastNoiseToastAt = n; showToast('ECU bỏ một dòng lệnh (nhiễu / CRC sai / quá cũ): ' + line.slice(0, 80), 'warning', 4000); }
         } else if (/^ERR(OR)?\b/.test(line)) {
@@ -2703,15 +2842,18 @@
         type = (e === 'E01') ? 'warning' : 'danger';
         if (e === 'E06') noteE06(d);
         msg = (e === 'E01') ? 'CẢNH BÁO AN TOÀN (E01): Cả 2 van nhiên liệu (V1 & V2) đều đang ĐÓNG! Mở ít nhất 1 van trước khi bật Bơm.'
-                            : ('LỖI ' + e + ': ' + (TRIP_TEXT[e] || 'ECU báo lỗi.') + (parts.length > 1 ? ' [' + parts.slice(1).join(' | ') + ']' : '') + (e === 'E06' ? e06Hint() : ''));
+                            : ('LỖI ' + e + ': ' + (TRIP_TEXT[e] || 'ECU báo lỗi.') + (parts.length > 1 ? ' [' + parts.slice(1).join(' | ') + ']' : '') + (e === 'E06' ? e06Hint() : '') +
+                               (e === 'E03' && d.FAULT === 'UNCONFIRMED' ? ' FAULT=UNCONFIRMED: số đo EGT có nhưng không mẫu nào được xác nhận trong 1,8 s (đọc chập chờn, cặp nhiệt / dây / nhiễu) — kiểm tra cặp nhiệt trước khi chạy lại.' : ''));
       } else {
         switch (code) {
           case 'EV:A01': { const h = hotHint(); msg = 'TỰ ĐỘNG KHÓA: Đã Tắt Bơm -> Tự động đóng cả 2 Van nhiên liệu (V1 & V2).' + h; if (h) type = 'warning'; break; }
           case 'EV:A02': { const h = hotHint(); msg = 'TỰ ĐỘNG KHÓA: Đã đóng cả 2 Van -> Tự động ngắt Bơm nhiên liệu.' + h; if (h) type = 'warning'; break; }
           case 'EV:A03':
             type = 'warning';
-            if (d.EGT !== undefined) msg = 'ĐÃ DỪNG KHẨN CẤP — ECU đang thổi làm mát buồng đốt bằng mô-tơ đề (EGT ' + d.EGT + ' °C).';
-            else if (d.START !== undefined) msg = 'ĐÃ DỪNG KHẨN CẤP — giữ mô-tơ đề đang chạy (' + d.START + ' µs) để thổi làm mát.';
+            if (d.EGT !== undefined && !isFinite(parseFloat(d.EGT))) msg = 'ĐÃ DỪNG KHẨN CẤP — EGT không hợp lệ - thổi làm mát để an toàn (mô-tơ đề thổi buồng đốt, tự tắt khi xong / hết giờ).';
+            else if (d.EGT !== undefined) msg = 'ĐÃ DỪNG KHẨN CẤP — ECU đang thổi làm mát buồng đốt bằng mô-tơ đề (EGT ' + String(d.EGT).slice(0, 8) + ' °C).';
+            else if (d.START !== undefined) msg = 'ĐÃ DỪNG KHẨN CẤP — đã cắt dầu + đánh lửa; mô-tơ đề vẫn chạy (' + String(d.START).slice(0, 6) + ' µs). ' +
+              'Máy nóng hoặc ECU tự ngắt (TRIP, mất liên kết): ECU thổi làm mát và tự tắt đề khi xong (PURGE=1). Máy nguội và bạn tự dừng: đề chạy tiếp tới khi bạn tắt (PURGE=0).';
             else msg = 'ĐÃ DỪNG KHẨN CẤP (ECU báo A03).';
             break;
           case 'EV:A04': msg = 'Đã dừng — máy nguội, không cần thổi làm mát'; break;
@@ -2765,16 +2907,20 @@
             return;
           case 'EV:OTA_NEW_VER':
             type = 'warning';
-            msg = '🚀 PHÁT HIỆN FIRMWARE MỚI TỪ SERVER! Xác nhận cập nhật trong 30 giây (chỉ khi động cơ đã dừng)' +
-              ((parts[1] || '').trim() === 'UNVERIFIED' ? ' — CHÚ Ý: server không gửi MD5, không kiểm chứng được file.' : '.');
+            otaPrompt.kind = (parts[1] || '').trim() === 'UNVERIFIED' ? 'unverified' : 'verified';
+            otaPrompt.dismissed = false;
+            setOtaPendingText();
+            msg = otaPrompt.kind === 'unverified'
+              ? '⚠️ Server có file firmware CHƯA XÁC MINH (không gửi mã kiểm tra x-MD5): ECU không biết file này khác / mới hơn bản đang chạy hay không — CÓ THỂ LÀ BẢN CŨ HƠN. Chỉ xác nhận (trong 30 giây) nếu chắc chắn đó là bản bạn muốn nạp.'
+              : '📶 Server có file firmware KHÁC bản ECU đang chạy (đã kiểm MD5; ECU không biết mới hơn hay cũ hơn). Xác nhận cập nhật trong 30 giây nếu đó là bản bạn vừa tải lên (chỉ khi động cơ đã dừng).';
             break;
           case 'EV:OTA_NO_NEW_VER': msg = 'Đã kiểm tra: firmware trên server giống bản ECU đang chạy — không có bản mới.'; break;
           case 'EV:OTA_CANCELED': msg = 'Cập nhật OTA đã hủy (quá 30 s, người dùng hủy, hoặc URL OTA vừa đổi).'; break;
           case 'EV:OTA_ERR': {
             const why = (parts[1] || '').trim().toUpperCase();
-            const hm = /^HTTP_(\d{3})$/.exec(why);
             type = 'warning';
-            msg = 'OTA: ' + (OTA_ERR_TEXT[why] || (hm ? 'server trả mã HTTP ' + hm[1] + '.' : 'lỗi ' + (why.slice(0, 24) || 'không rõ') + '.'));
+            msg = otaErrText(why);
+            if (why === 'NO_URL') showOtaNoUrl(true);
             break;
           }
           default: break;
@@ -3087,7 +3233,43 @@
       checkFlashedBuild(build);
     }
     let ecuBuildId = '', serverFwMd5 = '';
-    const otaPrompt = { dismissed: false, toasted: false };   // hộp thoại OTA PENDING: đã bấm Hủy/Xác nhận trong đợt này?
+    const otaPrompt = { dismissed: false, toasted: false, kind: '' };   // hộp thoại OTA PENDING: đã bấm Hủy/Xác nhận trong đợt này? kind: verified|unverified|'' (chưa thấy kết quả kiểm tra)
+    const OTA_PENDING_TEXT = {
+      verified: ['ECU BÁO SERVER CÓ FIRMWARE KHÁC BẢN ĐANG CHẠY', 'Server có file firmware KHÁC bản ECU đang chạy (đã kiểm MD5). ECU không biết file đó mới hơn hay cũ hơn — chỉ cập nhật nếu đó là bản bạn vừa tải lên.'],
+      unverified: ['⚠️ FILE FIRMWARE CHƯA XÁC MINH', 'Server không gửi mã kiểm tra (x-MD5): ECU không biết file này có khác / mới hơn bản đang chạy hay không — CÓ THỂ LÀ BẢN CŨ HƠN. Chỉ cập nhật nếu bạn chắc chắn file trên server là bản bạn muốn nạp.'],
+      '': ['ECU BÁO CÓ FILE FIRMWARE CHỜ XÁC NHẬN', 'Trang không thấy kết quả kiểm tra của lần này nên không biết file đã được xác minh MD5 hay chưa — có thể là bản CŨ hơn. Chỉ cập nhật nếu bạn vừa tải đúng file lên máy chủ; không chắc thì Hủy rồi bấm "Kiểm Tra Bản Mới".']
+    };
+    function setOtaPendingText() {
+      const t = OTA_PENDING_TEXT[otaPrompt.kind] || OTA_PENDING_TEXT[''];
+      $('otaPendingTitle').textContent = t[0];
+      $('otaPendingTitle').style.color = otaPrompt.kind === 'verified' ? '#74b9ff' : '#fdcb6e';
+      $('otaPendingText').textContent = t[1];
+      const force = otaForceOffered('confirm');
+      $('otaConfirmBtn').textContent = force ? '⚠️ Cập nhật dù EGT không hợp lệ (ota confirm force)' : '✅ Cập Nhật Firmware Ngay';
+    }
+    // "ota check|confirm force" (firmware: bỏ qua kiểm tra EGT, không bao giờ bỏ qua kiểm tra LIVE). Trang chỉ đề nghị sau khi
+    // ECU vừa từ chối vì EGT KHÔNG HỢP LỆ (cặp nhiệt rút ra / hỏng) và telemetry vẫn báo EGT không hợp lệ; luôn cần bấm 2 lần.
+    // Không đề nghị khi ECU báo ENGINE_HOT (EGT hợp lệ > 100 °C): chờ máy nguội.
+    const OTA_FORCE_WIN_MS = 60000;
+    const otaForce = { check: -1e9, confirm: -1e9 };
+    function otaForceOffered(kind) { return performance.now() - otaForce[kind] < OTA_FORCE_WIN_MS && tele.fresh && !tele.egtOk; }
+    const OTA_FORCE_WARN = 'EGT KHÔNG HỢP LỆ: ECU không biết động cơ đã nguội chưa. Chỉ tiếp tục khi chắc chắn động cơ đã dừng hẳn và nguội (cặp nhiệt rút ra / hỏng) — ECU sẽ bận vài giây (kiểm tra) hoặc tắt mọi đầu ra rồi khởi động lại (cập nhật), không thổi làm mát được trong lúc đó';
+    function thisServerOtaUrl() { return /^https?:$/.test(location.protocol) && location.host ? location.origin + '/firmware.bin' : ''; }
+    function showOtaNoUrl(on) {
+      const u = thisServerOtaUrl();
+      $('otaNoUrlBox').style.display = on ? 'block' : 'none';
+      $('otaUseServerBtn').style.display = on && u && u.length <= OTA_URL_MAX ? '' : 'none';
+      $('otaThisServerUrl').textContent = u;
+    }
+    // URL trống (ECU mới): chỉ gửi khi người vận hành bấm nút; URL = máy chủ đang phục vụ trang này (/firmware.bin có x-MD5)
+    function useThisServerOta() {
+      if (liveGuard('Đặt URL OTA')) return;
+      const u = thisServerOtaUrl();
+      if (!u || u.length > OTA_URL_MAX) { showToast('Trang không được mở từ máy chủ web (http/https) — hãy nhập URL máy chủ của bạn.', 'warning', 5000); return; }
+      $('otaHostInput').value = u;
+      sendOtaHost(u);
+      showToast('Đã gửi URL OTA "' + u + '" tới ECU. Bấm "Kiểm Tra Bản Mới" để kiểm tra.', 'info', 5000);
+    }
     function updateBuildMatch() {
       const el = $('buildMatch');
       if (!ecuBuildId || !serverFwMd5 || /^0+$/.test(ecuBuildId)) { el.textContent = ''; return; }
@@ -3171,6 +3353,7 @@
       if (d.RNOISE !== undefined) {
         const nEl = $('rpmNoise');
         nEl.textContent = d.RNOISE;
+        nEl.title = ambig ? 'AMBIG: hai xung không đều mỗi vòng (hoặc rung cạnh xung) — số RPM không bao giờ hợp lệ, nhưng ECU vẫn ngắt quá tốc (E06) theo giá trị của cặp xung. Kiểm tra PPR, cảm biến và mạch RPM.' : '';
         nEl.style.color = (rnoise === 'CLEAN') ? '' : (rnoise === 'WARN') ? '#fdcb6e' : '#ff7675';
       }
       if (d.SIG !== undefined) {
@@ -3183,7 +3366,9 @@
       if (d.LOOP !== undefined) $('loopVal').textContent = d.LOOP;
       if (d.SD !== undefined) {
         const sdEl = $('sdStatus');
-        sdEl.textContent = d.SD;
+        const sdT = SD_STATE_TEXT[d.SD];
+        sdEl.textContent = sdT ? sdT[0] : d.SD;
+        sdEl.title = sdT ? sdT[1] : '';
         sdEl.style.color = (d.SD === "OK") ? "#00ff87" : "#ff7675";
       }
 
@@ -3246,12 +3431,16 @@
             otaPendingModal.style.display = 'none';
             if (!otaPrompt.toasted) {
               otaPrompt.toasted = true;
-              showToast(`📶 ECU báo có bản firmware OTA mới (chờ xác nhận ${sec}s) — không hiện hộp thoại vì động cơ đang hoạt động; ECU tự hủy khi hết giờ.`, 'warning', 8000);
+              showToast(`📶 ECU báo server có file firmware OTA khác bản đang chạy (chờ xác nhận ${sec}s) — không hiện hộp thoại vì động cơ đang hoạt động; ECU tự hủy khi hết giờ.`, 'warning', 8000);
             }
-          } else otaPendingModal.style.display = 'flex';
+          } else {
+            if (otaPendingModal.style.display !== 'flex') setOtaPendingText();
+            otaPendingModal.style.display = 'flex';
+          }
         } else {
           otaPrompt.dismissed = false;
           otaPrompt.toasted = false;
+          otaPrompt.kind = '';
           otaPendingModal.style.display = 'none';
           otaEl.textContent = otaVal;
           if (otaVal === "READY") otaEl.style.color = "#00ff87";
@@ -3263,11 +3452,15 @@
       if (d.WIFI !== undefined) {
         const wifiVal = d.WIFI;
         const wifiEl = $('wifiVal');
-        wifiEl.textContent = wifiVal;
+        if (wifiVal !== 'OFF') wifiTimedOut = false;
+        // OFF sau "WIFI: connect timeout": ECU đã thôi thử kết nối (không tự thử lại)
+        const wifiTxt = wifiVal === 'OFF' ? (wifiTimedOut ? 'KHÔNG KẾT NỐI ĐƯỢC' : 'TẮT') : wifiVal === 'CONNECTING' ? 'ĐANG KẾT NỐI…' : wifiVal;
+        wifiEl.textContent = wifiTxt;
+        $('wifiBadge').title = wifiVal === 'OFF' && wifiTimedOut ? WIFI_TIMEOUT_TEXT : 'Địa chỉ IP Wi-Fi ESP32 (TẮT = chưa cấu hình / đã tắt Wi-Fi)';
         if (wifiVal !== "OFF" && wifiVal !== "CONNECTING") wifiEl.style.color = "#00ff87";
         else if (wifiVal === "CONNECTING") wifiEl.style.color = "#ffbe76";
-        else wifiEl.style.color = "#fdcb6e";
-        $('wifiModalStatus').textContent = wifiVal;
+        else wifiEl.style.color = wifiTimedOut ? "#ff7675" : "#fdcb6e";
+        $('wifiModalStatus').textContent = wifiTxt;
       }
 
       if (!sim) { checkBootFirstTele(); noteKept(); }
@@ -3289,8 +3482,17 @@
     }
 
     let cfgVerify = null;   // ngưỡng vừa gửi, chờ CONFIG_DATA xác nhận
+    // Chỉ dòng CONFIG_DATA đầy đủ (đủ mọi khoá firmware gửi, kể cả PROTO=2) mới được đưa vào các ô cấu hình / ngưỡng an toàn
+    // và dòng "ECU đã xác nhận"; dòng thiếu khoá chỉ hiện trong console.
+    const CFG_KEYS = ['START_SET', 'PUMP_SET', 'START_STEP', 'PUMP_STEP', 'PEGT_MAX', 'EGT_MAX', 'MAX_RPM', 'WIFI_SSID', 'OTA_URL', 'PPR', 'RPM_FILTER', 'RPM_EDGE', 'LINK_TO', 'PROTO', 'BUILD'];
     function parseEcuConfig(line, sim) {
       const d = parseKv(line);
+      const missing = CFG_KEYS.filter(k => d[k] === undefined);
+      if (missing.length || !(parseInt(d.PROTO, 10) >= 2)) {
+        logConsole('⚠️ CONFIG_DATA không đầy đủ (' + (missing.length ? 'thiếu ' + missing.slice(0, 6).join(', ') + (missing.length > 6 ? '…' : '') : 'PROTO khác 2') +
+          ') — chỉ hiện trong console, KHÔNG đưa vào ô cấu hình.');
+        return;
+      }
       const setNum = (id, v, isFloat) => { const n = isFloat ? parseFloat(v) : parseInt(v, 10); if (v !== undefined && isFinite(n)) $(id).value = n; };
       setNum('starterCustomVal', d.START_SET);
       setNum('pumpCustomVal', d.PUMP_SET);
@@ -3306,6 +3508,7 @@
       if (d.OTA_URL !== undefined) {
         const el = $('otaHostInput');
         if (el.dataset.dirty !== '1') el.value = d.OTA_URL;
+        showOtaNoUrl(d.OTA_URL === '' || d.OTA_URL === '-');
       }
       const extra = [];
       if (d.PPR !== undefined) extra.push('PPR=' + d.PPR);
@@ -3359,8 +3562,26 @@
       sendCmd('wifi scan');
     }
 
+    // Tên Wi-Fi trong WIFISCAN (firmware PROTO=2): byte '%', '|', ',', < 0x20 và > 0x7e được gửi dạng %XX (hex hoa).
+    // Giải mã cho hiển thị và cho lệnh "set wifi" (gửi đúng tên đã giải mã). Firmware cũ (không có PROTO=2) gửi tên thô.
+    // Trả về { name: tên để gửi (chuỗi byte), show: tên để hiển thị (UTF-8), ascii: gửi được qua "set wifi" }.
+    function decodeScanSsid(raw, encoded) {
+      const bytes = [];
+      for (let i = 0; i < raw.length; i++) {
+        const h = encoded && raw[i] === '%' ? raw.substr(i + 1, 2) : '';
+        if (/^[0-9A-Fa-f]{2}$/.test(h)) { bytes.push(parseInt(h, 16)); i += 2; }
+        else bytes.push(raw.charCodeAt(i) & 0xff);
+      }
+      const ascii = bytes.length > 0 && bytes.every(b => b >= 0x20 && b <= 0x7e);
+      const name = String.fromCharCode.apply(null, bytes);
+      let show = name;
+      if (!ascii) { try { show = new TextDecoder('utf-8').decode(new Uint8Array(bytes)); } catch (e) {} }
+      show = show.replace(/[\x00-\x1f\x7f]/g, '\ufffd');
+      return { name, show, ascii };
+    }
     function parseWifiScanResult(line) {
-      const data = line.substring("WIFISCAN:".length).trim();
+      const encoded = link.protoV2 || isSimMode;
+      const data = encoded && line.startsWith('WIFISCAN: ') ? line.substring('WIFISCAN: '.length) : line.substring("WIFISCAN:".length).trim();
       const list = document.getElementById('wifiScanList');
       const container = document.getElementById('wifiScanContainer');
       if (!list || !container) return;
@@ -3373,18 +3594,26 @@
       const items = data.split('|');
       items.forEach(item => {
         const parts = item.split(',');
-        const ssid = parts[0] ? parts[0].trim() : '';
+        const raw = parts[0] ? (encoded ? parts[0] : parts[0].trim()) : '';
+        const dec = decodeScanSsid(raw, encoded);
+        const ssid = dec.show;
         const rssi = parts[1] ? parts[1].trim() : '';
         const sec = parts[2] ? parts[2].trim() : '';
-        if (ssid) {
+        if (raw) {
           const div = document.createElement('div');
           div.style.cssText = "padding:6px 10px; background:#222; border-radius:4px; cursor:pointer; font-size:12px; display:flex; justify-content:space-between; align-items:center; border:1px solid #333; transition:0.2s;";
           div.onmouseover = () => div.style.background = '#333';
           div.onmouseout = () => div.style.background = '#222';
           div.onclick = () => {
             const ssidEl = document.getElementById('wifiSsidInput');
-            ssidEl.value = ssid;
+            if (!dec.ascii || dec.name.includes('"')) {
+              showToast('Tên Wi-Fi "' + ssid + '" có ký tự ' + (dec.ascii ? 'dấu "' : 'ngoài ASCII (chữ có dấu, ký tự điều khiển…)') +
+                ' — ECU không nhận được tên này qua lệnh set wifi. Đổi tên mạng (SSID) trên router.', 'warning', 7000);
+              return;
+            }
+            ssidEl.value = dec.name;
             ssidEl.dataset.dirty = '1';
+            ssidEl.dataset.picked = dec.name;   // tên đúng từng byte: gửi nguyên văn (không cắt khoảng trắng)
             document.getElementById('wifiPassInput').focus();
             showToast(`Đã chọn Wi-Fi: ${ssid}`, 'info', 3000);
           };
@@ -3741,18 +3970,23 @@
     function sendOtaHost(host) {
       if (/^PENDING/i.test($('otaVal').textContent)) showToast('Đổi URL OTA sẽ HỦY bản cập nhật đang chờ xác nhận (ECU báo EV:OTA_CANCELED).', 'warning', 6000);
       $('otaHostInput').dataset.dirty = '';
-      return sendCmd(`set ota host ${host}`);
+      return sendCmd(`set ota url ${host}`);
     }
     async function saveWifiConfig() {
       if (liveGuard('Lưu cấu hình Wi-Fi')) return;
       const ssidInput = document.getElementById('wifiSsidInput');
       const passInput = document.getElementById('wifiPassInput');
-      const ssid = ssidInput ? ssidInput.value.trim() : '';
+      const ssidRaw = ssidInput ? ssidInput.value : '';
+      const ssid = ssidInput && ssidInput.dataset.picked && ssidInput.dataset.picked === ssidRaw ? ssidRaw : ssidRaw.trim();
       const pass = passInput ? passInput.value.trim() : '';
       const host = otaHostToSend();
       if (host === null) return;
       if (!ssid) {
         showToast("Vui lòng nhập tên Wi-Fi (SSID).", "warning", 4000);
+        return;
+      }
+      if (!/^[\x20-\x7e]+$/.test(ssid) || !/^[\x20-\x7e]*$/.test(pass)) {
+        showToast('Tên Wi-Fi hoặc mật khẩu có ký tự ngoài ASCII (chữ có dấu…) — ECU không nhận được qua lệnh set wifi, nên KHÔNG gửi. Đổi tên / mật khẩu Wi-Fi trên router.', 'warning', 7000);
         return;
       }
       if (ssid.includes('"') || (/\s/.test(ssid) && !link.protoV2 && !isSimMode)) {
@@ -3771,9 +4005,12 @@
       if (liveGuard('Kiểm tra OTA')) return;
       const host = otaHostToSend();
       if (host === null) return;
+      const force = otaForceOffered('check');
+      if (force && needsSecondClick('otaCheckForce', OTA_FORCE_WARN)) return;
       if (host) sendOtaHost(host);
-      sendCmd('ota check');
-      showToast('🔎 Đã yêu cầu ECU kiểm tra bản firmware mới trên server (ECU cần Wi-Fi). Kết quả hiện ở thông báo tiếp theo.', 'info', 4000);
+      if (force) otaForce.check = -1e9;
+      sendCmd(force ? 'ota check force' : 'ota check');
+      showToast('🔎 Đã yêu cầu ECU kiểm tra file firmware trên server' + (force ? ' (ota check force — bỏ qua kiểm tra EGT)' : '') + ' (ECU cần Wi-Fi). Kết quả hiện ở thông báo tiếp theo.', 'info', 4000);
     }
     async function uploadBinFile() {
       const fileInput = document.getElementById('binFileInput');
@@ -3818,8 +4055,11 @@
     }
     function confirmOtaCmd() {
       if (liveGuard('Xác nhận cập nhật OTA')) return;
-      if (hotWarnOn && needsSecondClick('otaHot', HOT_FLASH_WARN)) return;
-      sendCmd('ota confirm');
+      const force = otaForceOffered('confirm');
+      if (force) { if (needsSecondClick('otaConfirmForce', OTA_FORCE_WARN)) return; }
+      else if (hotWarnOn && needsSecondClick('otaHot', HOT_FLASH_WARN)) return;
+      if (force) otaForce.confirm = -1e9;
+      sendCmd(force ? 'ota confirm force' : 'ota confirm');
       otaPrompt.dismissed = true;
       const modal = document.getElementById('otaPendingModal');
       if (modal) modal.style.display = 'none';
@@ -3908,8 +4148,11 @@
     }
 
     /* AUTO-SCROLL LOG TOGGLE LOGIC */
-    let autoScrollSerial = localStorage.getItem('autoScrollSerial') !== 'false';
-    let autoScrollTelemetry = localStorage.getItem('autoScrollTelemetry') !== 'false';
+    // localStorage có thể bị trình duyệt chặn (chặn dữ liệu trang): đọc / ghi luôn trong try/catch, mặc định = bật
+    function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+    function lsSet(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) {} }
+    let autoScrollSerial = lsGet('autoScrollSerial') !== 'false';
+    let autoScrollTelemetry = lsGet('autoScrollTelemetry') !== 'false';
 
     function initAutoScrollToggles() {
       const sToggle = document.getElementById('autoScrollSerialToggle');
@@ -3921,11 +4164,11 @@
     function toggleAutoScroll(type, enabled) {
       if (type === 'serial') {
         autoScrollSerial = enabled;
-        localStorage.setItem('autoScrollSerial', enabled);
+        lsSet('autoScrollSerial', enabled);
         showToast(enabled ? "📜 Bật tự động cuộn Serial Log" : "⏸️ Tắt tự động cuộn Serial Log", "info", 1500);
       } else if (type === 'telemetry') {
         autoScrollTelemetry = enabled;
-        localStorage.setItem('autoScrollTelemetry', enabled);
+        lsSet('autoScrollTelemetry', enabled);
         showToast(enabled ? "📜 Bật tự động cuộn Telemetry Log" : "⏸️ Tắt tự động cuộn Telemetry Log", "info", 1500);
       }
     }
@@ -4016,7 +4259,7 @@
     const SESS_STR = ['egtSt', 'sig', 'rnoise', 'trip', 'link'];
     function makeSessionRing(n) {
       const r = { n, len: 0, seq: 0, dropped: 0, wall: new Float64Array(n), tms: new Float64Array(n), flags: new Uint8Array(n),
-        ev: new Map(), pendingEv: [], strs: ['', '?'], strIdx: new Map([['', 0], ['?', 1]]) };
+        ev: new Map(), pendingEv: [], pendingDrop: 0, strs: ['', '?'], strIdx: new Map([['', 0], ['?', 1]]) };
       for (const k of SESS_NUM) r[k] = new Float32Array(n);
       for (const k of SESS_STR) r[k] = new Uint16Array(n);
       return r;
@@ -4042,7 +4285,22 @@
       else if (p.length > 1 && !/=/.test(p[1]) && /^(EV:(OTA_ERR|OTA_NEW_VER|A06|LINK|ACK|TRIP2|W08)|ERR:E0)/.test(tok)) tok += ':' + p[1].trim();
       else if (tok === 'EV:BOOT') { const m = /RST=([A-Z_]+)/.exec(line); if (m) tok += ':' + m[1]; }
       tok = tok.replace(/[^A-Za-z0-9_:.=\-]/g, '').slice(0, 40);
-      if (tok && r.pendingEv.length < 8) r.pendingEv.push(tok);
+      if (!tok) return;
+      if (r.pendingEv.length < EV_RAW_MAX) r.pendingEv.push(tok); else r.pendingDrop = (r.pendingDrop || 0) + 1;
+    }
+    // Ô "Events" của một dòng CSV: trùng nhau gộp thành TOKEN×n; lỗi ngắt / dừng khẩn / TRIP2 / BOOT / RX_BUSY đứng trước,
+    // REFUSED đứng sau cùng; tối đa EV_CELL_MAX mục, phần bị bỏ ghi "+N dropped" (N = số sự kiện bị bỏ).
+    const EV_RAW_MAX = 512, EV_CELL_MAX = 64;
+    function evCell(list, dropped) {
+      const cnt = new Map();
+      for (const t of list) cnt.set(t, (cnt.get(t) || 0) + 1);
+      const rank = (t) => /^(ERR:E0|EV:A0|EV:TRIP2|EV:BOOT|EV:RX_BUSY)/.test(t) ? 0 : /^REFUSED:/.test(t) ? 2 : 1;
+      const keys = Array.from(cnt.keys()).map((t, i) => [rank(t), i, t]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(e => e[2]);
+      let lost = dropped || 0;
+      const out = [];
+      keys.forEach((t, i) => { const n = cnt.get(t); if (i < EV_CELL_MAX) out.push(n > 1 ? t + '×' + n : t); else lost += n; });
+      if (lost) out.push('+' + lost + ' dropped');
+      return out.join(' ');
     }
     function sessionRecord(d, sim, now) {
       const r = sim ? demoRing : sessionRing;
@@ -4066,7 +4324,7 @@
       r.egtSt[i] = sessStr(r, tele.egtOk ? 'OK' : d.EGT);
       r.sig[i] = sessStr(r, d.SIG); r.rnoise[i] = sessStr(r, d.RNOISE);
       r.trip[i] = sessStr(r, d.TRIP); r.link[i] = sessStr(r, d.LINK);
-      if (r.pendingEv.length) { r.ev.set(r.seq, r.pendingEv.join(' ')); r.pendingEv = []; }
+      if (r.pendingEv.length) { r.ev.set(r.seq, evCell(r.pendingEv, r.pendingDrop)); r.pendingEv = []; r.pendingDrop = 0; }
       r.seq++;
     }
 
@@ -4112,7 +4370,7 @@
             if (performance.now() - t0 > 8) { await yieldToEventLoop(); t0 = performance.now(); }
           }
         }
-        if (r.pendingEv.length) chunk += new Date().toISOString() + ',,,,,,,,,,,,,,,,,,,,,,,' + csvCell(r.pendingEv.join(' ')) + '\r\n';
+        if (r.pendingEv.length) chunk += new Date().toISOString() + ',,,,,,,,,,,,,,,,,,,,,,,' + csvCell(evCell(r.pendingEv, r.pendingDrop)) + '\r\n';
         parts.push(chunk);
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '_');
         const name = (demo ? 'DEMO_' : '') + 'ECU_Telemetry_' + stamp + '.csv';
@@ -4137,6 +4395,17 @@
     }
 
     /* AI TELEMETRY LOG ANALYSIS FUNCTIONS */
+    // Che dữ liệu riêng trong một dòng log trước khi gửi phân tích AI (tên Wi-Fi, mật khẩu, URL, IPv4)
+    function aiRedact(l) {
+      return String(l)
+        .replace(/\b(set\s+ota\s+(?:host|url))\s+\S+/gi, '$1 <url>')
+        .replace(/\b[a-z][a-z0-9+.\-]*:\/\/[^\s|'"<>]+/gi, '<url>')
+        .replace(/\b(set\s+wifi)\s+(?!(?:off|disconnect)\b)[^|]+/gi, '$1 <ssid> ****')
+        .replace(/(WIFI: Connecting to ').*('\.\.\.)/, '$1<ssid>$2')
+        .replace(/\b(wifi ssid=)[^|]*/gi, '$1<ssid> ')
+        .replace(/\b(WIFI_SSID|OTA_URL)=[^|]*/g, '$1=<đã ẩn>')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '<ip>');
+    }
     let currentAiDeepMode = false;
 
     async function analyzeConsoleData(deep = false) {
@@ -4169,10 +4438,10 @@
         loadingText.innerText = "Đang trích xuất mã lỗi ERR & phân tích telemetry bằng Gemini AI...";
       }
 
-      // Dữ liệu gửi đi lấy từ bộ đệm phiên; bỏ dòng Wi-Fi (SSID/mật khẩu) và che IP
-      const redact = (l) => l.replace(/WIFI=\d{1,3}(\.\d{1,3}){3}/g, 'WIFI=<ip>')
-        .replace(/(WIFI_SSID|OTA_URL)=[^|]*/g, '$1=<đã ẩn>');
-      const keep = (l) => !/WIFISCAN|set wifi|set ota (host|url)/i.test(l);
+      // Dữ liệu gửi đi lấy từ bộ đệm phiên: che (không bỏ dòng, để không mất dòng ERR:/EV:) tên Wi-Fi, mật khẩu, URL và
+      // địa chỉ IP theo đúng các dòng firmware in ra; chỉ bỏ danh sách quét Wi-Fi (WIFISCAN).
+      const redact = (l) => aiRedact(l);
+      const keep = (l) => !/WIFISCAN/i.test(l);
       // Duyệt từ cuối và dừng sớm: không xử lý cả 60.000 dòng trên luồng chính (phím dừng khẩn cấp vẫn nhạy)
       const serialAll = logRings.console.tail();
       const teleAll = logRings.webStatusConsole.tail();

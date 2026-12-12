@@ -303,8 +303,10 @@ new Tester('s32').run(async (T) => {
     await sleep(300);
     const first = await page.evaluate(() => ({ opens: window.__openAt.length, open: window.__port.isOpen }));
     T.check('first click (engine was running): 2-click warning, port not touched', first.opens === b.opens && first.open && (await toasts(page)).some(t => /KHỞI ĐỘNG LẠI ECU/.test(t)), first);
-    await page.evaluate(() => { window.__ecu.telemetry = true; });
+    // second click while the banner is still shown (telemetry that returns first hides the banner and its button);
+    // the fake ECU sends telemetry again before the port is reopened
     await page.click('#linkLostReconnectBtn');
+    await page.evaluate(() => { window.__ecu.telemetry = true; });
     await page.waitForFunction((n) => window.__openAt.length > n && window.__port.isOpen && tele.fresh, b.opens, { timeout: 6000 });
     await sleep(400);
     T.check('second click: disconnect + reconnect, telemetry back, banner gone', !(await visible(page, '#disconnectOverlay')) && await page.evaluate(() => !!writer && tele.fresh));
