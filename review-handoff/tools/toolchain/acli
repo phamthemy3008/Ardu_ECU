@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# acli - arduino-cli with the toolchain-local configuration (see env.sh).
+#   ./acli core list
+#   ./acli lib list
+#   ESP32_CORE=<version> ./acli board details -b esp32:esp32:esp32
+# shellcheck source=env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+exec "$TC_CLI" --config-file "$TC_CONFIG" "$@"

@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "commonjs",
+  "description": "Dashboard test harness (CommonJS scripts; not part of the application package)"
+}
