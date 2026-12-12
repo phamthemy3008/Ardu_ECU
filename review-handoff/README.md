@@ -22,7 +22,10 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
   - Server (`71bb7e6`): kiểm chứng xong (`review2/reverify-server.md`), các mục đều đạt; sáu điểm mức thấp về câu
     chữ của prompt và về bộ kiểm tra đã được sửa ở `0776669` (`orders/order-server2-lead.md`,
     `notes/X-server2-lead.md`); phần chỉnh này chờ kiểm lại.
-  - Dashboard (`8f08115`): đang kiểm chứng lại.
+  - Dashboard (`8f08115`): kiểm chứng xong (`review2/reverify-web-a.md`, `reverify-web-b.md`): mọi mục của hai phiếu
+    đều đạt, không có điểm mức cao hay trung bình, bộ test 899 kiểm tra / 36 kịch bản qua toàn bộ; trang thật cũng
+    đã được chạy với firmware thật trong bản mô phỏng. Mười một điểm mức thấp được gom vào vòng 2
+    (`orders/order-r2-web.md`, SPEC phụ lục A19) - **chưa làm**.
 - Chưa làm: tài liệu (README, CHANGELOG, checklist chạy thử — danh sách phải ghi: `review2/docs-carry-forward.md`),
   lượt chạy cuối của cả bốn bộ kiểm tra, báo cáo cuối. Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu với firmware
@@ -32,7 +35,7 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
 
 | Đường dẫn | Là gì |
 |---|---|
-| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A18 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
+| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A19 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
 | `review2/<nhánh>.md`, `<nhánh>.verify.md` | Báo cáo của người review và của người kiểm chứng độc lập (bằng chứng, hướng sửa) |
 | `review2/curated-final-fw.md`, `-web.md`, `-server.md`, `-docs.md` | **Danh sách sửa đã chốt** cho firmware, dashboard, server, tài liệu |
 | `review2/curated-mod-*.md`, `curated-docs.md` | Quyết định của các vòng review trước (RPM, EGT, tài liệu) |
@@ -43,6 +46,7 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
 | `web/harness/` | Bộ test dashboard: trang thật + Web Serial giả + ECU giả trong Chromium không giao diện |
 | `server/` | Bộ kiểm tra server chạy trên localhost (`check.sh`, dịch vụ AI được thay bằng bản giả) |
 | `review2/work-experiments.zip` | Bản thử và thí nghiệm của người review mà các phiếu việc dùng lại (484 file) |
+| `review2/work-experiments-web-r1.zip` | Thí nghiệm của hai lượt kiểm chứng dashboard mà phiếu vòng 2 dùng lại |
 | `review2/work-experiments-r4.zip` | Thí nghiệm của lượt kiểm chứng sketch tại `a6bb8ea` mà phiếu vòng 5 dùng lại (12 file) |
 | `review2/work-experiments-rpm-r2.zip` | Thí nghiệm của lượt kiểm chứng module RPM tại `b0bfdd4` mà phiếu vòng 3 dùng lại (53 file; các biến thể header lưu dạng diff) |
 | `RESUME.md`, `tools/` | **Cách làm tiếp từ một môi trường mới**: cài toolchain, dựng lại thư mục làm việc, script điều phối và theo dõi |
@@ -65,8 +69,8 @@ Còn lại:
    compile, `tests/host/rpm/mutate.sh`), commit, rồi kiểm chứng độc lập.
 2. Sketch vòng 5 (`orders/order-r5-fw-main.md`): sửa trong một bản export riêng, lead áp vào clone sạch, chạy lại
    các bộ test và hai bản compile, commit, rồi kiểm chứng độc lập phần thay đổi.
-3. Đọc kết quả kiểm chứng dashboard đang chạy; kiểm lại bản chỉnh prompt server (`0776669`); sửa nếu có điểm phải
-   sửa, rồi kiểm chứng lại phần đã sửa.
+3. Dashboard vòng 2 (`orders/order-r2-web.md`): sửa, lead chạy lại toàn bộ bộ test dashboard trong clone sạch,
+   commit, kiểm chứng phần thay đổi. Kiểm lại bản chỉnh prompt server (`0776669`).
 4. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
 5. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
 

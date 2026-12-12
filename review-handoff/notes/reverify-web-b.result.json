@@ -1,0 +1,143 @@
+{
+ "summary": "I re-checked work order web-b (dashboard part 2) on my own clean copy: commit 0776669, whose page and harness match 8f08115 and whose firmware matches a6bb8ea. Nothing was written to the repository and no git write commands were run. Most items are fixed. One item is only partly fixed: a Wi-Fi name containing \"|\" leaks part of itself into the text sent to the AI assistant. I found four low-severity defects and one nit, all in index.html or the harness. None of them can turn fuel or ignition on, keep them on, or delay an emergency stop.\n\nMy complete harness run gave 899 pass, 0 fail in 36 scenarios (load average rose to about 8 on 4 CPUs; nothing needed a re-run). That confirms lead fact (a) for part 2. Part 1's 765/0 belongs to the web-a verification and I did not repeat it.\n\nLead fact (b) holds up: Web Serial open() takes no signal options, so the OS can reset the board before any page code runs. The page then releases RTS before DTR after 200 ms and handles the EV:BOOT that follows.\n\nLead fact (c): no scenario in this round passes only because the fake ECU differs from the firmware. The small differences are listed in the report.\n\nLead fact (d) is confirmed. ADV_BLOCKED stops pump, valve1, valve2, ign and starter (anything except exactly \"... off\") and coolstop. \"esccal start\" is sent. STOP words go to issueStop or stopEmergencyPurge. Gap: commands typed on the command line skip the hot-engine second click that the buttons ask for (new defect 2).\n\nFeeding real firmware output from a simulation built from a6bb8ea into the real page (probe p2) passed 24/0: the Wi-Fi scan lines including hostile names, a CONFIG_DATA line with an empty URL, all 15 OTA error codes with their \"HTTP OTA:\" lines, both OTA success lines, the status rxdrop count and the Wi-Fi time-out. My own mutation checks: 10 of 12 were caught. Two survived: M10 (CONFIG_DATA accepted on PROTO=2 alone) and M16 (the \"Dùng máy chủ này\" button without its live-engine guard). Both are test gaps.\n\nFull report: SCR/fix/review2/reverify-web-b.md. Probes, logs and notes: SCR/fix/review2/work/reverify-web-b/.",
+ "items": [
+  {
+   "id": "W-A1",
+   "verdict": "FIXED",
+   "reasoning": "The page sends only `set ota url`, `ota check`, `ota confirm` and `set ota on|off`. A grep finds no `set ota host` send anywhere, and s28 pins this. sendOtaHost now sends `set ota url`, and the firmware's handler keeps the raw trimmed argument."
+  },
+  {
+   "id": "W-A2",
+   "verdict": "FIXED",
+   "reasoning": "The demo config uses RPM_FILTER=40. The demo E02 votes follow the same rule as EgtGuard.h: the current sample is over the limit AND at least 2 of the last 3 were over, with votes counted even when fuel is off."
+  },
+  {
+   "id": "W-A3",
+   "verdict": "FIXED",
+   "reasoning": "The texts for A03 `EGT=ERR`, the SD states `OFF`/`-` and the Wi-Fi time-out are all present, and the real line `WIFI: connect timeout` from the simulation shows 'KHÔNG KẾT NỐI ĐƯỢC'. Nit: the time-out flag only clears when WIFI becomes something other than OFF. It sticks after `set wifi off` and after an ECU reboot (probe p4: 1 pass / 2 fail). Recorded as low new defect 3, display only."
+  },
+  {
+   "id": "W-B1",
+   "verdict": "FIXED",
+   "reasoning": "A verified new version reads 'KHÁC bản đang chạy', an unverified one reads 'CÓ THỂ LÀ BẢN CŨ HƠN', an unknown kind opens a dialog, and NO_MD5 has a text. 'Dùng máy chủ này' builds `location.origin + '/firmware.bin'` only on click, is hidden for file://, and carries data-live-lock. server.js does serve /firmware.bin with x-MD5. Mutation M16 (no liveGuard call) survived, but the button is also locked by data-live-lock."
+  },
+  {
+   "id": "W-B2",
+   "verdict": "FIXED",
+   "reasoning": "Every token in the firmware's otaUpdateErrToken set has a Vietnamese text, and an unknown token is shown verbatim. Probe p2 proves it with the real `HTTP OTA:` and `EV:OTA_ERR` lines from the simulation (15 tokens) and both SUCCESS forms (with an MD5 and with 'none, image checks only')."
+  },
+  {
+   "id": "W-B3",
+   "verdict": "FIXED",
+   "reasoning": "Real WIFISCAN lines from the simulation are decoded and shown as text, including the hostile `%0AEV:BOOT...`, `%0AERR:E06` and `%0ACONFIG_DATA` names. No event or trip is injected and #cfgMaxRpm is unchanged. Old firmware gets the raw text. Mutation M08 (decode for old firmware) is caught by s33."
+  },
+  {
+   "id": "W-B4",
+   "verdict": "FIXED",
+   "reasoning": "`ota check` has texts for EGT_INVALID and ENGINE_HOT. Force is offered only after an EGT_INVALID refusal, only while fresh telemetry shows the EGT invalid, for 60 s, and always needs two clicks. Mutations M06 (force offered for a hot engine) and M07 (force on one click) are caught by s33. The firmware's force skips only the EGT checks, never the live check (a6bb8ea l.2381)."
+  },
+  {
+   "id": "web-sec-2",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "aiRedact masks the IP addresses, URLs, `set ota url`, CONFIG_DATA, showcfg and the `WIFI: Connecting` line from the real firmware, and the WIFISCAN lines are dropped. Mutations M13 and M14 are caught. But the `set wifi` regex uses `[^|]+`. Since W-B3 decodes `%7C`, a network named `Home|Lab Secret` can be picked from the scan. Its TX line and the firmware echo then leak `|Lab Secret\" ****` into the AI payload (probe p1 fails). The password itself stays masked."
+  },
+  {
+   "id": "web-sec-3",
+   "verdict": "FIXED",
+   "reasoning": "Every localStorage access goes through try/catch: lsGet/lsSet, the saved state and the admin token. s36 runs with a real blocked-storage profile and the page loads, connects and sends E-STOP with no page errors."
+  },
+  {
+   "id": "web-sec-4",
+   "verdict": "FIXED",
+   "reasoning": "Raw lines are capped at 512 and CSV cells at 64. Cells are ranked, repeats become `TOKEN×n`, and overflow becomes `+N dropped`. Event map entries are deleted when the ring wraps. Mutation M11 (wrong ranking) is caught by three s34 checks."
+  },
+  {
+   "id": "web-sec-5 / web-control-4",
+   "verdict": "FIXED",
+   "reasoning": "A window-level dragover/drop guard is in place, with an exception for file inputs (isFileInputTarget). Mutation M12 (guard also blocks the file inputs) is caught. The check uses a synthetic drop; a real CDP drop does not navigate headless Chromium even without the guard, which matches the engineer's note."
+  },
+  {
+   "id": "G (fw-proto-2)",
+   "verdict": "FIXED",
+   "reasoning": "parseEcuConfig requires all 15 CFG_KEYS AND PROTO>=2, as the lead decided. Test gap: mutation M10 (keys not required, PROTO alone enough) survives s34 with 38/0, because no scenario feeds a partial line that carries PROTO=2. Listed under new defect 4."
+  },
+  {
+   "id": "contract-9",
+   "verdict": "FIXED",
+   "reasoning": "normCmd lowercases only the keyword of `set wifi` / `set ota host|url`. A picked SSID is sent verbatim with spaces kept, and the firmware's `raw.substring(9)` plus quote parsing keeps them. Mutation M15 (picked SSID trimmed) is caught. No CR or LF can reach the argument: saveWifiConfig and the command line check for ASCII, the URL is checked with \\S+, and sendCmd has its own ASCII check."
+  },
+  {
+   "id": "contract MISSED notes (A03 texts)",
+   "verdict": "FIXED",
+   "reasoning": "The page has texts for `EV:A03|EGT=ERR`, `EV:A03|EGT=<c>` and `EV:A03|START=<us>`, matching the emergencyStop table rows in a6bb8ea. Checked with the real lines from the safety_estop_table and egt_e03_unconfirmed_purge simulation runs. E03 with FAULT=UNCONFIRMED is handled."
+  },
+  {
+   "id": "contract-5 (command line)",
+   "verdict": "FIXED",
+   "reasoning": "Every binding point of the lead decision is met and tested in s35. The line is enabled only with fresh telemetry and LIVE=0; it takes ASCII only, at most 120 characters, through sendCmd. STOP words go to issueStop / stopEmergencyPurge, energising keywords are blocked, `esccal start` is allowed, and Space/Escape behave as specified. Mutations M04 (enabled while live) and M05 (enabled with stale telemetry) are caught. Low note: typed `ota confirm`, `ota confirm force` and `loadcfg` skip the second click the buttons ask for while the hot-engine warning is shown (probe p3 confirms this). This works against the lead's intent that the page's guards cannot be bypassed, but no fuel or ignition path is opened. Listed as new defect 2."
+  },
+  {
+   "id": "regression MISSED-2",
+   "verdict": "FIXED",
+   "reasoning": "The .hchip header chips stay on one line at 1366x768 and 1280x720 (screenshots, s36). Test weakness: s36 counts getClientRects(), which is always 1 for an inline-block, so it only catches removal of the whole rule. Listed under new defect 4."
+  },
+  {
+   "id": "regression-6",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "My complete run on a clean export passed 899/0 in 36 scenarios. The load average climbed from 1.4 to 8.1 on 4 CPUs while other verifiers were working, and there was no timing failure, so nothing needed a separate re-run."
+  },
+  {
+   "id": "item 6 (firmware A14-A16 changes without a page counterpart)",
+   "verdict": "FIXED",
+   "reasoning": "I checked these against the a6bb8ea strings and the real simulation output: `-> [BUTTON]`, `-> WARNING: engine may be hot`, `[RX DROPPED] n`, status rxdrop, E03 FAULT=UNCONFIRMED (always purges with EV:A03|EGT=ERR), `ota check` answering NO_URL before NO_WIFI (the fake follows the same order), URL migration to `set ota url`, RPM_DETAIL shape=PAIR, the AMBIG title and the help E-STOP table. Gaps reported, not introduced by this round: the A04 text 'máy nguội' is also shown when the EGT is invalid with no thermal history (needs a SPEC decision); a button input stuck LOW from power-on produces no firmware line, so the page cannot warn (firmware first); a repeated [BUTTON] report repeats the toast (acceptable)."
+  },
+  {
+   "id": "fake-ECU fidelity (lead extra)",
+   "verdict": "FIXED",
+   "reasoning": "These match a6bb8ea: the gate numbers (1536 / 384 reserves, 28-byte items), the help text size (1146 B, 16 lines, printed only with n+16+384 free), showcfg, the fuel-cut bypass, the echo mask, and the order of `ota check` refusals. Minor differences, none of which makes a scenario pass wrongly: the fake's 30 s confirm window never expires; the fake's CONFIG_DATA has no spaces around '|', uses RPM_FILTER=60 and a fixed SSID; the fake sends PEGT=ERR where the firmware sends '-'; the fake omits the readable `HTTP OTA:` lines."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "aiRedact(): .replace(/\\b(set\\s+wifi)\\s+(?!(?:off|disconnect)\\b)[^|]+/gi, ...)",
+   "title": "A Wi-Fi name containing '|' leaks into the AI assistant payload",
+   "evidence": "probes/p1_ai_pipe.js: pick the scan entry `Home%7CLab Secret` (decoded to `Home|Lab Secret`) and save the Wi-Fi settings. The page's TX line `TX -> set wifi \"Home|Lab Secret\" ****` and the firmware echo `-> [RX OK]: set wifi \"Home|Lab Secret\" ****` (the firmware's rxEcho keeps the SSID) both become `set wifi <ssid> ****|Lab Secret\" ****` in the request. The password stays masked. showcfg and CONFIG_DATA are safe because cfgFieldCopy replaces '|' with '?'.",
+   "suggested_fix": "Mask `set wifi` to the end of the line: `/\\b(set\\s+wifi)\\s+(?!(?:off|disconnect)\\b).*/i` -> '$1 <ssid> ****'. Add a network name containing '|' to s34."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "submitAdvCmd() (sendCmd(text) path, ~l.1687-1689); compare confirmOtaCmd() l.4060 and the loadcfg button l.3142",
+   "title": "Commands typed on the 'Lệnh nâng cao' line skip the page's hot-engine and overwrite second clicks",
+   "evidence": "probes/p3_adv_hot.js: run the engine at 95 C, press Shift+Space for ALL-OFF; the hot warning is on, LIVE=0 and the command line is enabled. Typing `ota confirm`, `loadcfg` and `ota confirm force` sent all three at once. The buttons ask for a second click: OTA confirm via `hotWarnOn && needsSecondClick('otaHot')`, and the SD import always asks (overwrite warning). The firmware's force skips the EGT check entirely (a6bb8ea l.2381), and the buttons offer force only when the EGT is invalid. No fuel or ignition path is involved: outputs are already off.",
+   "suggested_fix": "In submitAdvCmd, route `ota confirm[ force]` through the same `hotWarnOn && needsSecondClick(...)` as confirmOtaCmd, and `loadcfg` through the same overwrite confirmation as the button. Add both cases to s35."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "wifiTimedOut: set l.2808, cleared only at l.3455 (`if (wifiVal !== 'OFF') wifiTimedOut = false`)",
+   "title": "The Wi-Fi chip keeps showing 'KHÔNG KẾT NỐI ĐƯỢC' after 'set wifi off' or an ECU reboot",
+   "evidence": "probes/p4_wifi_flag.js, sequence `WIFI: connect timeout`, then `WIFI: Disconnected & saved.` with WIFI=OFF, then EV:BOOT: {\"afterTimeout\":\"KHÔNG KẾT NỐI ĐƯỢC\",\"afterSetWifiOff\":\"KHÔNG KẾT NỐI ĐƯỢC\",\"afterReboot\":\"KHÔNG KẾT NỐI ĐƯỢC\"}. The chip stays red with the time-out explanation even though the operator turned Wi-Fi off. Display only.",
+   "suggested_fix": "Clear wifiTimedOut on `WIFI: Disconnected` and on EV:BOOT, and pin both cases in the scenario that covers the time-out text."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/web/harness/scenarios (s34, s36, s33)",
+   "lines": "s34 CONFIG_DATA checks; s36 'every header chip on one line'; s33 'Dùng máy chủ này'",
+   "title": "Test gaps: M10 and M16 survive, and s36's one-line check cannot fail for a chip that wraps",
+   "evidence": "mutate.py / mutout/batch1.log: M10 (CONFIG_DATA accepted on PROTO=2 without all 15 keys) passes s34 at 38/0. M16 (useThisServerOta without its liveGuard call) passes s33 at 49/0. s36 counts getClientRects(), which is 1 for any inline-block, so a chip that wraps inside its own box still passes.",
+   "suggested_fix": "s34: feed a partial CONFIG_DATA line that carries PROTO=2 and expect it to be rejected. s36: compare each chip's height with one line height. s33: call useThisServerOta() directly while LIVE=1 and expect nothing to be sent."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "thisServerOtaUrl() / otaUseServerBtn",
+   "title": "'Dùng máy chủ này' offers a loopback URL the ECU cannot reach (nit)",
+   "evidence": "thisServerOtaUrl() returns `location.origin + '/firmware.bin'` for any http(s) origin. When the page is opened from http://localhost:<port> or http://127.0.0.1, the ECU gets a URL pointing at itself and the update fails with NETWORK.",
+   "suggested_fix": "Hide the button, or show a warning, when location.hostname is localhost, 127.0.0.0/8 or ::1."
+  }
+ ],
+ "suites": "All runs used my own exports and ran one after another; nothing was built inside the repository.\n\n(1) Dashboard harness, complete run: `nice -n -5 node run_all.js` with ECU_REPO set to the export of 0776669 (page and harness = 8f08115, firmware = a6bb8ea). Result: TOTAL 899 pass, 0 fail in 36 scenarios, ALL PASS, EXIT=0. Load average went from 1.4 to 8.1; no failures, so no re-runs. Earlier single runs: s33 49/0, s34 38/0, s35 33/0.\n\n(2) Host tests from the a6bb8ea export (`nice -n 10 bash tests/host/run.sh`): all 3 suites passed — egt PASS, rpm 49/0 and 78/0, sim 118/118. Exit 0, 114 s.\n\n(3) Firmware compile with the CI toolchain (fqbn esp32:esp32:esp32, `--warnings all`) from the a6bb8ea export into fix/build/rv-webb-default: exit 0, 0 warnings, 1228547 B (93%) flash, 57012 B RAM. ECU_FW_VERSION is still \"8.0\" and there is no ESP32Servo include.\n\n(4) Server checks (review-handoff/server/check.sh, CHECK_REPO = the export, localhost only): 445 passed, 0 failed. The 'tracked uploads' check needs git and could not run on the export; I checked it read-only with `git ls-tree` on 0776669 and a6bb8ea instead: 0 matching paths.\n\n(5) My own probes: p1 fails as expected (new defect 1); p2 24/0; p3 1/1 (new defect 2); p4 1/2 (new defect 3).\n\n(6) Mutations: 12 run, 10 caught; M10 and M16 survived.\n\nRepository HEAD moved to 62f131e during the work, but that commit changes documents only; the page, harness, firmware and tests are identical to my exports."
+}

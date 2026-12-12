@@ -511,3 +511,19 @@ A18 (firmware, sketch; lead decisions of ROUND 5 after the independent re-verifi
     frame carry the pulse width from before the cut; the safe value is always the last one written.
  d. Test pins added for: the stall flag raised before the output writes (stall branch on its own), and the guard of
     the supervisor's report using the commanded outputs incl. ESC calibration.
+
+A19 (dashboard; lead decisions of ROUND 2 after the independent re-verification of the dashboard work; details and
+acceptance: `fix/orders/order-r2-web.md`):
+ a. Text for the assistant: a `set wifi` line is masked to the end of the line, whatever the network name contains.
+ b. Advanced command line: `ota confirm` asks for a second submit while the hot-engine warning is on;
+    `ota confirm force` and `loadcfg` always ask for a second submit (same warnings as the buttons).
+ c. Wi-Fi chip: the "could not connect" state ends with `WIFI: Disconnected` and with EV:BOOT.
+ d. Both-controls step: no success toast when its commands fell into an open BUSY episode.
+ e. ECU start after connect: when lines of a starting ECU arrived and no telemetry yet, the page shows a neutral
+    "ECU is starting" state without the reconnect button, for at most 7 s from the first such line; it never shows
+    safe or cold, names a kept active / hot state at once, and leaves STOP paths, heartbeat and the abnormal-boot
+    rule unchanged. Silence without such lines stays "ECU may still be running".
+ f. The fake ECU of the harness follows the firmware for the purge threshold (80 C, EGT-invalid history), the
+    operator stop while cranking cold, `hb` with link time-out 0, CONFIG_DATA format and EV:BOOT VER.
+ g. Nits: loopback origin is not offered as update server; hot hint points to the cooling button only when it is
+    shown; the abnormal-boot banner names a reboot the operator asked for; AMBIG text per A15 a / A17.
