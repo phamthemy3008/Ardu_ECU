@@ -49,8 +49,9 @@ GPIO33).
 
 - Time: 32-bit `micros()`/`millis()` that wrap like the target. `runMs()` calls `loop()` every 250 us of simulated time;
   `stallMs()` advances time without `loop()` (a stalled loop task). esp_timer callbacks (supervisor) fire at their
-  period, also during stalls. Task WDT: the subscribed loop task not fed for the configured time -> simulated panic
-  (panic hook called).
+  period, also during stalls; a callback that calls `delayMicroseconds()` (the supervisor's spread button reads)
+  advances time itself, and other timers (for example `btnPulses()`, microsecond button-input edges) fire in between.
+  Task WDT: the subscribed loop task not fed for the configured time -> simulated panic (panic hook called).
 - Outputs: pad model per pin (GPIO or LEDC route, LEDC duty kept across `ledcAttach` like core 3.x), register writes
   (`W1TC/W1TS`, brown-out register), ordered event log for "what happened first in setup()" checks.
 - RPM sensor (GPIO33): shaft pulses (true RPM function, ppr, duty, pulse loss, custom pulse shapes) XOR asynchronous
@@ -98,9 +99,9 @@ GPIO33).
 | EGT: E03 on a flapping sensor, E02 2-of-3, `egt.ok` age 600 ms, PEGT = EGT without gradient, report shows the trip sample (A13) | `egt_e03`, `egt_e02_alternating`, `egt_e02_ramp`, `egt_frames`, `egt_boot`, `egt_glitch` |
 | E-STOP table: thermal reason -> purge (running starter below 1300 us raised), cold / never energised -> EV:A04, operator keeps a running starter, automatic cause bounds it; link loss while latched arms the purge timer; alloff warning (A14 a, e) | `safety_estop_table`, `safety_estop_raise`, `safety_trip2_e04_purge`, `safety_alloff_warning`, `safety_purge`, `safety_purge_cancel`, `egt_estop_purge` |
 | serial output never blocks loop(): non-STOP lines refused BUSY without room, STOP lines always run outputs first, one write per reply, quiet stale/noise drops, dashboard sequences never refused (A14 b) | `ser_burst`, `ser_deadlines`, `ser_dash_seq`, `ser_stop_lines`, `rpm_cadence`, `tel_help_cfg` |
-| button sampled in the supervisor tick (A14 c); E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d); STOP after the last control byte, else before the first one (A14 k) | `safety_button_supervisor`, `egt_e03_unconfirmed`, `cmd_rx_rescue`, `cmd_rx_limits` |
-| STOP floods (`off` x3000, `estop` / `alloff` x1500 on fuel): longest write <= 3 ms, loop pass <= 5 ms, RPM service gap <= 10 ms | `ser_burst` |
-| HTTP OTA: no default URL (old repository defaults migrated to empty), automatic check only cold + stopped after a power-on / software reset, no x-MD5 -> `NO_MD5` on the automatic check, the checked MD5 bound to the confirm (`CHANGED`, `NO_MD5`), URL change cancels the window, truthful error tokens, a silent download ends in bounded time (A14 f) | `ota_url_typo`, `ota_auto_check`, `ota_refusals`, `ota_update`, `ota_update_unverified`, `ota_pending_window`, `ota_stall` |
+| button sampled in the supervisor tick only while loop() has not serviced the button for > 40 ms, 4 reads per sample, no phantom 3 s hold (A14 c); E03 without a confirmed sample `FAULT=UNCONFIRMED` (A14 d), purge decided as EGT invalid; STOP after the last control byte, else before the first one (A14 k) | `safety_button_supervisor`, `safety_button_interference`, `egt_e03_unconfirmed`, `egt_e03_unconfirmed_purge`, `cmd_rx_rescue`, `cmd_rx_limits` |
+| STOP floods (`off` x3000, `estop` / `alloff` x1500 on fuel): longest write <= 3 ms, loop pass <= 5 ms, RPM service gap <= 10 ms; floods of different STOP lines: outputs off after the first line, loop pass <= 60 ms | `ser_burst`, `ser_stop_mixed` |
+| HTTP OTA: no default URL (the earlier repository default file cleared once per device and in imported files, a URL set by the operator kept), automatic check only cold + stopped after a power-on / software reset, no x-MD5 -> `NO_MD5` on the automatic check, the checked MD5 bound to the confirm (`CHANGED`, `NO_MD5`), URL change cancels the window, truthful error tokens, a silent download ends in bounded time (A14 f) | `ota_url_typo`, `ota_auto_check`, `ota_refusals`, `ota_update`, `ota_update_unverified`, `ota_pending_window`, `ota_stall` |
 | WiFi: `%XX` SSID encoding in one WIFISCAN write, connected line on every association, driver retries off after the connect time-out; bench build: energising commands refused `OTA_BUSY` during an upload (A14 g, j) | `wifi_scan`, `wifi_connect`, `ota_arduino_ota` |
 | SD: re-mount continues only in this boot's file, another card -> new file + header, every name used -> separator + header; refusal rows rate-limited with a `REPEAT=` row; the last 4 queue slots for trip / E-STOP / ACK / BOOT rows (A14 i) | `tel_sd_swap`, `tel_logidx`, `tel_refuse_flood`, `tel_sd_priority` |
 | recorded bench interference: never a trusted value at rest, W08, E06 with fuel above the limit, E06 SD row carries `RNOISE=` | `rpm_tone_recorded` |

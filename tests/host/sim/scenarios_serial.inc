@@ -22,6 +22,25 @@ static void serRunMs(uint32_t ms) {
     loopAdvance(loopStepUs); flushOut();
   }
 }
+// Button input LOW pulses: period periodUs, LOW lowUs, first pulse at t0, input HIGH again from endUs on. The timer
+// fires at each edge (microsecond resolution), so reads inside a supervisor tick see the exact level.
+static double btnPulseP = 0, btnPulseW = 0; static uint64_t btnPulseT0 = 0, btnPulseEnd = 0; static SimTimer* btnPulseTim = nullptr;
+static void btnPulseEdge(void*) {
+  if (sim_us >= btnPulseEnd) { pinInput[PIN_BUTTON] = HIGH; btnPulseTim->active = false; return; }
+  const double rel = (double)(sim_us - btnPulseT0), k = floor(rel / btnPulseP), ph = rel - k * btnPulseP;
+  const bool low = ph < btnPulseW;
+  pinInput[PIN_BUTTON] = low ? LOW : HIGH;
+  uint64_t next = (uint64_t)ceil((double)btnPulseT0 + k * btnPulseP + (low ? btnPulseW : btnPulseP));
+  if (next <= sim_us) next = sim_us + 1;
+  btnPulseTim->next_us = next < btnPulseEnd ? next : btnPulseEnd;
+}
+static void btnPulses(double periodUs, double lowUs, uint64_t t0, uint64_t endUs) {
+  btnPulseP = periodUs; btnPulseW = lowUs; btnPulseT0 = t0; btnPulseEnd = endUs;
+  if (!btnPulseTim) { esp_timer_create_args_t a = {}; a.callback = btnPulseEdge; a.name = "btn_pulse"; esp_timer_create(&a, &btnPulseTim); }
+  btnPulseTim->period_us = 1; btnPulseTim->next_us = t0 > sim_us ? t0 : sim_us; btnPulseTim->active = true;
+}
+static uint64_t btnSupNextTickUs() { for (SimTimer* t : simTimers) if (t->active && t->name == "ecu_sup") return t->next_us; return 0; }
+static void runUntilUs(uint64_t t) { while (sim_us < t && !simPanicked) { loopOnce(); loopAdvance(loopStepUs); flushOut(); } }
 static std::string serRepeat(const std::string& line, int n) { std::string s; for (int i = 0; i < n; i++) { s += line; s += '\n'; } return s; }
 // first time >= t (us) at which pin was written with a value matching pred; -1 = never
 static double serFirstPinUs(uint64_t t, int pin, const std::function<bool(long)>& pred) {
@@ -99,6 +118,42 @@ static void sc_ser_burst() {
       }
     });
   }
+}
+
+// ---- floods of DIFFERENT STOP lines (not coalesced, one EV line each): bounded, outputs off after the first line ----
+static void sc_ser_stop_mixed() {
+  struct V { const char* tag; std::string text; };
+  std::string a, b, c, d;
+  for (int i = 0; i < 750; i++) a += "estop\nalloff\n";
+  for (int i = 0; i < 300; i++) b += "estop\nvalve1 off\nign off\npump off\nalloff\n";
+  for (int i = 0; i < 500; i++) c += "estop\nstatus\n";
+  for (int i = 0; i < 500; i++) d += "estop\nestop#00\ncoolstop\n";
+  const V vs[] = {{"estop/alloff x750", a}, {"5 STOP words x300", b}, {"estop/status x500", c}, {"estop/estop#00/coolstop x500", d}};
+  for (const V& v : vs) for (int hot = 0; hot < 2; hot++) serBothModes(std::string(v.tag) + (hot ? ", EGT 400 C" : ", cold"), [v, hot] {
+    boot(); engStart(100000); if (hot) settleEgt(400); cmd("valve2 on"); sendRaw("hb"); runMs(5);
+    static SimTimer* hbT = nullptr;                                   // dashboard heartbeat
+    esp_timer_create_args_t ha = {}; ha.name = "hb";
+    ha.callback = [](void*) { for (char ch : std::string("hb\n")) Serial.rx.push_back(ch); };
+    esp_timer_create(&ha, &hbT); esp_timer_start_periodic(hbT, 500000);
+    rpmResetStats(); simTxMaxBlockUs = 0; serLoopMaxUs = 0;
+    size_t m = lines.size();
+    serPasteStart(v.text, 6);                                         // serMarkUs: the first line ("estop") is complete
+    serRunMs(4000);
+    size_t ser = 0, pad = 0;
+    for (size_t i = 0; i < simEvt.size(); i++) {
+      if (simEvt[i].t_us < serMarkUs) continue;
+      if (!ser && !strcmp(simEvt[i].kind, "serial")) ser = i;
+      if (!pad && !strcmp(simEvt[i].kind, "gpio") && simEvt[i].pin == PIN_VALVE_1 && simEvt[i].value == 0) pad = i;
+    }
+    const double padUs = serFirstPinUs(serMarkUs, PIN_VALVE_1, [](long x) { return x == 0; });
+    printf("      [%s%s] longest loop pass %.2f ms | longest write %.2f ms | RPM service gap %.2f ms | rx lost %llu | EV:A0 %d | "
+           "valve1 LOW %.0f us after the first line\n", v.tag, hot ? " hot" : " cold", serLoopMaxUs / 1e3, simTxMaxBlockUs / 1e3,
+           rpmSvcGapMaxUs / 1e3, (unsigned long long)serRxLost, countSince(m, "EV:A0"), padUs);
+    CHECK(pad && ser && pad < ser && padUs >= 0 && padUs < 1000, "first line: valve1 LOW %.0f us after it, before its first serial write", padUs);
+    CHECK(!fuelOn() && !ignCmd && fuelPadsOff(), "fuel and igniter off");
+    CHECK(!simPanicked && countSince(m, "ERR:E05") == 0 && countSince(m, "ERR:E04") == 0, "no E05 / E04 / task-WDT reset");
+    CHECK(serLoopMaxUs <= 60000, "longest loop pass %.2f ms <= 60 ms", serLoopMaxUs / 1e3);
+  });
 }
 
 // ---- deadlines during a burst: over-speed, estop line, button, running purge ----
@@ -220,6 +275,41 @@ static void sc_ser_stop_lines() {
     m = lines.size(); runMs(2000);
     sendRaw("estop"); sendRaw("pump off"); sendRaw("estop"); runMs(5);
     CHECK(countSince(m, "EV:A0") == 2, "estop, pump off, estop: not consecutive -> two estop EV lines");
+    m = lines.size(); runMs(2000);
+    sendRaw("estop"); sendRaw("starter 1300"); sendRaw("estop"); runMs(5);
+    CHECK(countSince(m, "EV:A0") == 2, "estop, starter 1300, estop in one pass: a non-STOP line between -> two EV lines (%d)", countSince(m, "EV:A0"));
+  });
+  subCase("TX busy: a pump raise is not executed (BUSY), a reduction is", [] {
+    boot(); engStart(100000);
+    const int p0 = pumpTargetUs;
+    simTxUsPerByte = 1e6 / 11520.0;
+    for (int i = 0; i < 3; i++) Serial.write((const uint8_t*)HELP_TEXT, sizeof(HELP_TEXT) - 1);   // ring full
+    size_t m = lines.size(); sendRaw("pump " + std::to_string(p0 + 200)); loopOnce(); flushOut();
+    CHECK(pumpTargetUs == p0 && countSince(m, "ERR:REFUSED|BUSY|pump") == 1, "raise refused BUSY, pump target %d unchanged (%d)", p0, pumpTargetUs);
+    sendRaw("pump " + std::to_string(p0 - 50)); loopOnce(); flushOut();
+    CHECK(pumpTargetUs == p0 - 50, "reduction executed while busy (%d)", pumpTargetUs);
+  });
+  subCase("EV line right after non-essential output near the TX limit never waits", [] {
+    boot(); engStart(100000);
+    simTxUsPerByte = 1e6 / 11520.0; runMs(500);
+    int tried = 0, waited = 0;
+    for (int fill = 0; fill <= 4000; fill += 8) {   // ring filled with fill bytes, then 'help' (non-essential) and 'estop'
+      fflush(stdout);
+      pid_t pid = fork();
+      if (pid == 0) {
+        std::string f(fill, 'x'); if (fill) Serial.write((const uint8_t*)f.data(), f.size());
+        if (Serial.availableForWrite() < TX_ESS_RESERVE + 64) _exit(2);   // only states the firmware itself can be in
+        sendRaw("help"); sendRaw("estop");
+        simTxMaxBlockUs = 0; loopOnce(); flushOut();
+        _exit(simTxMaxBlockUs > 0 ? 1 : (fuelOn() ? 3 : 0));
+      }
+      int stt = 0; waitpid(pid, &stt, 0);
+      const int rc = WIFEXITED(stt) ? WEXITSTATUS(stt) : 9;
+      if (rc == 2) continue;
+      tried++;
+      if (rc != 0) { waited++; if (waited <= 3) printf("      fill %d B: %s\n", fill, rc == 1 ? "EV line waited for ring room" : "estop not executed"); }
+    }
+    CHECK(tried > 300 && waited == 0, "%d fill levels: the EV line never waited (%d did)", tried, waited);
   });
   subCase("STOP echo comes after the action", [] {
     boot(); engStart(100000);
@@ -291,5 +381,98 @@ static void sc_safety_button_supervisor() {
     pinInput[PIN_BUTTON] = HIGH; runMs(200); pinInput[PIN_BUTTON] = LOW; stallMs(300); runMs(100);
     CHECK(!fuelOn() && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A0") == 1, "released and pressed again: E-STOP");
     unsetenv("SIM_KEEP_BUTTON");
+  });
+  // a press that begins 20 ms before the stall (the loop debounce has not accepted it yet), phases of the 50 ms tick
+  // (a sample is 4 reads over 180 us: a 100 ms press holds two complete samples unless it starts within 180 us before a tick)
+  for (int ph = 1; ph < 50; ph += 5) {
+    subCase("100 ms press beginning 20 ms before a 700 ms stall, tick phase " + std::to_string(ph) + " ms", [ph] {
+      boot(); settleEgt(300); startFuel(1300); runMs(500);
+      size_t m = lines.size();
+      uint64_t p = btnSupNextTickUs() + (uint64_t)ph * 1000;
+      if (p < sim_us + 5000) p += 50000;
+      btnPulses(1e9, 100000, p, p + 100000);
+      runUntilUs(p + 20000); stallMs(700); runMs(500);
+      const double cut = serFirstPinUs(p, PIN_VALVE_1, [](long v) { return v == 0; });
+      CHECK(cut >= 0 && cut <= 150000 && pinState[PIN_IGN] == 0, "fuel off within 150 ms of the press (%.1f ms)", cut / 1e3);
+      CHECK(countSince(m, "EV:A0") == 1 && countSince(m, "-> [BUTTON]") == 1, "exactly one E-STOP report (%d EV, %d BUTTON)",
+            countSince(m, "EV:A0"), countSince(m, "-> [BUTTON]"));
+    });
+  }
+  // LOW pulses placed on supervisor ticks inside a stall (the loop does not service the button there)
+  for (int w : {50, 100}) {
+    subCase(std::to_string(w) + " us LOW on every supervisor tick of a 700 ms stall: no cut", [w] {
+      boot(); settleEgt(300); startFuel(1300); runMs(500);
+      size_t m = lines.size();
+      const uint64_t t = btnSupNextTickUs() - 10;
+      btnPulses(50000.0, w, t, t + 700000);
+      stallMs(700); runMs(500);
+      CHECK(fuelOn() && pinState[PIN_VALVE_1] == 1 && countSince(m, "EV:A0") == 0, "short pulses on the ticks never cut fuel");
+    });
+  }
+  subCase("1 ms LOW on every second supervisor tick of a 700 ms stall: no cut", [] {
+    boot(); settleEgt(300); startFuel(1300); runMs(500);
+    size_t m = lines.size();
+    const uint64_t t = btnSupNextTickUs() - 10;
+    btnPulses(100000.0, 1000, t, t + 700000);
+    stallMs(700); runMs(500);
+    CHECK(fuelOn() && pinState[PIN_VALVE_1] == 1 && countSince(m, "EV:A0") == 0, "one LOW tick at a time never cuts fuel");
+  });
+  subCase("1 ms LOW on two consecutive supervisor ticks of a stall: cut", [] {
+    boot(); settleEgt(300); startFuel(1300); runMs(500);
+    size_t m = lines.size();
+    const uint64_t t = btnSupNextTickUs() + 100000 - 10;
+    btnPulses(50000.0, 1000, t, t + 100000);
+    stallMs(700); runMs(500);
+    CHECK(!fuelOn() && countSince(m, "EV:A0") == 1 && countSince(m, "-> [BUTTON]") == 1, "two LOW ticks: one E-STOP");
+  });
+}
+
+// ---- interference on the button input while the loop runs; reports and the 3 s hold after a supervisor cut ----
+static void sc_safety_button_interference() {
+  struct P { double period, low; };
+  for (P p : {P{9970.0, 500}, P{500.01, 50}, P{9990.0, 200}, P{10010.0, 100}}) {
+    char tag[96]; snprintf(tag, sizeof(tag), "loop running, 20 s of LOW pulses %.2f us / %.0f us: no cut", p.period, p.low);
+    subCase(tag, [p] {
+      boot(); settleEgt(300); startFuel(1300); runMs(200);
+      size_t m = lines.size();
+      btnPulses(p.period, p.low, sim_us + 1000, sim_us + 1000 + 20000000ULL);
+      runMs(20100);
+      CHECK(fuelOn() && pinState[PIN_VALVE_1] == 1 && countSince(m, "EV:A0") == 0 && countSince(m, "-> [BUTTON]") == 0,
+            "fuel stays on, no E-STOP (%d EV:A0)", countSince(m, "EV:A0"));
+    });
+  }
+  subCase("supervisor cut, then 6 s of 9970 / 500 us pulses: no 3 s hold, purge kept", [] {
+    boot(); settleEgt(300); startFuel(1300); runMs(500);
+    size_t m = lines.size();
+    const uint64_t s0 = sim_us;
+    btnPulses(1e9, 620000, s0 + 100000, s0 + 720000);   // press from 100 ms into the stall until 20 ms after it
+    stallMs(700); runUntilUs(s0 + 720000);
+    btnPulses(9970.0, 500, sim_us, sim_us + 6000000);
+    runMs(6100);
+    CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1, "one E-STOP with purge (%d EV:A03)", countSince(m, "EV:A03"));
+    CHECK(countSince(m, "EV:A05") == 0 && purgeActive && startTargetUs >= PURGE_STARTER_US,
+          "no ALL-OFF, purge running (A05 %d, purge %d, starter %d)", countSince(m, "EV:A05"), (int)purgeActive, startTargetUs);
+  });
+  subCase("press in a stall released, pressed again after the stall: one report, hold counted from the new press", [] {
+    boot(); settleEgt(300); startFuel(1300); runMs(500);
+    size_t m = lines.size();
+    const uint64_t s0 = sim_us;
+    btnPulses(1e9, 100000, s0 + 100000, s0 + 200000);
+    stallMs(700); runUntilUs(s0 + 800000);
+    btnPulses(1e9, 3200000, sim_us, sim_us + 3200000);
+    runMs(2900);
+    CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A05") == 0,
+          "one E-STOP, no ALL-OFF 2.9 s into the new press (%d EV:A03, %d EV:A05)", countSince(m, "EV:A03"), countSince(m, "EV:A05"));
+    runMs(400);
+    CHECK(countSince(m, "EV:A05") == 1 && countSince(m, "EV:A03") == 1, "ALL-OFF after 3 s of the new press");
+  });
+  subCase("hold of 3.2 s that starts inside a stall: E-STOP, then ALL-OFF", [] {
+    boot(); settleEgt(300); startFuel(1300); runMs(500);
+    size_t m = lines.size();
+    const uint64_t s0 = sim_us;
+    btnPulses(1e9, 3200000, s0 + 100000, s0 + 3300000);
+    stallMs(700); runMs(3000);
+    CHECK(countSince(m, "EV:A03") == 1 && countSince(m, "-> [BUTTON]") == 1 && countSince(m, "EV:A05") == 1,
+          "one E-STOP and one ALL-OFF (%d EV:A03, %d EV:A05)", countSince(m, "EV:A03"), countSince(m, "EV:A05"));
   });
 }

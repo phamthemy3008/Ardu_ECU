@@ -478,6 +478,27 @@ void testTrips() {
     CHECKM(first == lastConf + 1050 + 1800, "after a fuel interruption: E03 at last confirmed + %u", first - lastConf);
     CHECK(!g.e03(first + 10, false) && strcmp(g.e03Text(), "OPEN") == 0);
 
+    // The trip is latched while fuel stays on: 5 s of steady good frames afterwards (confirmed samples again) neither
+    // clear it nor change its text; fuel off clears it.
+    EgtGuard lt; uint32_t tl = 10000, tripAt = 0;
+    for (; tl < 13000; tl += P) lt.update(mkFrame(700.0), tl, true, 800.0f, 740.0f);
+    for (const uint32_t t0 = tl; tl < t0 + 5000 && !tripAt; tl += 10) {
+      if ((tl - t0) % P == 0) {
+        const char s = "FFFFFHLHLHH"[(tl - t0) / P % 11];
+        lt.update(s == 'F' ? mkFault(EgtFrame::OPEN) : mkFrame(s == 'H' ? 900.0 : 500.0), tl, true, 800.0f, 740.0f);
+      }
+      if (lt.e03(tl, true)) tripAt = tl;
+    }
+    CHECKM(tripAt && strcmp(lt.e03Text(), "UNCONFIRMED") == 0, "unconfirmed E03 at %u (%s)", tripAt, lt.e03Text());
+    int heldTicks = 0, ticks = 0;
+    for (uint32_t tt = tripAt + 10; tt <= tripAt + 5000; tt += 10) {
+      if ((tt - tripAt) % P == 0) lt.update(mkFrame(700.0), tt, true, 800.0f, 740.0f);
+      ticks++;
+      if (lt.e03(tt, true) && strcmp(lt.e03Text(), "UNCONFIRMED") == 0) heldTicks++;
+    }
+    CHECKM(heldTicks == ticks && lt.ok(tripAt + 5000), "fuel on, good frames: E03 UNCONFIRMED held %d of %d calls", heldTicks, ticks);
+    CHECK(!lt.e03(tripAt + 5010, false));
+
     // Another rule that trips first keeps its own text: TC unplugged, fuel on -> E03 after 1000 ms with "OPEN", and
     // the text stays "OPEN" after 1800 ms.
     EgtGuard u; first = 0;

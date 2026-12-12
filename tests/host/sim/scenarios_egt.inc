@@ -399,3 +399,44 @@ static void sc_egt_e03_unconfirmed() {
   CHECK(tripCode == 3 && fuelPadsOff(), "E03 latched, fuel off");
   CHECK(sdEventsContaining("ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED") == 1, "logged to SD");
 }
+
+// ---- E03 UNCONFIRMED: the purge decision does not use the rejected EGT value (last provisional pair low or high) ----
+static void sc_egt_e03_unconfirmed_purge() {
+  struct V { const char* pat; const char* what; };
+  for (V v : {V{"FFFFFHLHLHLL", "last provisional pair low (40 C)"}, V{"FFFFFHLHLHH", "last provisional pair high (700 C)"}}) {
+    subCase(std::string("true EGT 700 C, ") + v.what + ": E03, purge", [v] {
+      static const char* pat; pat = v.pat;
+      loopStepUs = 2000;
+      boot(); waitEgtOk(); settleEgt(700);
+      startFuel(1300); runMs(2000);
+      size_t m = lines.size(); e03uIdx = 0;
+      simEgtHook = [] {
+        const char s = pat[e03uIdx++ % strlen(pat)];
+        if (s == 'F') simEgtFault = MAX31855_FAULT_OPEN; else { simEgtFault = 0; simEgtC = s == 'H' ? 700 : 40; }
+      };
+      runMs(5000);
+      auto e3 = since(m, "ERR:E03|"); auto ev = since(m, "EV:A0");
+      CHECK(e3.size() == 1 && e3[0].s == "ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED", "one E03 UNCONFIRMED (%s)", e3.empty() ? "-" : e3[0].s.c_str());
+      CHECK(ev.size() == 1 && ev[0].s == "EV:A03|EGT=ERR", "EV:A03|EGT=ERR (%s)", ev.empty() ? "-" : ev[0].s.c_str());
+      runMs(20000);
+      CHECK(purgeActive && startTargetUs == PURGE_STARTER_US && near(padOut(PIN_ESC_START), PURGE_STARTER_US) && fuelPadsOff(),
+            "purge running at %d us 20 s later (purge %d, pad %ld)", PURGE_STARTER_US, (int)purgeActive, padOut(PIN_ESC_START));
+      simEgtHook = nullptr;
+    });
+  }
+  subCase("starter running at 1100 us, last provisional pair low: E03 raises it to the purge speed", [] {
+    loopStepUs = 2000;
+    boot(); waitEgtOk(); settleEgt(700);
+    startFuel(1300, 1100); runMs(2000);
+    size_t m = lines.size(); e03uIdx = 0;
+    simEgtHook = [] {
+      const char s = "FFFFFHLHLHLL"[e03uIdx++ % 12];
+      if (s == 'F') simEgtFault = MAX31855_FAULT_OPEN; else { simEgtFault = 0; simEgtC = s == 'H' ? 700 : 40; }
+    };
+    runMs(5000);
+    auto ev = since(m, "EV:A0");
+    CHECK(ev.size() == 1 && ev[0].s == "EV:A03|START=1300" && purgeActive && startTargetUs == PURGE_STARTER_US,
+          "EV:A03|START=1300, purge armed (%s, purge %d)", ev.empty() ? "-" : ev[0].s.c_str(), (int)purgeActive);
+    simEgtHook = nullptr;
+  });
+}

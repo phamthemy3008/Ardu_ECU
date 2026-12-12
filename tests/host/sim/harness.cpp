@@ -231,7 +231,7 @@ void sim_advance_us(uint64_t us) {
       simPanic("task_wdt");
     }
   }
-  sim_us = target;
+  if (sim_us < target) sim_us = target;   // a timer callback may itself have advanced time (delayMicroseconds)
 }
 
 // UART TX timing model (off unless simTxUsPerByte > 0) of core 3.3.11 / IDF 5.5 (uart_tx_all + NOSPLIT ring buffer):
@@ -497,6 +497,7 @@ static const Scenario scenarios[] = {
   {"safety_button",              sc_button,              "button: debounced press = estop, 3 s = alloff, never OTA"},
   {"safety_button_stuck_boot",   sc_button_stuck_at_boot,"button held during boot is not a press"},
   {"safety_button_supervisor", sc_safety_button_supervisor, "button sampled in the supervisor tick: short press during a loop stall cuts fuel"},
+  {"safety_button_interference", sc_safety_button_interference, "button input interference: no cut while the loop runs; after a supervisor cut no phantom 3 s hold"},
   {"safety_purge",               sc_purge,               "purge: EGT invalid start, COOL_DONE 5 s, 60/120 s time-outs"},
   {"safety_purge_cancel",        sc_purge_cancel,        "purge cancelled by starter/alloff, handed over on fuel"},
   {"safety_estop_table",         sc_estop_table,         "E-STOP table: thermal -> purge; cold/never energised -> EV:A04; operator keeps a running starter; automatic cause bounds it"},
@@ -559,6 +560,7 @@ static const Scenario scenarios[] = {
   {"egt_glitch",              sc_egt_glitch,           "plausible / bit-shifted / over-range glitches beside faults, glitch after a burst: no trip"},
   {"egt_e03",                 sc_egt_e03,              "EGT invalid with fuel on -> ERR:E03|EGT_INVALID|FAULT=.. <= 1 s, latch; fuel off / esccal: none; flapping trips"},
   {"egt_e03_unconfirmed",     sc_egt_e03_unconfirmed,  "fuel on, fault bursts between unconfirmed frames -> ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED"},
+  {"egt_e03_unconfirmed_purge", sc_egt_e03_unconfirmed_purge, "E03 UNCONFIRMED on a hot engine: EV:A03|EGT=ERR and purge, whatever the last rejected value"},
   {"egt_refusals",            sc_egt_refusals,         "valve1/valve2/pump refused EGT_INVALID while invalid, accepted once valid"},
   {"egt_estop_purge",         sc_egt_estop_purge,      "estop with EGT invalid (DO open): fail-closed purge, COOL_TIMEOUT at 60 s"},
   {"egt_pegt_100",            sc_egt_pegt_100,         "projection over PEGT_MAX below 100 C does not trip; above 100 C it does"},
@@ -596,6 +598,7 @@ static const Scenario scenarios[] = {
   {"ser_burst",                sc_ser_burst,           "pasted bursts on a running engine: loop never waits for the UART, every line executed or reported"},
   {"ser_deadlines",            sc_ser_deadlines,       "E06 / estop line / button / purge during a burst"},
   {"ser_dash_seq",             sc_ser_dash_seq,        "dashboard sequences never refused BUSY (both availableForWrite models)"},
+  {"ser_stop_mixed",           sc_ser_stop_mixed,      "floods of different STOP lines: outputs off after the first line, no E05/E04, loop pass <= 60 ms"},
   {"ser_stop_lines",           sc_ser_stop_lines,      "STOP lines: outputs switched before anything is printed, echo after, coalesced, quiet drop count"},
 };
 struct Exp { const char* name; void (*fn)(); };

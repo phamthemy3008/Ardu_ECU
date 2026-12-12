@@ -333,7 +333,14 @@ static void sc_tel_sd_swap() {
           "appends to its own file, no second header");
   });
   subCase("another card where every log name is used", [&] {
-    pullAndBack([] { sdFiles.clear(); for (int i = 0; i < 1000; i++) sdFiles[logName(i)] = "old\r\n"; });
+    static std::string pathAtProbe; static int probeNameShown = 0, probes = 0;
+    pullAndBack([] {
+      sdFiles.clear(); for (int i = 0; i < 1000; i++) sdFiles[logName(i)] = "old\r\n";
+      pathAtProbe = sdLogPath;   // the name search must not show up in sdLogPath (sdstatus / resume line)
+      simSdExistsHook = [](const char*) { probes++; if (pathAtProbe != sdLogPath) probeNameShown++; };
+    });
+    simSdExistsHook = nullptr;
+    CHECK(probes > 5 && probeNameShown == 0, "sdLogPath unchanged during the name search (%d of %d probes saw another name)", probeNameShown, probes);
     auto fl = fileLines("/ECU999.CSV");
     CHECK(std::string(sdLogPath) == "/ECU999.CSV" && fl.size() > 4 && fl[0] == "old" && fl[1] == CSV_SEPARATOR && fl[2] == CSV_HEADER &&
           fileRowsWith("/ECU999.CSV", "SD_LOG_RESUMED|DROPPED=") == 1 && sdFiles["/ECU000.CSV"] == "old\r\n",
@@ -354,7 +361,11 @@ static void sc_tel_logidx() {
   });
   sdFiles.clear(); for (int i = 0; i < 150; i++) sdFiles[logName(i)] = "old\r\n";
   rebootKeep("card with ECU000..ECU149 from older firmware", [] {
+    static int probeNameShown = 0;
+    simSdExistsHook = [](const char*) { if (std::string(sdLogPath) != "/ECU000.CSV") probeNameShown++; };
     boot(); runMs(1000);
+    simSdExistsHook = nullptr;
+    CHECK(probeNameShown == 0, "sdLogPath keeps its value until the free name is known (%d probes saw another)", probeNameShown);
     CHECK(std::string(sdLogPath) == "/ECU150.CSV" && nvsGet<uint16_t>("logidx", 0) == 151 && simSdExistsCalls <= 20,
           "/ECU150.CSV after %d exists() calls (old scan: 151), logidx 151", simSdExistsCalls);
     CHECK(sdFiles["/ECU149.CSV"] == "old\r\n", "existing file untouched");
@@ -519,7 +530,7 @@ static void sc_tel_help_cfg() {
 static void sc_tel_cfg_repair() {
   subCase("old repository default URL + old rpmfilter default in NVS", [] {
     nvsPut<float>("pegtLimit", 740.0f); nvsPut<uint32_t>("rpmfilter", 450);
-    nvsStore["otaurl"] = "https://raw.githubusercontent.com/someone/Adru_ECU/main/f.bin";
+    nvsStore["otaurl"] = "https://raw.githubusercontent.com/someone/Adru_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin";
     boot(); runMs(1500);
     CHECK(nvsStore["otaurl"] == "" && nvsGet<uint32_t>("rpmfilter", 0) == 250 &&
           countSince(0, "NVS: Saved safety & setup config to ESP32 Flash NVS.") == 1, "repaired values written back once");
@@ -528,5 +539,31 @@ static void sc_tel_cfg_repair() {
     nvsPut<float>("pegtLimit", 740.0f); int w0 = nvsWrites;
     boot(); runMs(1500);
     CHECK(countSince(0, "NVS: Saved") == 0, "not rewritten (%d NVS writes incl. logidx)", nvsWrites - w0);
+  });
+  // the earlier default OTA URL is cleared once per device; a URL the operator sets is kept across boots
+  static const std::string oldUrl = "https://raw.githubusercontent.com/someone/Ardu_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin";
+  subCase("new device: set ota url <earlier default>, two reboots: kept", [] {
+    nvsStore.clear();
+    rebootKeep("boot 1: set ota url", [] {
+      boot(); runMs(100); cmd("set ota url " + oldUrl); runMs(1500);
+      CHECK(nvsStore["otaurl"] == oldUrl, "saved to NVS");
+    });
+    for (int b = 2; b <= 3; b++) rebootKeep("boot " + std::to_string(b), [] {
+      boot(); runMs(1500);
+      CHECK(std::string(otaUrl) == oldUrl && nvsStore["otaurl"] == oldUrl && countSince(0, "CFG(") == 0, "kept, no notice ('%s')", otaUrl);
+    });
+  });
+  subCase("NVS with the earlier default, no migration key: cleared on the first boot only", [] {
+    nvsStore.clear(); nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = oldUrl;
+    rebootKeep("boot 1", [] {
+      boot(); runMs(1500);
+      CHECK(otaUrl[0] == '\0' && nvsStore["otaurl"] == "" && countSince(0, "CFG(NVS): otaurl") == 1 && countSince(0, "NVS: Saved") == 1,
+            "cleared with one notice, written back once");
+      cmd("set ota url " + oldUrl); runMs(1500);
+    });
+    rebootKeep("boot 2: the URL set again is kept", [] {
+      boot(); runMs(1500);
+      CHECK(std::string(otaUrl) == oldUrl && countSince(0, "CFG(") == 0, "kept, no notice ('%s')", otaUrl);
+    });
   });
 }

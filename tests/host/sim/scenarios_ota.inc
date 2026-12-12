@@ -165,7 +165,7 @@ static void sc_ota_url_typo() {
     CHECK(otaUrl[0] == '\0' && countSince(0, "CFG(NVS): otaurl old repository default -> empty (set ota url <your server>)") == 1,
           "emptied in RAM with one notice ('%s')", otaUrl);
     runMs(1500);
-    CHECK(nvsStore["otaurl"] == "" && countSince(0, "NVS: Saved") == 1, "written back once");
+    CHECK(nvsStore["otaurl"] == "" && countSince(0, "NVS: Saved") == 1 && nvsGet<uint8_t>("otamig", 0) == 1, "written back once, migration key set");
     size_t m = lines.size(); WiFi.st = WL_CONNECTED; runMs(100);
     CHECK(simHttpGets == 0 && hasLine(m, "HTTP OTA: no OTA URL set - automatic check skipped.") && countSince(m, "EV:OTA") == 0,
           "automatic check skipped with one informational line, no EV, no window");
@@ -174,11 +174,39 @@ static void sc_ota_url_typo() {
     m = lines.size(); cmd("ota confirm");
     CHECK(oneEv(m, "EV:OTA_ERR|NO_URL") && simHttpUpdates == 0, "ota confirm -> NO_URL");
   });
-  subCase("loadcfg of an exported file with the old default", [&raw] {
+  for (const std::string& u : {typo, raw}) subCase("NVS holds " + u + " and the migration key: kept", [&u] {
+    nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = u; nvsPut<uint8_t>("otamig", 1);
+    boot(); runMs(1500);
+    CHECK(std::string(otaUrl) == u && nvsStore["otaurl"] == u && countSince(0, "CFG(") == 0 && countSince(0, "NVS: Saved") == 0,
+          "kept, no notice, not rewritten ('%s')", otaUrl);
+  });
+  subCase("NVS holds another file on that host, no migration key: kept, key set", [&raw] {
+    const std::string u = "https://raw.githubusercontent.com/someone/Ardu_ECU/main/f.bin";
+    nvsPut<float>("pegtLimit", 740.0f); nvsStore["otaurl"] = u;
+    boot(); runMs(1500);
+    CHECK(std::string(otaUrl) == u && nvsStore["otaurl"] == u && countSince(0, "CFG(") == 0 && nvsGet<uint8_t>("otamig", 0) == 1,
+          "kept, no notice, migration key set ('%s')", otaUrl);
+  });
+  for (const std::string& u : {typo, raw}) subCase("loadcfg of an exported file with the old default " + u, [&u] {
     boot(); waitEgtOk(); strcpy(otaUrl, SIM_OTA_URL);
-    sdFiles["/ECUCFG.TXT"] = "otaurl=" + raw + "\n";
+    sdFiles["/ECUCFG.TXT"] = "otaurl=" + u + "\n";
     size_t m = lines.size(); cmd("loadcfg");
     CHECK(otaUrl[0] == '\0' && hasLine(m, "CFG(SD): otaurl old repository default -> empty (set ota url <your server>)"), "emptied with a notice");
+  });
+  subCase("loadcfg of a file with another file on that host: kept", [] {
+    const std::string u = "https://raw.githubusercontent.com/someone/Ardu_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/test.bin";
+    boot(); waitEgtOk(); strcpy(otaUrl, SIM_OTA_URL);
+    sdFiles["/ECUCFG.TXT"] = "otaurl=" + u + "\n";
+    size_t m = lines.size(); cmd("loadcfg");
+    CHECK(std::string(otaUrl) == u && countSince(m, "CFG(") == 0, "kept as in the file ('%s')", otaUrl);
+  });
+  for (int wifi = 0; wifi < 2; wifi++) subCase(std::string("empty URL, WiFi ") + (wifi ? "on" : "off") + ": ota check / ota confirm -> NO_URL", [wifi] {
+    boot(); waitEgtOk(); runMs(100);
+    if (wifi) { WiFi.st = WL_CONNECTED; runMs(100); }
+    size_t m = lines.size(); cmd("ota check");
+    CHECK(oneEv(m, "EV:OTA_ERR|NO_URL") && simHttpGets == 0, "ota check -> NO_URL (%s)", firstEv(m).c_str());
+    m = lines.size(); cmd("ota confirm");
+    CHECK(oneEv(m, "EV:OTA_ERR|NO_URL") && simHttpUpdates == 0, "ota confirm -> NO_URL (%s)", firstEv(m).c_str());
   });
   subCase("set ota url keeps what the operator typed", [&typo] {
     boot(); runMs(50);
@@ -544,6 +572,16 @@ static void sc_ota_pending_window() {
     CHECK(!otaUpdatePending && hasLine(m, "HTTP OTA: pending update canceled (URL changed).") && countSince(m, "EV:OTA_CANCELED") == 1,
           "canceled once (pending=%d)", (int)otaUpdatePending);
     CHECK(hasLine(m, "HTTP OTA: No update pending to confirm.") && simHttpUpdates == 0, "nothing flashed from a URL that was never checked");
+  });
+  subCase("loadcfg alone that changes the URL: window closed at once, OTA=OFF, a later confirm flashes nothing", [] {
+    otaReady(); otaPendingNow();
+    sdFiles["/ECUCFG.TXT"] = "otaurl=https://ecu.example/other/firmware.bin\n";
+    size_t m = lines.size(); cmd("loadcfg");
+    CHECK(!otaUpdatePending && countSince(m, "EV:OTA_CANCELED") == 1 && webField(webSince(m), "OTA") == "OFF",
+          "no window right after loadcfg, one EV:OTA_CANCELED, OTA=%s", webField(webSince(m), "OTA").c_str());
+    answer(200, SIM_OTA_BIN, 1000000);
+    m = lines.size(); cmd("ota confirm");
+    CHECK(hasLine(m, "HTTP OTA: No update pending to confirm.") && simHttpUpdates == 0 && simHttpUpdateFlashed == 0, "nothing flashed");
   });
   subCase("set ota url with the same URL keeps the window", [] {
     otaReady(); otaPendingNow();

@@ -254,6 +254,17 @@ void simNoise(double sigma, double& oldGradStd, double& newGradStd, double& oldP
 
 void testReplay(const std::string& root) {
   const std::string sdDir = root + "/LogFileFromSD", telDir = root + "/PROJECT_CURRENT/Docs/BringUp_Logs";
+  // The replay needs the recorded logs of the repository: a missing folder is a failed check that names it, no replay.
+  std::vector<std::string> missing;
+  for (const std::string& d : {sdDir, telDir}) {
+    DIR* h = opendir(d.c_str());
+    if (h) closedir(h); else missing.push_back(d);
+  }
+  if (!missing.empty()) {
+    beginTest("replay: all SD logs + telemetry, default limits");
+    for (const std::string& d : missing) CHECKM(false, "missing directory %s (recorded logs needed for the replay)", d.c_str());
+    return;
+  }
   std::vector<std::string> csvs = listDir(sdDir, "ECU", ".CSV");
   std::vector<std::string> tels = listDir(telDir, "Telemetry_Log", ".txt");
 
@@ -337,7 +348,8 @@ void testReplay(const std::string& root) {
     note("logged old dEGT on %zu quiet fuel-on rows (EGT>100): std %.2f C/s -> equivalent read noise %.3f C", quiet.size(), sOld, sigma);
     note("same noise through EgtGuard: dEGT std %.2f C/s (old %.2f), PEGT std %.2f C (old %.2f) -> %.1fx less noise",
          ng, og, np, op, op / np);
-    note("all %zu fuel-on rows EGT>100 (incl. real transients): logged old dEGT p1 %.1f p99 %.1f C/s",
-         s.size(), s[s.size() / 100], s[s.size() * 99 / 100]);
+    if (!s.empty())
+      note("all %zu fuel-on rows EGT>100 (incl. real transients): logged old dEGT p1 %.1f p99 %.1f C/s",
+           s.size(), s[s.size() / 100], s[s.size() * 99 / 100]);
   }
 }

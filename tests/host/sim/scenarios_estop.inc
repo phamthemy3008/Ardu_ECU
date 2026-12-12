@@ -17,6 +17,26 @@ static void sc_estop_table() {
     CHECK(hasLine(m, "-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot). Hold 3 s = ALL OFF incl. starter, NO purge."),
           "the press line says what a 3 s hold does");
   });
+  // ESC calibration drives the ESCs with the valves closed: not "fuel or igniter energised since boot"
+  for (int during = 0; during < 2; during++)
+    subCase(during ? "TC unplugged at power-on, estop during esccal: EV:A04, starter stays at the safe value"
+                   : "TC unplugged at power-on, esccal ran, then estop: EV:A04, starter stays at the safe value", [during] {
+      simEgtC = NAN; boot(); runMs(500);
+      cmd("esccal start"); runMs(during ? 2000 : 6000);
+      size_t m = lines.size(); cmd("estop");
+      long maxPad = 0;
+      for (int i = 0; i < 300; i++) { runMs(100); maxPad = std::max(maxPad, padOut(PIN_ESC_START)); }
+      CHECK(hasLine(m, "EV:A04") && countSince(m, "EV:A0") == 1 && !escCalActive && !purgeActive && startTargetUs == ESC_SAFE_US &&
+            maxPad <= ESC_SAFE_US + 2 && !outputsEverOn, "EV:A04, calibration over, starter never above %d us (pad max %ld)", ESC_SAFE_US, maxPad);
+    });
+  subCase("starter 1600, cold valid EGT: button press leaves the starter running, PURGE=0", [] {
+    boot(); waitEgtOk(); runMs(500);
+    cmd("starter 1600"); runMs(1000);
+    size_t m = lines.size();
+    pinInput[PIN_BUTTON] = LOW; runMs(100); pinInput[PIN_BUTTON] = HIGH; runMs(10000);
+    CHECK(hasLine(m, "EV:A03|START=1600") && countSince(m, "EV:A0") == 1 && startTargetUs == 1600 && !purgeActive &&
+          near(padOut(PIN_ESC_START), 1600) && webField(lastWebData(), "PURGE") == "0", "EV:A03|START=1600, starter kept, PURGE=0 (purge %d)", (int)purgeActive);
+  });
   for (int unplugged = 0; unplugged < 2; unplugged++)
     subCase(unplugged ? "starter 1600, TC unplugged at power-on: operator estop leaves the starter running"
                       : "starter 1600, cold valid EGT: operator estop leaves the starter running", [unplugged] {
@@ -136,6 +156,13 @@ static void sc_trip2_e04_purge() {
   CHECK(!purgeActive && startTargetUs == 1200, "starter command takes over");
   runMs(10000);
   CHECK(startTargetUs == 1200 && countSince(m, "EV:A06") == 0, "operator keeps the starter");
+  // any other code while latched (direct trip call): one TRIP2 line, no purge timer, the starter is kept
+  for (uint8_t code : {3, 5, 6, 7}) {
+    m = lines.size();
+    tripEngine(code, "TEST"); runMs(5);
+    CHECK(countSince(m, "EV:TRIP2|E0" + std::to_string(code)) == 1 && !purgeActive && startTargetUs == 1200 && tripCode == 2,
+          "TRIP2 E0%u: no purge timer, starter kept (purge %d, starter %d)", (unsigned)code, (int)purgeActive, startTargetUs);
+  }
 }
 
 // alloff (and the 3 s button hold) never purges: a hot or possibly hot engine gets one warning line

@@ -10,6 +10,7 @@ extern std::map<std::string, std::string> sdFiles;   // in-memory card
 extern bool sdCardPresent;      // card in the slot
 extern bool simSdWriteFail;     // card present but every open-for-write fails (corrupt / write-protected)
 extern int simSdExistsCalls, simSdBeginCalls, simSdEndCalls;
+inline void (*simSdExistsHook)(const char* path) = nullptr;   // called on every SD.exists()
 class File {
  public:
   std::string path; bool ok = false; bool writing = false; size_t pos = 0;
@@ -49,7 +50,7 @@ class SDFS {
   }
   void end() { simSdEndCalls++; mounted = false; }
   int cardType() { return mounted && sdCardPresent ? CARD_SD : CARD_NONE; }
-  bool exists(const char* p) { simSdExistsCalls++; return mounted && sdCardPresent && sdFiles.count(p) > 0; }
+  bool exists(const char* p) { simSdExistsCalls++; if (simSdExistsHook) simSdExistsHook(p); return mounted && sdCardPresent && sdFiles.count(p) > 0; }
   bool remove(const char* p) { if (!mounted || !sdCardPresent) return false; sdFiles.erase(p); return true; }
   File open(const char* p, const char* mode) {
     File f; f.path = p;
