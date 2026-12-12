@@ -19,13 +19,20 @@
 //     (even / odd interval medians differ >= 15 %) and the 8 sums of neighbouring intervals agree within +-15 % -> two
 //     pulses per period at unequal spacing (shape PAIR unless AMBIG). Reported like AMBIG, never VALID. Its value (2
 //     pulses per sum: the true speed at ppr 2, 2 x at ppr 1; at ppr 2 a bounce beyond the chatter window also reads
-//     2 x) is the E06 candidate (window and fast path) and extends the step reference.
+//     2 x) is the E06 candidate (window and fast path) and extends the step reference. Against a live reference set by
+//     VALID evaluations, a pair 1.6..2.5 x it and not reachable at 150,000 RPM/s is an occurrence: the first is only
+//     ambiguous (reference kept, E06 on the higher single train); a second within PAIR_HOLD_MS (700 ms) establishes
+//     it (the roles above) while occurrences recur within 700 ms. Released (reference = the measurement again) when none
+//     occurred for 700 ms, the occurrences spanned < PAIR_FACT_MS (800 ms) and a single train agrees with the kept
+//     reference (0.625..1.6 x, plausible step).
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
 //   window median when that lies within the plausible-step envelope of the last VALID (>= 50 % singles of it).
-//   Step reference = the last VALID, extended by ambiguous evaluations while the train continues (<= 2 s old): a value
-//   0.4..0.625 x of it is AMBIG (a lost every-2nd pulse is never accepted as half speed; E06 then uses 2 x), a
+//   Step reference = the last VALID, extended by ambiguous evaluations while the train continues (<= 2 s old; it counts
+//   as set by VALID evaluations while each extension is 0.625..1.6 x the previous value): a value 0.4..0.625 x of
+//   it (or of the kept reference while a pair is established) is AMBIG (a lost every-2nd pulse is never accepted as
+//   half speed; E06 then uses 2 x), a
 //   1.6..2.5 x rise faster than 20,000 RPM/s is AMBIG (extra pulse).
 //   States: VALID, STALE (pulses stopped, held <= 300 ms, capped by 60e6/(age*ppr)), LOST_NOISY, NO_SIGNAL.
 //   rpm() = VALID value / STALE hold / 0. Never a model, a ceiling or an older value.
@@ -88,7 +95,7 @@ public:
   static constexpr uint32_t EVAL_MS = 100, FAST_MS = 10, STALE_HOLD_MS = 300, HOLD_MS = 500;
   static constexpr uint32_t QUAL_RPM = 30000, QUAL_MS = 2000, LOSS_MS = 1500, W07_FUEL_MS = 3000, W07_GAP_MS = 5000;
   static constexpr uint32_t W08_GAP_FUEL_MS = 5000, W08_GAP_REST_MS = 30000, RELOCK_MS = 2000, REST_MS = 2000;
-  static constexpr uint32_t STORM_EDGES_PS = 60000;
+  static constexpr uint32_t STORM_EDGES_PS = 60000, PAIR_HOLD_MS = 700, PAIR_FACT_MS = 800;
   static constexpr float PLAUSIBLE_MAX_RPM = 400000.0f;  // 1.6 x highest legal limit: faster trains are not a shaft
   static constexpr float TRUST_MAX_RPM = 25000.0f;       // trusted only if acquired at or below this
   static constexpr float DRPM_MAX = 150000.0f;           // plausible |dRPM/dt| (RPM/s)
@@ -271,7 +278,7 @@ private:
   uint32_t lastEdges_, lastPulses_, lastShort_, baseEdges_, basePulses_, baseShort_, stormCount_, stormBase_;
   uint32_t lastEvalMs_, lastFastMs_, lastEvalUs_, staleSinceMs_, fuelSinceMs_, qualSinceMs_, qualLastMs_, lostSinceMs_;
   uint32_t w07LastMs_, w08LastMs_, lastValidMs_, osWinMs_, restRefMs_, refMs_;
-  float refV_; bool refOn_, chain_;
+  float refV_, keptV_; bool refOn_, chain_, refValid_; uint8_t pairHyp_; uint32_t pairOccMs_, pairSinceMs_, keptMs_;
   uint32_t edgesPs_, pulsesPs_, shortPs_, medianUs_, period_, edgesAtValid_;
   float rpm_, frpm_, rawRpm_, rpmFast_, lastValid_, tripRpm_, candA_, candB_, e06v_, fastMul_, restRef_, w08Rpm_;
   State state_; uint8_t shape_, quality_, osWin_, osFast_, lostFast_;
@@ -296,7 +303,7 @@ private:
     stormCount_ = stormBase_ = 0;
     lastEvalMs_ = lastFastMs_ = lastEvalUs_ = staleSinceMs_ = fuelSinceMs_ = qualSinceMs_ = qualLastMs_ = lostSinceMs_ = 0;
     w07LastMs_ = w08LastMs_ = lastValidMs_ = osWinMs_ = restRefMs_ = refMs_ = 0;
-    refV_ = 0.0f; refOn_ = chain_ = false;
+    refV_ = keptV_ = 0.0f; refOn_ = chain_ = refValid_ = false; pairHyp_ = 0; pairOccMs_ = pairSinceMs_ = keptMs_ = 0;
     edgesPs_ = pulsesPs_ = shortPs_ = medianUs_ = period_ = edgesAtValid_ = 0;
     rpm_ = frpm_ = rawRpm_ = rpmFast_ = lastValid_ = tripRpm_ = candA_ = candB_ = e06v_ = restRef_ = w08Rpm_ = 0.0f;
     fastMul_ = 1.0f;
@@ -622,6 +629,12 @@ private:
   }
 
   void tripOverspeed(float v) { if (!overspeed_) { overspeed_ = true; tripRpm_ = v; } }
+  // v is 1.6..2.5 x a live reference set by VALID evaluations and not physically reachable since (an extra pulse).
+  bool contradicts(float v, bool refLive, uint32_t nowMs) const {
+    if (!(refLive && refValid_)) return false;
+    const float k = v / refV_;
+    return k >= 1.6f && k <= 2.5f && !plausibleStep(v, refV_, nowMs - refMs_);
+  }
 
   // Fast over-speed path (every 10 ms). Armed by the last evaluation (value >= 85 % of the limit, fuel on).
   void fastPath(uint32_t nowUs, bool fuelOn) {
@@ -696,10 +709,11 @@ private:
     // Candidate of this evaluation: the measurement, else the higher self-consistent train.
     // An alternating train (two pulses per period at unequal spacing) gives the pair candidate, reported ambiguous. Not
     // for chatter; at ppr 1 only when no train is self-consistent (there a self-consistent train never under-reads).
-    float cand = e.ok ? e.v : 0.0f; bool candOnA = onA, candPair = false, pair = false;
+    float cand = e.ok ? e.v : 0.0f, single = 0.0f; bool candOnA = onA, singleOnA = onA, candPair = false, pair = false;
     if (!e.ok && !stormed) {
       if (ea.ok && ea.v <= PLAUSIBLE_MAX_RPM) { cand = ea.v; candOnA = true; }
       if (eb.ok && eb.v > cand && eb.v <= PLAUSIBLE_MAX_RPM) { cand = eb.v; candOnA = false; }
+      single = cand; singleOnA = candOnA;
       if (shape_ != SH_CHATTER && (ppr_ == 2u || cand <= 0.0f)) {
         const Est ep = fitPair(aTs_, aCnt_, nowUs);
         pair = ep.ok && ep.v <= PLAUSIBLE_MAX_RPM;
@@ -708,13 +722,33 @@ private:
       }
     }
     bool ambig = (shape_ == SH_AMBIG || pair) && cand > 0.0f;
-    // Step check against the reference (last VALID or ambiguous value, <= RELOCK_MS old): 0.4..0.625 x is a lost
-    // every-2nd pulse (or a vanished 2nd pulse), an implausible ~2 x is an extra pulse -> ambiguous.
-    float mul = 1.0f; bool upStep = false;
     const bool refLive = refOn_ && (uint32_t)(nowMs - refMs_) <= RELOCK_MS && refV_ > 0.0f;
+    // Pair hypothesis against a reference set by VALID evaluations: a pair candidate that contradicts it is first one
+    // occurrence (ambiguous, reference kept, E06 without it); a second one within PAIR_HOLD_MS establishes it (the pair
+    // takes every role, as without a VALID reference) while occurrences recur within PAIR_HOLD_MS. Released when none
+    // occurred for PAIR_HOLD_MS, the occurrences spanned < PAIR_FACT_MS (a longer pair is a fact) and the measurement
+    // (a single train) agrees with the kept reference.
+    bool keepRef = false;
+    if (pairHyp_ != 0u && (!refLive || (pairHyp_ == 1u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS))) pairHyp_ = 0;
+    if (candPair && (pairHyp_ != 0u || contradicts(cand, refLive, nowMs))) {
+      if (pairHyp_ < 2u && refValid_) { keptV_ = refV_; keptMs_ = refMs_; }
+      if (pairHyp_ == 0u) {
+        pairHyp_ = 1; pairSinceMs_ = nowMs; ambig = true; keepRef = true;
+        cand = single; candOnA = singleOnA; candPair = false;
+      } else pairHyp_ = 2;
+      pairOccMs_ = nowMs;
+    } else if (pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&
+               (uint32_t)(pairOccMs_ - pairSinceMs_) < PAIR_FACT_MS) {
+      const float k = e.v / keptV_;
+      if (k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_)) { pairHyp_ = 0; refV_ = e.v; refMs_ = nowMs; }
+    }
+    // Step check against the reference (last VALID or ambiguous value, <= RELOCK_MS old): 0.4..0.625 x is a lost
+    // every-2nd pulse (or a vanished 2nd pulse; also of the kept reference while a pair is established), an implausible
+    // ~2 x is an extra pulse -> ambiguous.
+    float mul = 1.0f; bool upStep = false;
     if (cand > 0.0f && refLive) {
-      const float ratio = cand / refV_;
-      if (ratio >= 0.40f && ratio <= 0.625f) { e.ok = false; ambig = true; mul = 2.0f; shape_ = SH_STEP; }
+      const float ratio = cand / refV_, kr = (pairHyp_ == 2u && keptV_ > 0.0f) ? cand / keptV_ : 0.0f;
+      if ((ratio >= 0.40f && ratio <= 0.625f) || (kr >= 0.40f && kr <= 0.625f)) { e.ok = false; ambig = true; mul = 2.0f; shape_ = SH_STEP; }
       else if (e.ok && ratio >= 1.6f && ratio <= 2.5f && !plausibleStep(e.v, refV_, nowMs - refMs_, STEP2X_RPM_PS)) {
         e.ok = false; ambig = true; upStep = true; shape_ = SH_STEP;   // the reference is kept (not extended)
       }
@@ -770,8 +804,10 @@ private:
     }
     // Step reference: every VALID; ambiguous values extend it while the train is continuous (a NO_SIGNAL evaluation
     // ends the chain, so a restart after a stop re-acquires within RELOCK_MS).
-    if (state_ == VALID) { refV_ = rpm_; refMs_ = nowMs; refOn_ = true; chain_ = true; }
-    else if (ambig_ && !upStep && e06v_ > 0.0f && (chain_ || !refLive)) {
+    if (state_ == VALID) { refV_ = rpm_; refMs_ = nowMs; refOn_ = true; chain_ = true; refValid_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }
+    else if (ambig_ && !upStep && !keepRef && e06v_ > 0.0f && (chain_ || !refLive)) {
+      const float k = refLive ? e06v_ / refV_ : 0.0f;              // still VALID-derived: a continuation of it
+      refValid_ = refValid_ && k > 0.625f && k < 1.6f;
       refV_ = e06v_; refMs_ = nowMs; refOn_ = true; chain_ = true;
     }
     else if (state_ == NO_SIGNAL) chain_ = false;

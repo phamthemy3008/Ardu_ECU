@@ -58,14 +58,14 @@ M = [
                                                              "    if (ppr_ == 1u && allNear) return SH_CHATTER;   // bounce at a mid-period edge (ppr 1: train (b) cannot under-read)\n    return SH_CHATTER;")]),
   ("N06", "ppr-1 'near' chatter rule also at ppr 2", [("if (ppr_ == 1u && allNear) return SH_CHATTER;", "if (allNear) return SH_CHATTER;")]),
   ("N07", "mid-period extra pulses not excluded from CHATTER", [("if (best * 100u > 15u * (uint64_t)T || mid) allHug = false;", "(void)mid; if (best * 100u > 15u * (uint64_t)T) allHug = false;")]),
-  ("N08", "down-step (0.4..0.625 x) not flagged", [("if (ratio >= 0.40f && ratio <= 0.625f) {", "if (ratio >= 0.40f && ratio <= 0.0f) {")]),
+  ("N08", "down-step (0.4..0.625 x) not flagged", [("if ((ratio >= 0.40f && ratio <= 0.625f) || (kr >= 0.40f && kr <= 0.625f)) {", "if ((ratio >= 0.40f && ratio <= 0.0f) || (kr >= 0.40f && kr <= 0.0f)) {")]),
   ("N09", "E06 not on the higher candidate", [("    else if (!stormed && cand > 0.0f) {\n      e06v_ = mul * cand;", "    else if (false && !stormed && cand > 0.0f) {\n      e06v_ = mul * cand;")]),
   ("N10", "no x2 after a halving", [("{ e.ok = false; ambig = true; mul = 2.0f; shape_ = SH_STEP; }", "{ e.ok = false; ambig = true; mul = 1.0f; shape_ = SH_STEP; }")]),
   ("N11", "fast E07 rule disabled", [("if (lostFast_ >= 2u) lossTrip_ = true;", "if (lostFast_ >= 200u) lossTrip_ = true;")]),
   ("N12", "fast E07 on a single evaluation", [("if (lostFast_ >= 2u) lossTrip_ = true;", "if (lostFast_ >= 1u) lossTrip_ = true;")]),
   ("N13", "fast E07 from 30 % of the limit", [("lastValid_ >= 0.85f * maxRpm_) {", "lastValid_ >= 0.30f * maxRpm_) {")]),
-  ("N14", "storm guard disabled", [("STORM_EDGES_PS = 60000;", "STORM_EDGES_PS = 6000000;")]),
-  ("N15", "storm guard at 20k edges/s", [("STORM_EDGES_PS = 60000;", "STORM_EDGES_PS = 20000;")]),
+  ("N14", "storm guard disabled", [("STORM_EDGES_PS = 60000,", "STORM_EDGES_PS = 6000000,")]),
+  ("N15", "storm guard at 20k edges/s", [("STORM_EDGES_PS = 60000,", "STORM_EDGES_PS = 20000,")]),
   ("N16", "interrupt never re-enabled after a storm", [("    if (irqOff_) { RPMV2_IRQ_ENABLE(); irqOff_ = false; }\n", "    if (false) { RPMV2_IRQ_ENABLE(); irqOff_ = false; }\n")]),
   ("N17", "no neutral hold for the qualification run", [("} else if (!(state_ != VALID && edgesGo && qualRun_ && (uint32_t)(nowMs - qualLastMs_) <= HOLD_MS)) qualRun_ = false;", "} else qualRun_ = false;")]),
   ("N18", "no neutral hold for the E06 window count", [("} else if (!(fuelOn && edgesGo && osWin_ && (uint32_t)(nowMs - osWinMs_) <= HOLD_MS)) osWin_ = 0;", "} else osWin_ = 0;")]),
@@ -73,7 +73,7 @@ M = [
   ("N20", "re-lock disabled", [("const bool anchor = haveAnchor_ &&", "const bool anchor = false && haveAnchor_ &&")]),
   ("N21", "trust kept without the plausibility check", [("const bool fresh = !(anchor && plausibleStep(e.v, lastValid_, nowMs - lastValidMs_));", "const bool fresh = !anchor;")]),
   ("N22", "implausible ~2x up-step accepted", [("else if (e.ok && ratio >= 1.6f && ratio <= 2.5f &&", "else if (e.ok && ratio >= 1.6f && ratio <= 0.0f &&")]),
-  ("N23", "ambiguous evaluations never extend the step reference", [("else if (ambig_ && !upStep && e06v_ > 0.0f && (chain_ || !refLive)) {", "else if (ambig_ && !upStep && e06v_ < 0.0f && (chain_ || !refLive)) {")]),
+  ("N23", "ambiguous evaluations never extend the step reference", [("else if (ambig_ && !upStep && !keepRef && e06v_ > 0.0f && (chain_ || !refLive)) {", "else if (ambig_ && !upStep && !keepRef && e06v_ < 0.0f && (chain_ || !refLive)) {")]),
   ("N24", "ppr-1 width alternation ignored", [("return a * 10u >= b * 13u || b * 10u >= a * 13u;", "return a * 10u >= b * 130u && b * 10u >= a * 130u;")]),
   ("N25", "relative floor not capped by the run lengths", [("        rel = capRuns(act, nAct < 32u ? nAct : 32u, minLen, rel);\n        rel = capRuns(ina, nIna < 32u ? nIna : 32u, minLen, rel);\n", "        (void)minLen; (void)act; (void)ina;\n")]),
   ("N26", "relative floor from the median instead of the 80th percentile", [("uint32_t rel = d[(4u * n) / 5u] / 5u;", "uint32_t rel = d[n / 2u] / 5u;")]),
@@ -134,6 +134,28 @@ M = [
   ("W01", "ppr-1 near window 12 % only (floor not considered)", [("      uint64_t nearX = 100ull * (2u * minUs_ + 10u);  // ppr-1 near window x 100\n", "      uint64_t nearX = 12ull * T;\n")]),
   ("W02", "ppr-1 near window not capped at 20 %", [("      if (nearX > 20ull * T) nearX = 20ull * T;\n", "")]),
   ("W03", "ppr-1 near window cap 30 %", [("if (nearX > 20ull * T) nearX = 20ull * T;", "if (nearX > 30ull * T) nearX = 30ull * T;")]),
+  # pair occurrences against a reference set by VALID evaluations (second occurrence, hold, release, fact span)
+  ("H01", "first pair occurrence establishes", [("      if (pairHyp_ == 0u) {\n        pairHyp_ = 1;", "      if (false) {\n        pairHyp_ = 1;")]),
+  ("H02", "pair never established", [("      if (pairHyp_ == 0u) {\n        pairHyp_ = 1;", "      if (pairHyp_ < 2u) {\n        pairHyp_ = 1;")]),
+  ("H03", "pair hold 100 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 100,")]),
+  ("H04", "pair hold 2000 ms", [("PAIR_HOLD_MS = 700,", "PAIR_HOLD_MS = 2000,")]),
+  ("H05", "established pair never released", [("} else if (pairHyp_ == 2u && e.ok &&", "} else if (false && pairHyp_ == 2u && e.ok &&")]),
+  ("H06", "released without waiting the hold", [("pairHyp_ == 2u && e.ok && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS &&", "pairHyp_ == 2u && e.ok &&")]),
+  ("H07", "released without the agreement with the kept reference", [("if (k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_)) {", "if (k > -1.0f) {")]),
+  ("H08", "release agreement from 0.4 x of the kept reference", [("k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_", "k > 0.40f && k < 1.6f && plausibleStep(e.v, keptV_")]),
+  ("H09", "release agreement without the plausible-step check", [("k > 0.625f && k < 1.6f && plausibleStep(e.v, keptV_, nowMs - keptMs_)", "k > 0.625f && k < 1.6f")]),
+  ("H10", "release also without an established pair", [("} else if (pairHyp_ == 2u && e.ok &&", "} else if (e.ok &&")]),
+  ("H11", "release whatever the occurrence span", [("> PAIR_HOLD_MS &&\n               (uint32_t)(pairOccMs_ - pairSinceMs_) < PAIR_FACT_MS) {", "> PAIR_HOLD_MS) {")]),
+  ("H12", "contradiction at 20,000 RPM/s", [("!plausibleStep(v, refV_, nowMs - refMs_);", "!plausibleStep(v, refV_, nowMs - refMs_, STEP2X_RPM_PS);")]),
+  ("H13", "any extension keeps the reference VALID-derived", [("refValid_ = refValid_ && k > 0.625f && k < 1.6f;", "(void)k;")]),
+  ("H14", "pair also contradicts a reference from ambiguous values", [("if (!(refLive && refValid_)) return false;", "if (!refLive) return false;")]),
+  ("H15", "first occurrence extends the reference", [("else if (ambig_ && !upStep && !keepRef && e06v_", "else if (ambig_ && !upStep && (keepRef || !keepRef) && e06v_")]),
+  ("H16", "E06 on the pair at the first occurrence", [("        cand = single; candOnA = singleOnA; candPair = false;\n", "        (void)single; (void)singleOnA;\n")]),
+  ("H17", "halving of the kept reference not flagged", [("|| (kr >= 0.40f && kr <= 0.625f)", "|| (kr >= 0.40f && kr <= 0.0f)")]),
+  ("H18", "single occurrence never expires", [("(pairHyp_ == 1u && (uint32_t)(nowMs - pairOccMs_) > PAIR_HOLD_MS)", "(pairHyp_ == 1u && false)")]),
+  ("H19", "established pair kept after a VALID evaluation", [("refValid_ = true; if (pairHyp_ == 2u) pairHyp_ = 0; }", "refValid_ = true; }")]),
+  ("H20", "fact span 2000 ms", [("PAIR_FACT_MS = 800;", "PAIR_FACT_MS = 2000;")]),
+  ("H21", "fact span 300 ms", [("PAIR_FACT_MS = 800;", "PAIR_FACT_MS = 300;")]),
 ]
 
 # Survivors accepted after analysis (no policy requirement distinguishes them; reason printed with the result).
@@ -149,6 +171,11 @@ ACCEPTED = {
          "must still lie in the plausible-step envelope of the last VALID and pass the step check",
   "R04": "both rules need >= 50 % single intervals (+-15 %) and >= 80 % explained; when both fit, the window median is a "
          "single of the last period and both values are the mean of nearly the same intervals",
+  "H09": "the release comes >= 700 ms after the last occurrence, so the kept reference is >= 800 ms old: 0.625..1.6 x of it "
+         "is then inside the 150,000 RPM/s envelope up to a reference of ~200k RPM; the check only guards higher limits",
+  "H19": "while a pair is established the reference is the pair value: a VALID evaluation needs a single train outside "
+         "0.4..0.625 x of it and of the kept reference that did not release the pair; the next pair would then establish "
+         "at once instead of after a second occurrence (no case in the burst, pair or random-signal tests reaches it)",
 }
 
 TESTS = {f: open(os.path.join(HERE, f)).read() for f in ("sim.h", "edges.h", "rpm_tests.cpp", "policy_tests.cpp")}   # read once
