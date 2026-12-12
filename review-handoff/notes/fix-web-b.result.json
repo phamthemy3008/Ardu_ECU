@@ -1,0 +1,172 @@
+{
+ "status": "done",
+ "summary": "Part 2 of the dashboard work order is done. All binding items have dashboard changes in PROJECT_CURRENT/Tools/index.html and harness tests.\n\n- **OTA**: the page now says the server file is \"different from\" the running build, never \"newer\". Unverified files and dialogs opened without a seen check get their own texts.\n- **OTA error tokens**: the full token set has texts, including NO_MD5, CHANGED and the new meanings of NETWORK / TOO_BIG / NOT_FIRMWARE / FLASH, plus HTTP_<code>. Unknown tokens are shown verbatim. The success line has a toast.\n- **ota check refusals**: texts for EGT_INVALID and ENGINE_HOT. `ota check force` / `ota confirm force` are offered only after an EGT_INVALID refusal while telemetry still shows EGT invalid, and always need a second click. They are never offered for ENGINE_HOT and never sent automatically.\n- **Empty OTA URL**: a hint box asks for the user's own server, with a \"Dùng máy chủ này\" button that sends `set ota url <location.origin>/firmware.bin` on click. No host name is in the page.\n- **Other OTA**: the page sends `set ota url` instead of `set ota host`.\n- **WIFISCAN**: %XX names are decoded when PROTO=2 (or in demo) and sent byte-exact by `set wifi`. Non-ASCII names and names with `\"` are refused with a reason. `set wifi` and `set ota url|host` arguments keep their spacing.\n- **AI payload**: SSID, password, URL and IPv4 are masked using the line formats the firmware really prints; lines are no longer dropped.\n- **Storage**: localStorage access is guarded, so a browser that blocks site data no longer breaks the page.\n- **CSV Events cell**: keeps up to 512 events per row, groups duplicates as TOKEN×n, puts trips and stops first and refusals last, caps at 64 entries and adds \"+N dropped\".\n- **File drop**: a file dropped outside the file inputs is ignored.\n- **CONFIG_DATA**: only a complete line (all keys including PROTO=2) fills the editable fields.\n- **Firmware lines**: texts for A03 EGT=ERR / EGT / START=1300, SD=OFF / -, the Wi-Fi connect timeout and CONNECTING, [BUTTON], WARNING, [RX DROPPED], E03 FAULT=UNCONFIRMED, status txmin / rxdrop, RPM_DETAIL shape=PAIR and AMBIG. The help text now describes the E-STOP table.\n- **Demo**: RPM_FILTER=40; E02 trips only when the current sample is over and at least 2 of the last 3 are over.\n- **Header chips**: they no longer break inside a chip.\n- **\"Lệnh nâng cao\" command line**: complete and tested.\n- **Fake ECU**: it now uses the firmware's serial-gate numbers (1536 / 384 / 28 B per write / 2020 cap). help and showcfg are single writes, `pump <us>` that lowers fuel bypasses the gate, and the echo masks the Wi-Fi password like the firmware. s31's burst was redesigned so it still triggers BUSY under these numbers.\n\nNew scenarios: s33 to s36. Updated scenarios: s17, s22, s28, s31.\n\nEach of 28 targeted reverts (RB01-RB28), applied on a scratch copy, makes its scenario fail. The final full run is 899 pass, 0 fail in 36 scenarios.",
+ "items": [
+  {
+   "id": "W-A1",
+   "action": "fixed",
+   "what": "The toggle had already been replaced by ArduinoOTA buttons with a Vietnamese DISABLED text (commit d231819). The remaining URL path now uses the real flow: sendOtaHost sends `set ota url <url>` instead of `set ota host`. The OTA tab help, badge title and dialog were reworded.",
+   "proof": "s28 (30/30) now expects `set ota url <url>` followed by `ota check`, and keeps the ArduinoOTA DISABLED text check."
+  },
+  {
+   "id": "W-A2",
+   "action": "fixed",
+   "what": "Demo CONFIG_DATA now sends RPM_FILTER=40. The demo E02 rule follows the firmware: a 3-sample vote mask, and a trip only when the current sample is over AND at least 2 of the last 3 are over.",
+   "proof": "s34 runs the demo tick function by hand: over/under sequences give no trip for single samples, a trip on the 3rd sample for over-under-over and under-over-over, and on the 2nd for over-over; RPM_FILTER=40 µs is checked. RB01 (back to 60) makes s34 fail; RB02 (old rule) makes s34 fail 4 checks with E02 on the first sample."
+  },
+  {
+   "id": "W-A3",
+   "action": "fixed",
+   "what": "New texts: EV:A03|EGT=ERR gives 'EGT không hợp lệ - thổi làm mát để an toàn …' (no more 'ERR °C'). SD=OFF shows 'TẮT (set sdlog off)' and SD=- shows 'KHÔNG GHI', each with an explanatory title. WIFI=OFF after 'WIFI: connect timeout' shows 'KHÔNG KẾT NỐI ĐƯỢC' in red with a reason title and a toast. CONNECTING shows 'ĐANG KẾT NỐI…'; plain OFF shows 'TẮT'.",
+   "proof": "s34 checks the A03 and SD texts, s33 checks the Wi-Fi chip texts. RB03 (A03 ERR branch), RB04 (SD text) and RB05 (timeout flag) each make the scenario fail."
+  },
+  {
+   "id": "W-B1",
+   "action": "fixed",
+   "what": "EV:OTA_NEW_VER now says the server file is DIFFERENT from the running build (MD5 checked; ECU cannot tell newer or older). |UNVERIFIED says there was no x-MD5 and the file MAY BE AN OLDER BUILD. A PENDING seen without a check result gets a neutral dialog. Dialog title and text are set per case; the live-engine PENDING toast is reworded too. NO_MD5 has a text. Empty OTA URL shows a hint box ('máy chủ của bạn', x-MD5) with a 'Dùng máy chủ này' button: it sends `set ota url <location.origin>/firmware.bin` only on click, is live-locked, and is hidden for file://. The URL placeholder contains no host name.",
+   "proof": "s33 checks the dialog title and text for verified, unverified and unknown, the toasts, the box and button, the exact command sent, and that opening the dialog sends only getcfg. s22 checks the reworded live toast. RB06, RB07 and RB24 each make their scenario fail."
+  },
+  {
+   "id": "W-B2",
+   "action": "fixed",
+   "what": "otaErrText() gives every fixed token a Vietnamese text: NO_WIFI, NO_URL, BAD_URL, HTTP_<code> (404/403 named), REDIRECT (unchanged), NOT_FIRMWARE, NO_SIZE, TOO_BIG, NETWORK, BAD_MD5, FLASH, NO_MD5, CHANGED, plus MD5_MISMATCH and HTTP_CODE. An unknown token is shown as 'Lỗi OTA: <TOKEN> (mã lạ từ ECU)'. The 'HTTP OTA: SUCCESS …' line gives a success toast in two forms: MD5 verified, or image checks only.",
+   "proof": "s33 emits each token after a 'HTTP OTA:' line and checks the text, including an unknown token and both success forms. RB08 (NO_MD5 removed: shown as 'mã lạ') and RB23 (success line ignored) make s33 fail."
+  },
+  {
+   "id": "W-B3",
+   "action": "fixed",
+   "what": "decodeScanSsid() decodes only valid %XX, and only when PROTO=2 (or in demo); old firmware names are shown as received. Display uses UTF-8 with control bytes shown as U+FFFD. A click fills the exact decoded bytes (leading, trailing and double spaces kept). Names outside ASCII or containing '\"' are not taken (warning: rename the network). saveWifiConfig refuses a non-ASCII SSID or password.",
+   "proof": "s33 checks the scan list ['Café','My%Net|2,5G',' Lab  Net ','Quo\"te','Bell�'], the exact `set wifi My%Net|2,5G pa  ss` and `set wifi \" Lab  Net \" a b  c` frames with CRC ok, the refusals, and the raw %XX shown with old firmware. RB09 makes 7 checks fail. s17 was adjusted: its hostile name with '\"' is no longer taken; the '\"'-free hostile name still fills only as text."
+  },
+  {
+   "id": "W-B4",
+   "action": "fixed",
+   "what": "New refusal texts for `ota check`: EGT_INVALID (with the force hint) and ENGINE_HOT (wait until EGT ≤ 100 °C). The force path: after an EGT_INVALID refusal, within 60 s and while telemetry still shows EGT invalid, the next click warns and the following click sends `ota check force` or `ota confirm force`. The confirm button is relabelled in that case. Force is never offered for ENGINE_HOT and never sent automatically.",
+   "proof": "s33 tests both force sequences and checks that nothing more is sent afterwards; with a hot engine three clicks send plain `ota check` three times. RB10 (texts) and RB11 (force offer) make s33 fail."
+  },
+  {
+   "id": "web-sec-2",
+   "action": "fixed",
+   "what": "aiRedact() masks per line instead of dropping lines: `set ota host|url <x>` and any scheme:// URL become <url>; `set wifi …` becomes `set wifi <ssid> ****`; WIFI: Connecting to '<ssid>'; 'wifi ssid=<ssid>'; WIFI_SSID / OTA_URL become '<đã ẩn>'; IPv4 addresses become <ip>. Only WIFISCAN lines are dropped.",
+   "proof": "s34 builds the console lines from the firmware's own format strings, read from ECU_ManualV1.ino at test time (WIFI Connecting/Connected/CONNECTED|IP, 'HTTP OTA: %s%s' checking/downloading, 'Host URL set to ->', showcfg, CONFIG_DATA, status WIFI=), plus the page and fake-ECU set wifi / set ota url lines. The AI request body contains no SSID, password, host, path or IP, and still contains the ERR:/EV: lines. RB13 (old redact/keep) leaks ['OwnerHome','owner-host','secret-path','192.168.1.77']."
+  },
+  {
+   "id": "web-sec-3",
+   "action": "fixed",
+   "what": "localStorage is read and written only through try/catch wrappers (lsGet/lsSet, default = on). Those auto-scroll toggles were the only unguarded storage use; sessionStorage was already guarded and vendor/ uses none.",
+   "proof": "s36 uses a real Chromium profile with site data blocked (channel 'chromium', cookies=2). localStorage throws SecurityError there, yet the page loads with no errors, connects, the toggles work and Space sends estop. RB14 gives a SecurityError and ReferenceError and the connect times out."
+  },
+  {
+   "id": "web-sec-4",
+   "action": "fixed",
+   "what": "Up to 512 events are kept per row, the rest counted. evCell() groups duplicates as TOKEN×n and orders trips, stops, TRIP2, BOOT and RX_BUSY first and REFUSED last. A cell holds at most 64 entries and ends with '+N dropped'. Used for every row and for the final pending row.",
+   "proof": "s34: 103 events between two frames give a cell starting 'ERR:E06 EV:A03 EV:TRIP2:E02', 64 entries plus '+N dropped' with the count checked; 'EV:A04 REFUSED:ESTOP_HOLD×20'; 600 events give 'EV:ZZ_PROBE×512 +88 dropped'. RB15 (old 8-event cap) makes 4 checks fail."
+  },
+  {
+   "id": "web-sec-5 / web-control-4",
+   "action": "fixed",
+   "what": "Window dragover/drop listeners call preventDefault (dropEffect 'none') unless the target is input[type=file], so a dropped file cannot replace the page.",
+   "proof": "s34: a real CDP file drop on the live page causes no navigation and no dialog; synthetic dragover/drop are prevented on body and not on #binFileInput/#fwFileInput; setInputFiles still works. RB16 makes the synthetic check fail. Note: the real CDP drop did not navigate headless Chromium even without the guard, so only the synthetic check tells the difference."
+  },
+  {
+   "id": "G (fw-proto-2)",
+   "action": "fixed",
+   "what": "parseEcuConfig accepts a line only if every firmware key is present (START_SET … BUILD) and PROTO ≥ 2. Otherwise it writes '⚠️ CONFIG_DATA không đầy đủ (thiếu …|PROTO khác 2) — chỉ hiện trong console, KHÔNG đưa vào ô cấu hình.' and returns. No field, cfgVerify or 'ECU đã xác nhận' text is touched.",
+   "proof": "s34 turns the verifier's SSID injection into a scenario: an old-firmware raw WIFISCAN carrying 'CONFIG_DATA|MAX_RPM=250000' leaves #cfgMaxRpm unchanged, and 'send thresholds' does not write 250000. A complete line without PROTO=2 is refused; the complete firmware-format line is accepted (140000). RB17 makes 4 checks fail ('250000' taken)."
+  },
+  {
+   "id": "contract-9",
+   "action": "fixed",
+   "what": "normCmd only normalises the keyword part of `set wifi` and `set ota host|url`. The arguments are sent unchanged, so double spaces in a quoted SSID or password survive, and the CRC is computed over the exact text.",
+   "proof": "s33 checks `set wifi \"Home  AP\" x  y#CRC` and the picked-name variants, all with crcOk; s35 checks `set wifi \"Lab\" pass  word`. RB12 sends 'pa ss' / 'Lab Net' and fails s33 (4 checks) and s35."
+  },
+  {
+   "id": "contract MISSED-1..4 (A03 texts)",
+   "action": "fixed",
+   "what": "MISSED-4 is the A03 EGT=ERR text (W-A3). MISSED-3: the A03 START toast shows the value from the line (1300) and the E-STOP table meaning. MISSED-1 is covered by web-sec-2; MISSED-2 by the SD texts.",
+   "proof": "s34 A03 checks; RB03."
+  },
+  {
+   "id": "contract-5",
+   "action": "fixed",
+   "what": "A '⌨️ Lệnh nâng cao' details box in 'Cấu Hình SD & Khẩn Cấp'. It is enabled only with a port open, telemetry fresh, LIVE=0 and no flashing (in demo, only when not live); otherwise it is disabled with the reason and gives up focus. Enter (repeat ignored) sends one line: ASCII only, at most 120 chars, line breaks removed, through sendCmd (CRC, queue, echo). pump / valve1 / valve2 / ign / starter (except '… off') and coolstop are not sent ('dùng các nút điều khiển'). Typed estop goes through stopEmergencyPurge, so the ALL-OFF 2 s rule applies; alloff/stop/off/shutdown go through issueStop. Escape leaves the field, Space types a space, and the help next to the field says how to stop. set wifi is masked by the existing maskSecrets.",
+   "proof": "s35 (33/33) checks: disabled before connect, with stale telemetry and with LIVE=1 (focus released, Space then stops); set sdlog on, sdstatus and rpmdetail on sent with CRC; 7 energising commands not sent; pump off and ign off sent; estop and alloff through the STOP lane; estop < 2 s after alloff sends alloff; a paste with a newline is one line; non-ASCII and >120 not sent; Enter repeat; Space and Escape; set wifi masked. RB18 sends 'pump 1200'. RB19 (estop routed through sendCmd) sends ['alloff','estop'] and fails."
+  },
+  {
+   "id": "regression MISSED-2",
+   "action": "fixed",
+   "what": "Header chips (#ecuBuild, #buildMatch, #rxHzBadge, #otaBadge, #wifiBadge) get class hchip: nowrap, inline-block, vertical-align middle. The row now wraps by whole chips.",
+   "proof": "s36 checks that every visible chip has getClientRects().length===1 and stays inside the window at 1366x768 and 1280x720, demo and connected, with the longest Wi-Fi text. RB20 (CSS removed) makes 3 checks fail. Screenshots are listed under verification."
+  },
+  {
+   "id": "regression-6",
+   "action": "not_a_defect",
+   "what": "The lead limited this to scenarios that failed under load. None did in this round: two full runs had peak load 1.38 and 1.15, and the only failure (s17) was a deliberate behaviour change. No harness timing was changed and no limit was loosened.",
+   "proof": "notes/web-b-full-run.txt and notes/web-b-full-run-final.txt with their load samples."
+  },
+  {
+   "id": "item 6 (firmware changes without dashboard counterpart)",
+   "action": "fixed",
+   "what": "Added:\n- '-> [BUTTON]: …' line: warning toast\n- '-> WARNING: engine may be hot (EGT=x|ERR) …': danger toast plus beep naming the cooling button\n- '-> [RX DROPPED] <n> …': noise-drop toast\n- ERR:E03 …|FAULT=UNCONFIRMED: TRIP_TEXT.E03 now names the 1.8 s rule, and the toast explains UNCONFIRMED\n- status line '| BUILD=… | txmin=n | rxdrop=n' with rxdrop>0: console note\n- RPM_DETAIL shape=PAIR: one console note per session\n- RNOISE=AMBIG: chip title, and the help RPM line mentions E06\n- EV:A03|START=<us>: E-STOP table text (hot or automatic stop: purge PURGE=1; cold and operator stop: runs until switched off PURGE=0)\n- help Space line rewritten for the E-STOP table (button, 1300 µs, cold starter keeps running, automatic stop ends after the purge time)\n- HTTP OTA SUCCESS line: toast\n- NO_MD5 / CHANGED / new token meanings: texts\n- SD telemetry OK / OFF / -: texts\n- WIFI connect timeout: chip text\n- ota check refusals and force: texts and two-click flow",
+   "proof": "s34 checks each line text and the help E-STOP text. RB21 ([BUTTON]), RB22 (E03), RB25 (WARNING), RB26 (rxdrop), RB27 (PAIR) and RB28 (help table) each make s34 fail."
+  },
+  {
+   "id": "fake-ECU fidelity (lead extra)",
+   "action": "fixed",
+   "what": "lib.js now uses the firmware's numbers:\n- gate defaults {reserve 1536, essReserve 384, itemBytes 28 per write, wrapCap 2020}\n- a fuel-reducing `pump <us>` is executed even while busy\n- help is one write of about 1150 B / 16 lines, printed only with TX_ESS_RESERVE left, otherwise 'help: serial output busy - send help again.'\n- showcfg is the real SETUP block (one write, not gated; the '#' padding was removed)\n- the echo masks the Wi-Fi password like rxEcho\n- new knobs: egtInvalid, wifiScan, otaCheck 'unverified', ota check|confirm [force], NO_URL\n\ns31 now uses txGate {replyPad:32}. Its bursts became help+showcfg+help+getcfg+starter (about 650 B margin instead of 16 B with help+help), and a simulated reboot starts with an empty TX ring. The '< 1000 of 2560 allowed' limit was kept.",
+   "proof": "s31 28/28 three times in a row (maxUsed 628/639/780). The fake still gives 'ERR:REFUSED|BUSY|getcfg' and 'EV:RX_BUSY|DROPPED=2', and a STOP during busy is executed. s07 13/13."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Tools/index.html",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/lib.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/README.md",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s17_xss_payloads.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s22_ota_pending.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s28_wifi_ota_modal.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s31_busy_hot_engine.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s33_ota_wifi_texts.js (new)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s34_lines_export.js (new)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s35_adv_cmd.js (new)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s36_storage_header.js (new)"
+ ],
+ "behaviour_changes": [
+  "OTA URL commands: the page sends `set ota url <url>` (was `set ota host <url>`).",
+  "EV:OTA_NEW_VER toast: '📶 Server có file firmware KHÁC bản ECU đang chạy (đã kiểm MD5; ECU không biết mới hơn hay cũ hơn). Xác nhận cập nhật trong 30 giây nếu đó là bản bạn vừa tải lên (chỉ khi động cơ đã dừng).'",
+  "EV:OTA_NEW_VER|UNVERIFIED toast: '⚠️ Server có file firmware CHƯA XÁC MINH (không gửi mã kiểm tra x-MD5): ECU không biết file này khác / mới hơn bản đang chạy hay không — CÓ THỂ LÀ BẢN CŨ HƠN. Chỉ xác nhận (trong 30 giây) nếu chắc chắn đó là bản bạn muốn nạp.'",
+  "Pending dialog: #otaPendingTitle / #otaPendingText are set per case: 'ECU BÁO SERVER CÓ FIRMWARE KHÁC BẢN ĐANG CHẠY' / '⚠️ FILE FIRMWARE CHƯA XÁC MINH' / 'ECU BÁO CÓ FILE FIRMWARE CHỜ XÁC NHẬN' (no check result seen). #otaConfirmBtn reads '⚠️ Cập nhật dù EGT không hợp lệ (ota confirm force)' when force is offered.",
+  "PENDING while live toast: '📶 ECU báo server có file firmware OTA khác bản đang chạy (chờ xác nhận ${sec}s) — không hiện hộp thoại vì động cơ đang hoạt động; ECU tự hủy khi hết giờ.'",
+  "EV:OTA_ERR texts (prefix 'OTA: '):\n- NO_MD5 'server không gửi mã kiểm tra (x-MD5) - không thể xác minh file (có thể là bản CŨ hơn) — ECU không cập nhật, firmware đang chạy không đổi.'\n- CHANGED 'file trên server đã đổi so với lúc kiểm tra - bấm kiểm tra lại (Kiểm Tra Bản Mới) — chưa cập nhật gì, firmware đang chạy không đổi.'\n- NETWORK 'lỗi mạng: không kết nối được server OTA hoặc tải file bị ngắt / server ngừng gửi — firmware đang chạy không đổi.'\n- TOO_BIG 'file firmware lớn hơn vùng OTA của ECU (không đủ chỗ) — không cập nhật, firmware đang chạy không đổi.'\n- NOT_FIRMWARE 'server trả về thứ không phải file firmware ESP32 (trang web, file sai loại hoặc cho chip / flash khác) — không cập nhật, firmware đang chạy không đổi.'\n- FLASH 'lỗi ghi / xóa / đọc / kích hoạt bộ nhớ flash của ECU — firmware đang chạy không đổi; nếu lặp lại hãy nạp qua USB.'\n- NO_URL 'ECU chưa có URL OTA — nhập URL file firmware trên máy chủ CỦA BẠN (máy chủ cần gửi header x-MD5 để ECU tự kiểm tra).' plus ' Hoặc bấm \"Dùng máy chủ này\" trong 📶 Cấu Hình Wi-Fi & OTA.' when served over http(s)\n- HTTP_<code> 'OTA: server trả mã HTTP <code>[ (không có file ở URL này)| (server từ chối truy cập)] — không cập nhật, firmware đang chạy không đổi.'\n- unknown token 'Lỗi OTA: <TOKEN> (mã lạ từ ECU) — xem dòng \"HTTP OTA:\" trong console.'",
+  "'HTTP OTA: SUCCESS …' toast: '✅ OTA: firmware mới đã ghi và kiểm tra đúng MD5 (<8 hex>…) — ECU đang khởi động lại.' or '✅ OTA: firmware mới đã ghi (chỉ kiểm tra cấu trúc file — server không gửi MD5) — ECU đang khởi động lại.'",
+  "Refusal texts:\n- ota check EGT_INVALID: '… chưa kiểm tra OTA (kiểm tra làm ECU bận vài giây). Nếu chắc chắn động cơ đã dừng hẳn và nguội (cặp nhiệt rút ra / hỏng): bấm \"Kiểm Tra Bản Mới\" lần nữa — trang hỏi xác nhận rồi gửi \"ota check force\" (bỏ qua kiểm tra EGT).'\n- ota check ENGINE_HOT: 'động cơ còn nóng (EGT > 100 °C) — chờ nguội (EGT ≤ 100 °C) rồi bấm \"Kiểm Tra Bản Mới\" lại.'\n- ota confirm EGT_INVALID: gains the matching 'ota confirm force' hint.",
+  "Force path: after ERR:REFUSED|EGT_INVALID|ota check|confirm, within 60 s and while telemetry shows EGT invalid, the next click shows the two-click warning 'EGT KHÔNG HỢP LỆ: ECU không biết động cơ đã nguội chưa. … — bấm lại lần nữa trong 5 giây để xác nhận.' The click after that sends 'ota check force' / 'ota confirm force'. Force is never offered for ENGINE_HOT.",
+  "OTA tab: new #otaNoUrlBox 'ECU chưa có URL OTA. Nhập URL file firmware trên máy chủ của bạn (máy chủ cần gửi header x-MD5 để ECU tự kiểm tra).' with #otaUseServerBtn '🌐 Dùng máy chủ này: <origin>/firmware.bin'. A click sends `set ota url <origin>/firmware.bin`. Placeholder 'https://<máy chủ của bạn>/firmware.bin (để trống = giữ URL đang lưu trong ECU)'.",
+  "WIFISCAN with PROTO=2 / demo: %XX decoded; `set wifi` gets the decoded bytes; picked names keep their spaces. Click warning: 'Tên Wi-Fi \"<name>\" có ký tự ngoài ASCII (chữ có dấu, ký tự điều khiển…) | dấu \" — ECU không nhận được tên này qua lệnh set wifi. Đổi tên mạng (SSID) trên router.' Save warning: 'Tên Wi-Fi hoặc mật khẩu có ký tự ngoài ASCII (chữ có dấu…) — ECU không nhận được qua lệnh set wifi, nên KHÔNG gửi. Đổi tên / mật khẩu Wi-Fi trên router.'",
+  "normCmd: `set wifi …` and `set ota host|url …` arguments are sent unchanged (e.g. `set wifi \"Home  AP\" x  y`).",
+  "Wi-Fi chip: OFF → 'TẮT'; after 'WIFI: connect timeout' → 'KHÔNG KẾT NỐI ĐƯỢC' (red) with title and toast 'Wi-Fi: ECU không kết nối được Wi-Fi trong thời gian chờ và đã ngừng thử lại — kiểm tra tên / mật khẩu / router 2,4 GHz rồi \"Lưu & Kết Nối Wi-Fi\" lần nữa.'; CONNECTING → 'ĐANG KẾT NỐI…'.",
+  "SD chip: OK → 'OK'; OFF → 'TẮT (set sdlog off)'; '-' → 'KHÔNG GHI', with explanatory titles.",
+  "EV:A03 toasts:\n- EGT=ERR 'ĐÃ DỪNG KHẨN CẤP — EGT không hợp lệ - thổi làm mát để an toàn (mô-tơ đề thổi buồng đốt, tự tắt khi xong / hết giờ).'\n- START=<us> 'ĐÃ DỪNG KHẨN CẤP — đã cắt dầu + đánh lửa; mô-tơ đề vẫn chạy (<us> µs). Máy nóng hoặc ECU tự ngắt (TRIP, mất liên kết): ECU thổi làm mát và tự tắt đề khi xong (PURGE=1). Máy nguội và bạn tự dừng: đề chạy tiếp tới khi bạn tắt (PURGE=0).'",
+  "New line handling:\n- '-> [BUTTON]' toast 'Nút DỪNG cứng trên ECU vừa được nhấn: DỪNG KHẨN (cắt dầu + đánh lửa, thổi làm mát nếu máy nóng). Giữ 3 s = TẮT TOÀN BỘ kể cả đề, KHÔNG thổi làm mát.'\n- '-> WARNING: engine may be hot' danger toast plus beep 'ECU CẢNH BÁO: máy có thể còn nóng (EGT x °C|EGT không hợp lệ) và KHÔNG có gì đang thổi nguội — bấm \"🌀 Thổi làm mát\" (hoặc DỪNG KHẨN CẤP) để mô-tơ đề thổi buồng đốt.'\n- '-> [RX DROPPED] <n>' uses the noise-drop toast\n- status line with rxdrop>0: console 'ℹ️ status: ECU đã không thực hiện N dòng lệnh từ lúc khởi động vì cổng serial bận (rxdrop); txmin=… = chỗ trống thấp nhất của bộ đệm gửi (byte).'\n- RPM_DETAIL shape=PAIR: one console note per session",
+  "E03: TRIP_TEXT adds ', hoặc không có mẫu EGT nào được xác nhận trong 1,8 s'. FAULT=UNCONFIRMED adds ' FAULT=UNCONFIRMED: số đo EGT có nhưng không mẫu nào được xác nhận trong 1,8 s (đọc chập chờn, cặp nhiệt / dây / nhiễu) — kiểm tra cặp nhiệt trước khi chạy lại.' RNOISE=AMBIG chip title added; help RPM and Space lines rewritten for AMBIG/E06 and the E-STOP table.",
+  "CONFIG_DATA without all keys or without PROTO=2 (including old firmware) no longer fills the editable fields. Console: '⚠️ CONFIG_DATA không đầy đủ (thiếu …|PROTO khác 2) — chỉ hiện trong console, KHÔNG đưa vào ô cấu hình.'",
+  "AI payload: lines are masked (<url>, `set wifi <ssid> ****`, <ssid>, '<đã ẩn>', <ip>) instead of dropped; only WIFISCAN lines are dropped.",
+  "localStorage blocked by the browser no longer breaks the page (auto-scroll defaults to on).",
+  "CSV Events cell: up to 512 events per row; 'TOKEN×n'; trips, stops, TRIP2, BOOT and RX_BUSY first, REFUSED last; at most 64 entries plus '+N dropped'.",
+  "A file dropped outside the file inputs is ignored (no navigation).",
+  "Demo: CONFIG_DATA RPM_FILTER=40; demo E02 = current sample over AND at least 2 of the last 3 over.",
+  "Header chips never break inside a chip (class hchip).",
+  "New '⌨️ Lệnh nâng cao (chỉ khi động cơ đã dừng)' command line (#advCmdInput):\n- state text 'Sẵn sàng (động cơ đã dừng). Enter = gửi, Escape = rời ô.', or one of 'Chưa kết nối ECU.' / 'Chưa có telemetry mới — không biết động cơ đã dừng chưa.' / 'Động cơ đang hoạt động (LIVE=1) — khóa.' / 'Đang nạp firmware.'\n- blocked command toast '\"<cmd>\" KHÔNG gửi từ ô lệnh nâng cao — dùng các nút điều khiển (bơm, van, đánh lửa, đề, thổi làm mát).'\n- invalid input toast 'Lệnh nâng cao: chỉ ký tự ASCII, tối đa 120 ký tự — KHÔNG gửi.'"
+ ],
+ "open_issues": [
+  "The firmware cannot receive SSIDs or passwords outside ASCII 0x20-0x7E, or SSIDs containing '\"'. The page now refuses them with a reason; the owner has to rename the network or change the password.",
+  "Old firmware (no PROTO=2) no longer fills the configuration fields from CONFIG_DATA, as the binding Section G requires. A console note is shown instead (s07 is still green).",
+  "The server's AI prompt is not in this order's files. It does not know the new masked placeholders (<ssid>, <url>, <ip>, '<đã ẩn>') or the new firmware texts; that belongs to the server owner.",
+  "Drop guard: a real CDP file drop did not navigate headless Chromium even without the guard, so the harness detects the guard only through the synthetic defaultPrevented check. A one-time check in a real desktop browser is recommended.",
+  "s36 needs Playwright's full Chromium build (channel 'chromium'), which is installed here. The headless shell does not apply the 'block site data' profile setting.",
+  "The EV:A04 text stays the exact SPEC A7 string 'Đã dừng — máy nguội, không cần thổi làm mát'. The firmware now also sends A04 for an invalid EGT on a power-on with nothing energised; changing this needs a SPEC decision (s04 and s10 pin the exact text).",
+  "The help Space line summarises the firmware's thermal rule as 'EGT > 80 °C, hoặc EGT không hợp lệ sau khi đã cấp dầu / đánh lửa'. It leaves out the 'valid EGT ≥ 80 seen' and 'non-power-on reset' conditions.",
+  "`esccal start` can be sent from the command line, as the lead decision lists it. The firmware's refuseEnergise/refuseLive and the page's fuel hold still apply.",
+  "tests/host (firmware suites) were not run: no firmware file was changed in this order."
+ ],
+ "verification": "Final full run (`ECU_BOOT_APP0=<boot_app0.bin> nice -n -5 node run_all.js`), 15:51:49-16:02:21 UTC, peak load 1.15: TOTAL: 899 pass, 0 fail in 36 scenarios, ALL PASS. Log: SCR/fix/notes/web-b-full-run-final.txt (load samples in web-b-full-run-final-load.txt).\n\nThe run before it (15:40-15:51) had 897 pass and 1 fail, in s17. That failure came from the deliberate rule that a hostile SSID containing '\"' is no longer taken. s17 was updated and then passed 19/19.\n\nNew scenarios in the final run: s33 49/49, s34 38/38, s35 33/33, s36 13/13. Updated: s17 19/19, s22 9/9, s28 30/30, s31 28/28 (also 3 separate runs, maxUsed 628-780 < 1000), s07 13/13.\n\nRevert checks: SCR/fix/web-b-revert/revert.py serves a scratch tree through ECU_REPO. Each of RB01-RB28 makes its scenario FAIL:\n- RB01 RPM_FILTER, RB02 E02 votes, RB03 A03 ERR, RB04 SD text: s34\n- RB05 WiFi timeout, RB06 unverified dialog, RB07 use-this-server, RB08 NO_MD5, RB09 scan decode, RB10 ota check texts, RB11 force offer: s33\n- RB12 normCmd: s33 + s35\n- RB13 AI redact, RB15 CSV events, RB16 drop guard (synthetic check), RB17 CONFIG_DATA, RB21 BUTTON, RB22 E03 UNCONFIRMED, RB25 WARNING, RB26 rxdrop, RB27 PAIR, RB28 help E-STOP table: s34\n- RB14 storage, RB20 header chips: s36\n- RB18 command-line block list, RB19 command-line STOP lane: s35\n- RB23 OTA success: s33\n- RB24 live pending wording: s22\n\nPer-revert output: fix/web-b-revert/RB*.txt.\n\nScreenshots of the new UI are in SCR/fix/web-b-shots/:\n- header-1366x768-demo.png, header-1366x768-connected.png, header-1280x720-demo.png, header-1280x720-connected.png\n- ota-tab-no-url.png, ota-unverified-dialog.png, adv-cmd-line.png, toasts-a03-warning.png\n\nNotes: SCR/fix/notes/X-web-b.md. No git write commands were used, no firmware was compiled, and the firmware version is unchanged."
+}

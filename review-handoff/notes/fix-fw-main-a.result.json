@@ -1,0 +1,124 @@
+{
+ "status": "done",
+ "summary": "Every work item of group fw-main-a is fixed. That covers section D (fw-boot-safety-5, -1 plus the fw-proto-1 additions, -4, MISSED-1, the help line for -2/-3, MISSED-3), section B (the A14 a E-STOP decision table plus the purge-speed raise), section G (the contract-3 texts) and section F (fw-proto-3). It also includes the e03Text() line the EGT engineer asked for.\n\nApproach: I built and tested everything in a scratch dev tree first, then copied it into the repository: ECU_ManualV1.ino, tests/host/sim/* and tests/host/run.sh. The firmware version stays \"8.0\". No git write command was used, and RpmV2.h, EgtGuard.h, rpm/egt tests and index.html are untouched.\n\nResults:\n- The sim now models the real core 3.3.11 / IDF 5.5 TX ring, with a switch that caps availableForWrite at 2020.\n- With that model, pasted bursts on a running engine went from multi-second loop stalls (E05, task-WDT panic, 238 lost RX bytes) to:\n  - longest loop pass 0.07 ms, longest write 0 ms, RPM service gap 0.32 ms;\n  - E06 39.7 ms after the limit crossing;\n  - estop acted on 141 us after its line; button cut in 30.1 ms;\n  - the purge survives a burst.\n- The repo sim passes 102/102 in both builds, tests/host/run.sh passes all 3 suites, and the CI compile has 0 warnings. Default image is 1,223,707 B and bench image is 1,276,918 B, leaving 13,082 B under the budget for part 2.",
+ "items": [
+  {
+   "id": "fw-egt e03Text request",
+   "action": "fixed",
+   "what": "The E03 report line now uses egtGuard.e03Text(): `snprintf(d, sizeof(d), \"EGT_INVALID|FAULT=%s\", egtGuard.e03Text());`. Telemetry EGT=ERR(...) still uses faultText().",
+   "proof": "New sim scenario egt_e03_unconfirmed (loose-connector pattern FFFFFHLHLHH with fuel on) expects `ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED` plus the SD row. On the HEAD sketch it FAILS (it prints FAULT=OPEN); on the fixed sketch it PASSES."
+  },
+  {
+   "id": "fw-boot-safety-5",
+   "action": "fixed",
+   "what": "New UART model in tests/host/sim/harness.cpp, following core 3.3.11 / IDF 5.5 with a 4096 B no-split ring:\n- each write queues a 12 B event item plus data items of at most ((R/2)-8)&~3 bytes, each with an 8 B header and 4-byte alignment;\n- an item wraps to the start of the ring, and is freed when its last byte has entered the 128 B FIFO;\n- availableForWrite() follows the driver formula on the real ring positions (size-28 when empty; otherwise each contiguous free chunk counts (chunk-8)&~3, capped at 2040, summed, minus 20);\n- SIM_UART_CAP=1 caps the value at 2020 whenever the ring is not empty; SIM_UART_ALL=1 applies 115200-baud timing to every scenario;\n- println counts as 2 writes; simTxMaxBlockUs records the longest wait inside one write.\nThe README describes the model.",
+   "proof": "With the model, the HEAD sketch reproduces the verifier's numbers in rpm_cadence: E06 90.1 ms after the crossing, TX wait 70.8 ms, RPM gap 59.1 ms. The acceptance scenarios run in both availableForWrite modes (serBothModes) and the repo sim passes 102/102 in both builds."
+  },
+  {
+   "id": "fw-boot-safety-1 (+fw-proto-1 additions, txmin/rxdrop)",
+   "action": "fixed",
+   "what": "Serial gate in the sketch.\n\nReserves:\n- TX_ESS_RESERVE=384 and RX_EXEC_RESERVE=1536, with static_assert <= 1900. The reasoning is in the source comment: echo + showcfg <= ~1.1 kB + the ERR/EV reserve.\n\nNon-STOP lines:\n- `hb` is handled before any gate.\n- A non-STOP line runs only when room >= RX_EXEC_RESERVE. Otherwise it is not executed: the first line of an episode gets `ERR:REFUSED|BUSY|<first word>`, and one `EV:RX_BUSY|DROPPED=<n>` line plus an SD row follow when room returns.\n- A fuel-reducing `pump <us>` (no higher than the current target) is exempt.\n\nSTOP lines:\n- Always executed, outputs first; the echo comes after the action and only when there is room.\n- Identical consecutive STOP lines within one pass are coalesced.\n\nOutput rules:\n- ERR:/EV: lines are never dropped.\n- One reply = one write for: RX echo, refusals, showcfg, sdstatus, Unknown command, help-busy, overflow.\n- STALE/NOISE echoes are only counted while TX is busy; one summary line is printed when room returns.\n- WEB_DATA, status replies, rpmdetail and help are written only when room allows.\n\nRX reading:\n- At most 8 executed lines per pass; the RX ring is still read in every pass.\n\nDiagnostic:\n- The status reply gains ` | txmin=<n> | rxdrop=<n>`.",
+   "proof": "Before = HEAD sketch with the new model; after = fixed sketch in both modes. Columns: longest pass / longest write / RPM gap.\n\n| Burst | Before | After |\n|---|---|---|\n| cfg x250 | 12237 ms / 15.3 ms / 12208 ms, task-WDT panic | 0.07 ms / 0 / 0.32 ms; 5 executed, 240 reported dropped |\n| showcfg x120 | 5972 / 15.1 / 5937, supervisor cut | same after numbers; 5/115 |\n| help x200 | 1661 / 88.5 / 1649, E05 | same; 2/198 |\n| x x300 | 1133 / 7.9 / 1125, E05 | same; 28/272 |\n| pump off x100 | 2883 / 31, E05 | same; all executed, no BUSY |\n| valve2 off x100 | 2914 / 30.8, E05 | same; all executed, no BUSY |\n| mixed | 4372 / 88.5, 238 RX bytes lost | same; 7/173, 0 lost |\n\nAfter the fix there is no E05, E04 or panic in any burst.\n\nDeadlines:\n- E06 was never reported before (supervisor cut instead); now 39.7 ms.\n- estop: valve LOW 787 ms and EV line 5921 ms after the line before; now 141 us.\n- button: 779 ms before; now 30.1 ms.\n- purge + cfg x250: panic with starter pad 0 before; now the purge survives at 1300.\n- rpm_cadence: E06 39.1 / 33.5 ms, RPM gap 321 us, TX block 0.\n\nAll of ser_burst, ser_deadlines and ser_stop_lines FAIL on the HEAD sketch and PASS on the fix. ser_dash_seq (the dashboard sequences in CRC mode) has 0 BUSY and 0 RX_BUSY in both modes, with every slider line executed.\n\ntel_single_write checks the new status grammar."
+  },
+  {
+   "id": "fw-boot-safety-4",
+   "action": "fixed",
+   "what": "Every de-energising handler now switches the outputs before logging or printing: valve1/valve2 off (merged into one handler), pump off, pump <us>, ign off, starter off, esccal cancel/end, estop, alloff. EV lines follow the action; other replies are printed only when there is room.",
+   "proof": "ser_stop_lines: with the TX ring filled, for valve1 off, valve2 off, pump off, ign off, estop, alloff and pump 1000, the pad-LOW gpio event comes before the first serial event and within 100 us. It also checks that the `IGN OFF` reply comes before the echo. FAILS on HEAD, PASSES on the fix."
+  },
+  {
+   "id": "fw-boot-safety MISSED-1",
+   "action": "fixed",
+   "what": "supervisorTick samples the button every 50 ms. Two consecutive LOW samples while fuel or the igniter is on cut valves, igniter and pump like the stall cut, and set supBtnCut; a button LOW since boot needs a release first. applyOutputs() honours supBtnCut. At the top of the next pass, loop() reports one normal E-STOP with cause BUTTON (buttonSupervisorCut syncs the loop-side debounce, so the press is not handled twice). A button cut also suppresses a later stall supTrip, so there is one report.",
+   "proof": "safety_button_supervisor:\n- presses of 100 ms and 300 ms during a 700 ms stall: fuel and igniter off within 150 ms of the press; exactly one EV:A0, one [BUTTON] line and one CAUSE=BUTTON SD row; no E05;\n- random 1 ms glitches (about 5/s): no cut;\n- button held at boot: ignored, then a real press works.\nFAILS on HEAD (no cut during the stall), PASSES on the fix."
+  },
+  {
+   "id": "fw-boot-safety-2/-3 (help line)",
+   "action": "fixed",
+   "what": "The help line now reads `alloff | stop | off | shutdown -> every output off at once incl. starter, NO cooling purge (estop purges)`.",
+   "proof": "tel_help_cfg checks the text `every output off at once incl. starter, NO cooling purge (estop purges)`."
+  },
+  {
+   "id": "fw-boot-safety MISSED-3",
+   "action": "fixed",
+   "what": "tripEngine: when E04 arises while another trip is latched (TRIP2) and the starter is running, purgeArm() is called. It does nothing if a purge is already active; still exactly one TRIP2 line per latch episode. A `starter` command still takes over.",
+   "proof": "New scenario safety_trip2_e04_purge:\n- E02 latched, operator `starter 1500`, link lost: one EV:TRIP2|E04, TRIP stays E02, purge timer armed, COOL_DONE switches the starter off;\n- a second loss: no new TRIP2 line, the timer is armed again, and `starter 1200` takes over.\nFAILS on HEAD, PASSES on the fix. rpm_trip2 still passes."
+  },
+  {
+   "id": "fw-egt-3 + fw-egt MISSED + regression-3 (A14 a E-STOP table)",
+   "action": "fixed",
+   "what": "emergencyStop() now follows the A14 table:\n- outputsEverOn is set in applyOutputs when fuel or the igniter is on; egtSeenHot is set by updateEgt on a valid sample >= 80 C;\n- thermalReason() = EGT valid > 80, or (EGT invalid AND (outputsEverOn OR egtSeenHot OR reset reason != POWERON));\n- row 1: thermal -> purge;\n- row 2: no thermal, starter off -> EV:A04 and nothing started;\n- row 3: no thermal, starter running, operator cause (estop or button) -> starter left running, no purge state;\n- row 4: no thermal, starter running, automatic cause -> purge timer bounds the starter.\nThe source comment at the purge decision is rewritten.\n\nExisting scenarios whose expectations changed because of A14 (each keeps its purge path covered):\n- safety_supervisor_stall: the EGT sample is stale after the 1.2 s stall and fuel was on, so the thermal row applies -> EV:A03|START=1300 plus purge.\n- safety_button_stuck_boot uses an EXT reset; egt_estop_purge and ota_block_wdt use an SW reset; safety_purge(a) and cmd_stale_rx first see a valid EGT >= 80.\n- safety_purge_cancel: operator estop with a running starter on a cool engine -> starter kept, PURGE=0.",
+   "proof": "New scenario safety_estop_table:\n- TC unplugged at power-on + button -> EV:A04, starter pad never above 1002, CAUSE=BUTTON SD row;\n- starter 1600 + cold valid EGT, and starter 1600 + TC unplugged at power-on, then estop -> after 30 s the starter is still 1600 with PURGE=0, and ign on (plus valve1/pump in the cold case) is accepted;\n- starter alone + link loss -> E04, EV:A03|START=1500 with PURGE=1, COOL_DONE switches it off;\n- TC fails mid-run -> E03 and purge;\n- TASK_WDT reset + TC unplugged -> purge;\n- igniter energised earlier + TC unplugged -> purge;\n- hot -> purge.\nOn HEAD the starter moves to 1300, the cold-run starter stops after 5 s, and the TC-unplugged run is still purging -> FAIL. Fixed sketch -> PASS."
+  },
+  {
+   "id": "contract MISSED-3",
+   "action": "fixed",
+   "what": "Row 1: a running starter with target below PURGE_STARTER_US is raised to 1300 when there is a thermal reason. The line shows the value used (`EV:A03|START=1300`); a faster setting is kept.",
+   "proof": "New scenario safety_estop_raise:\n- EGT 400 + starter 1010 + estop -> EV:A03|START=1300, PURGE=1, pad 1300, SD row CAUSE=CMD;\n- starter 1600 -> stays 1600 with the purge;\n- E02 trip with starter 1010 -> EV:A03|START=1300|CAUSE=E02.\nFAILS on HEAD (pad stays 1010), PASSES on the fix."
+  },
+  {
+   "id": "contract-3 (two texts)",
+   "action": "fixed",
+   "what": "Short press prints `-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot). Hold 3 s = ALL OFF incl. starter, NO purge.` (only when there is room). ALL-OFF from a command, an alias or the 3 s hold goes through allOffReport(): EV:A05, then one line `-> WARNING: engine may be hot (EGT=<c|ERR>) and nothing is cooling it - send estop to start the cooling purge.` when thermalReason() is true and there is room. Behaviour is unchanged (no purge).",
+   "proof": "New scenario safety_alloff_warning:\n- cold engine: no warning;\n- hot engine: exactly one WARNING line with EGT=300.0;\n- 3 s hold while hot: EV:A05 plus the warning;\n- EGT invalid after a hot sample: EGT=ERR.\nsafety_estop_table checks the exact [BUTTON] line. FAILS on HEAD, PASSES on the fix."
+  },
+  {
+   "id": "fw-proto-3",
+   "action": "fixed_differently",
+   "what": "rxLine runs the STOP in the segment after the last control byte whenever a control byte was seen, regardless of what happened to the merged text. The difference from the lead's text: the rescue is skipped when the whole stripped line is ANY STOP, not only the same STOP. Reason: with `e<ctl>stop` the whole line is `estop`, and the lead's literal variant would add an `alloff` that cancels the cooling purge of a hot engine and prints a second EV line. The lead's stated rationale is one action and one EV line; the HEAD sketch also ran estop only here.",
+   "proof": "New scenario cmd_rx_rescue:\n- `pump 1500<0x01>estop` -> estop runs, one EV line, purge, pump never above 1300;\n- `status<0x01>estop` -> estop;\n- `estop<0x01>estop` -> one EV line;\n- `e<0x01>stop` -> estop with purge and no EV:A05;\n- CRC-valid `getcfg#HH` and a setter with a leading glitch byte still run.\nThe pump case FAILS on HEAD (estop not run), all cases PASS on the fix. cmd_rx_limits still passes."
+  },
+  {
+   "id": "run.sh time limit (lead note 2)",
+   "action": "fixed",
+   "what": "tests/host/run.sh runs each suite under `timeout --kill-after=10 $HOST_SUITE_TIMEOUT`:\n- default 1200 s; 0 means no limit; a non-numeric value exits with 2;\n- a stopped suite is reported `FAIL (stopped after the N s limit)`;\n- without the `timeout` tool, suites run unlimited with a notice.",
+   "proof": "On a fake tree: a 2 s limit with a suite that sleeps 30 s reports the suite as stopped and exits 1; `x` exits 2; 0 runs without a limit and passes. The real run.sh passes all 3 suites in 76 s."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+  "/home/user/Ardu_ECU/tests/host/run.sh",
+  "/home/user/Ardu_ECU/tests/host/sim/harness.cpp",
+  "/home/user/Ardu_ECU/tests/host/sim/README.md",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_serial.inc (new)",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_estop.inc (new)",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_cmd.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_egt.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_ota.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_rpm.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_safety.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_telemetry.inc"
+ ],
+ "behaviour_changes": [
+  "New refusal: `ERR:REFUSED|BUSY|<first word, lower case>`. It answers the first non-STOP line of an episode that is not executed because the TX ring has less than 1536 B free (SD row `REFUSED BUSY <word>`).",
+  "New event: `EV:RX_BUSY|DROPPED=<n>` (plus SD row) once room returns; n = every line of the episode that was not executed.",
+  "New line: `-> [RX DROPPED] <n> stale/noise lines not shown (serial output busy)`. While TX is busy, STALE/NOISE echoes are counted instead of printed, and this summary follows when room returns.",
+  "The status reply ends with ` | BUILD=<id> | txmin=<n> | rxdrop=<n>`. txmin = lowest availableForWrite() seen at the gate (4096 until the first gated line); rxdrop = lines not executed since boot.",
+  "STOP lines (estop, coolstop, alloff/stop/off/shutdown, pump off, ign off, valve1/2 off, starter off, esccal cancel/off) always run with outputs first. Their echo `-> [RX Received]: ...` / `-> [RX OK]: ...` now comes AFTER the action's own lines (e.g. `IGN OFF` before the echo). The echo and plain replies (PUMP OFF, IGN OFF, VALVE1 OFF, STARTER OFF, PUMP=<us>, ESC CAL: not active.) are skipped when there is no room; EV: lines are always printed.",
+  "Identical consecutive STOP lines read in the same loop pass are executed once (one EV line, one SD row).",
+  "A fuel-reducing `pump <us>` (no higher than the current pump target) is executed even while TX is busy; its echo comes after the action and only with room.",
+  "WEB_DATA telemetry, rpmdetail and the help text are skipped while TX room is short; WEB_DATA is retried on the next pass. Help prints `help: serial output busy - send help again.` or is BUSY-refused.",
+  "At most 8 executed command lines per loop pass; the RX ring is still read every pass.",
+  "The help line is now `alloff | stop | off | shutdown -> every output off at once incl. starter, NO cooling purge (estop purges)`.",
+  "The button press line is now `-> [BUTTON]: EMERGENCY STOP (fuel/ign off, purge if hot). Hold 3 s = ALL OFF incl. starter, NO purge.`",
+  "New warning after `EV:A05` (alloff / stop / off / shutdown / 3 s button hold) when the engine may be hot: `-> WARNING: engine may be hot (EGT=<c.c|ERR>) and nothing is cooling it - send estop to start the cooling purge.`",
+  "E-STOP table (A14 a), rows 1-2: EV:A03|EGT=.. / purge only with a thermal reason (EGT valid > 80 C, or EGT invalid AND (fuel/igniter energised since boot OR valid EGT >= 80 C seen OR reset reason not power-on)). Otherwise, with the starter off: `EV:A04`, nothing is started (e.g. TC unplugged on a power-on boot with nothing energised).",
+  "E-STOP table, row 3: no thermal reason, starter running, operator cause (estop command or button press) -> `EV:A03|START=<us>`, the starter keeps running, PURGE=0, no automatic stop.",
+  "E-STOP table, row 4: no thermal reason, starter running, automatic cause (trip incl. E04/E05) -> `EV:A03|START=<us>` with the purge timer, so COOL_DONE / COOL_TIMEOUT switch it off.",
+  "Purge-speed raise: with a thermal reason, a running starter below 1300 us is raised to 1300 us and the line reads `EV:A03|START=1300`. After a loop stall > 600 ms the EGT sample is stale, so an E05 with fuel on now raises e.g. 1250 to 1300 and purges.",
+  "Link loss while another trip is latched (`EV:TRIP2|E04`) now arms the purge timer when the starter is running; still one TRIP2 line per episode.",
+  "The hardware button is also sampled in the 50 ms supervisor tick: two consecutive LOW samples with fuel or igniter on cut them even during a loop stall. loop() then reports one normal E-STOP (cause BUTTON); no E05 is reported for a stall that follows a button cut.",
+  "E03 report text: `ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED` when the no-confirmed-sample rule trips. Telemetry `EGT=ERR(...)` is unchanged.",
+  "STOP rescue after a control byte: the STOP after the last control byte runs even when the merged text before it was a known but refused command (e.g. `pump 1500<ctl>estop`). It is skipped when the whole stripped line is itself a STOP (`e<ctl>stop` = estop only).",
+  "From the rpm module (no sketch change): rpmdetail may show the new shape value PAIR.",
+  "tests/host/run.sh: per-suite time limit HOST_SUITE_TIMEOUT (default 1200 s, 0 = none)."
+ ],
+ "open_issues": [
+  "PROJECT_CURRENT/README.md (not my file), EV:A04 row: the text 'Máy đã nguội <= 80°C' no longer covers row 2. EV:A04 now also means 'EGT invalid and nothing energised since a power-on boot'. Suggested text: 'Dừng khẩn cấp: không có lý do nhiệt (EGT hợp lệ <= 80°C, hoặc EGT lỗi nhưng chưa từng cấp nhiên liệu/lửa từ lúc bật nguồn)'. The protocol docs owner should also list ERR:REFUSED|BUSY, EV:RX_BUSY|DROPPED=<n>, the status txmin/rxdrop fields, the WARNING and [BUTTON] lines, and EV:A03|START=1300.",
+  "With SIM_UART_ALL=1 (115200-baud timing in every scenario, both availableForWrite modes) the dev run is 99/102. tel_help_cfg, cmd_deferred_nvs and rpm_rpmfilter_clamp paste more than 5 setters that each answer with CONFIG_DATA, 5 ms apart, faster than the UART can carry the replies; the gate refuses them as BUSY with EV:RX_BUSY, as A14 b decides. The dashboard's own groups (<= 5 lines) are never refused (ser_dash_seq). An operator pasting a large block of `set` lines will see BUSY refusals and must resend.",
+  "Bench items for the documentation owner: log `status` txmin= after help and after showcfg on the real board, and confirm that the CONFIG_DATA size with a long OTA URL plus SSID still keeps the dashboard's 5-line groups below the reserve.",
+  "A14 k as written rescues only the segment after the LAST control byte. If a corrupted newline merges `estop<ctl>status`, the estop is not executed (the dashboard repeats its estop). Rescuing any STOP segment would need a decision.",
+  "Flash: 13,082 B are left in the bench build under the 1,290,000 B budget for the part-2 engineer (this part used +2,484 B default / +2,524 B bench)."
+ ],
+ "verification": "Compiled with the CI toolchain (SCR/toolchain/compile.sh, --warnings all) on the repository sketch, 0 warnings in both builds:\n\n| Build | Size | Baseline | Change |\n|---|---|---|---|\n| default | 1,223,707 B | 1,221,223 B | +2,484 B |\n| bench (-DECU_ENABLE_ARDUINO_OTA=1, password bench-pass-123) | 1,276,918 B | 1,274,394 B | +2,524 B |\n\nBudget is 1,290,000 B, so 13,082 B remain. Logs are in SCR/fix/build/main-a/{default,bench}.log.\n\nHost tests:\n- `bash tests/host/run.sh` on the repository passes all 3 suites (egt 30 tests; rpm; sim 102/102 in the default and ArduinoOTA builds), 76 s, exit 0.\n- `tests/host/sim/run.sh` alone: ALL SIM SCENARIOS PASSED (38 s).\n\nEach new scenario was checked to fail without the fix, using a scratch copy of the dev sim with the HEAD sketch: 88/102 pass there. The failures are:\n- serial scenarios: ser_burst, ser_deadlines, ser_stop_lines, rpm_cadence, tel_single_write;\n- button and E-STOP table: safety_button_supervisor, safety_estop_table, safety_estop_raise, safety_trip2_e04_purge, safety_alloff_warning;\n- framing and EGT: cmd_rx_rescue, egt_e03_unconfirmed;\n- changed expectations: safety_supervisor_stall, safety_purge_cancel.\n\nBefore/after numbers are in the items. SIM_UART_ALL=1 with and without SIM_UART_CAP=1 gives 99/102, with the 3 intended refusals described in open_issues. The notes file SCR/fix/notes/X-fw-main-a.md has every number, the deviations and the run.sh decision."
+}

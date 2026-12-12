@@ -1,0 +1,84 @@
+# Documentation carry-forward list (lead) — items that the docs must state, collected over all fix-up rounds
+
+Source of truth is always the code at the branch tip; every line below was true when written — check it again.
+Wording rule for repository files: describe neutrally what the software does and what the limits are; no review
+history, no round or finding ids, no host names, no personal data.
+
+## A. Stop button (hardware button on the ECU)
+1. The supervisor (timer on the second core, every 50 ms) samples the button itself: one sample = 4 reads at about
+   0 / 60 / 99 / 177 us, LOW only if all four are LOW; two consecutive LOW samples with fuel or igniter on -> valves,
+   igniter off and pump ESC to the safe value, whatever the main loop does. The starter is left as it is (cooling).
+   Latency: about 100 ms after the press plus contact bounce (measured bound 106.8 ms in the simulation sweep).
+2. One E-STOP report per physical press (`-> [BUTTON]`, EV:A03 / A04), plus one more for each cut of something that was
+   energised again while the button stays pressed. 3 s hold -> ALL-OFF (EV:A05), timed from the cut when the
+   supervisor reported the press.
+3. ACCEPTED LIMITS to state: (a) interference that holds the input LOW for longer than about 0.2 ms at two consecutive
+   samples stops the engine (one E-STOP report, no ALL-OFF) - recommend an RC filter on the button input and a short,
+   shielded or twisted button lead; (b) a button input that is LOW since power-on: every attempt to energise is cut and
+   reported as an E-STOP until the input was seen HIGH once; (c) a HIGH glitch at a supervisor sample while the button
+   is held counts as a release (a second report and a later ALL-OFF are possible); (d) the main loop's debounce (one
+   read per pass, 30 ms) can alias with periodic interference when loop passes are slow; (e) a button hold that is
+   released during a long loop stall gives no ALL-OFF; a release and a new press inside one stall look like one press;
+   a hold of 3 s or more that is released during a stall covering the 3 s mark gives no EV:A05; (f) under a held,
+   already reported button, a cut of something energised again is not reported when the operator's own off command is
+   handled in the same loop pass; (g) when the loop's output write and the supervisor's cut cross, a cut output can
+   carry a pulse of about a microsecond.
+4. Operator E-STOP on a cool engine no longer stops a running starter (E-STOP purge decision table) - state the table.
+
+## B. RPM measurement (RpmV2)
+1. Supported signal: one pulse per revolution, or two pulses per revolution; with two unequally spaced pulses the
+   module recognises the pair pattern. RECOMMENDATION: equal pulse spacing within +-15 % or one pulse per revolution.
+2. Limits to state (numbers from the module's tests - re-check against the final header and its test output):
+   short disturbances (one extra pulse per period for up to 80 ms) are ridden through; longer or recurring bursts can
+   end in E06 / E07 (conservative); a signal that was acquired at half speed (every second pulse missing from the
+   start) cannot be recognised from intervals alone - compare the displayed RPM with an independent tachometer at
+   commissioning; `set ppr` must match the sensor; steady rising-edge bounce at 15-30 % of the period reads 2 x with
+   ppr 2 (never VALID, W07, trip at about 0.53 x limit).
+3. Telemetry / protocol: shape PAIR, RNOISE states, EV:W07 / W08, E06 / E07 texts incl. AMBIG / UNTRUSTED.
+
+## C. EGT
+1. `FAULT=UNCONFIRMED` when no sample is confirmed; E03 rules (three), E03 always purges with `EV:A03|EGT=ERR`.
+2. EV:A04 text versus power-on with an invalid EGT; the help line omits two thermal conditions (carry-over from the
+   dashboard verification).
+3. Grounded thermocouple / glow plug wiring notes (HW_DECISIONS.md): glow plug one pole to ground, thermocouple two
+   wires, grounded junction type - keep what the hardware document says.
+
+## D. Serial protocol / commands
+1. `ERR:REFUSED|BUSY` (a command that cannot run now), `RX_BUSY`, telemetry fields `txmin` / `rxdrop`, STOP always
+   first; a flood of mixed STOP commands keeps a loop pass at or below 60 ms.
+2. `esccal start` from the command line; pump command refused with both valves closed; pump ramp default.
+3. WIFISCAN list with %XX-encoded names; SSIDs with non-ASCII characters or `"` are refused by the dashboard.
+4. A14 a row 2 residual: a reset by the EN pin reads as POWERON.
+
+## E. Update over the network (OTA)
+1. Default update URL is empty; `set ota url <url>` must point to a path that answers without login or redirect and
+   sends `x-MD5` (200) or 304 when `x-ESP32-sketch-md5` equals the file's MD5; the server's `/firmware.bin` does this.
+2. If the server sits behind an access proxy with login, the firmware path must be exempt from the login or the ECU
+   cannot update (state as a deployment note without naming any host).
+3. Refusal order: NO_URL before NO_WIFI; refused while hot (ENGINE_HOT above 100 C) or with an EGT fault; one-time
+   clean-up of the earlier default URL; `loadcfg` keeps a URL that the file does not set.
+4. Old firmware no longer fills the dashboard's config fields (dashboard verification carry-over).
+
+## F. Dashboard
+1. Reconnect never sends commands by itself; second click when the engine was not stopped and cold; stop buttons act
+   on press; hot-engine warning with a cooling button; command line never sends energising commands.
+2. One-time real-browser check needed for the drop guard (cannot be covered by the headless harness); harness
+   scenario s36 needs the full Chromium build.
+3. Log analysis masks network names, addresses and URLs before sending.
+
+## G. Server
+1. Admin token for upload and analysis, upload checks, rate limits; over-size uploads are answered 413 and the
+   connection is closed (a client may see a reset instead of the 413).
+2. `.env.example` describes every setting.
+
+## H. Hardware recommendations (bench checklist / known limitations)
+1. Auto-reset: capacitor on EN (the EN-pin reset reads as POWERON).
+2. RC filter on the stop-button input; button lead short and shielded.
+3. RPM sensor: amplifier + comparator with hysteresis for the KMZ10 at 3-4 cm (HW_DECISIONS.md), equal pulse spacing.
+4. Nothing of this change-set has run on the real engine: the bench dry-run checklist is the first step (no fuel).
+
+## I. Test suites (README of tests)
+1. `tests/host/run.sh`: egt, rpm (unit + policy), sim (118 scenarios, two builds; the sweep forks 3000 cases; about
+   1 min 45 s on 4 CPUs); `SIM_UART_ALL=1` shows three known refusal failures by design (name them).
+2. `tests/host/rpm/mutate.sh` (about 45 min, MUTATE_JOBS=2): 121 mutants, 7 accepted with reasons.
+3. Dashboard harness: 36 scenarios; server check: `review-handoff/server/check.sh --slow`.

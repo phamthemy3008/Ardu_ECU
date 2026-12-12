@@ -3,7 +3,8 @@
 #
 # Copies what a run produced in <work_dir>/fix back into review-handoff/ so that it can be committed with the next
 # checkpoint: fix/notes/* (engineers' notes, structured results) and fix/review2/*.md (verification reports).
-# The work-dir path is written back as the placeholder "SCR". Files are only added or updated, never deleted.
+# The work-dir path is written back as the placeholder "SCR" (its parent directory as "SCR/.."). Files are only added
+# or updated, never deleted.
 # Stops without copying if a file contains something that must not be published (e-mail address, key material).
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: sync_back.sh <work_dir>" >&2; exit 2; }
@@ -26,7 +27,8 @@ for src in sorted(glob.glob(W + '/fix/notes/*')) + sorted(glob.glob(W + '/fix/re
     except UnicodeDecodeError:
         print('skipped (not text):', rel)
         continue
-    t = t.replace(W, 'SCR')
+    t = t.replace(W, 'SCR').replace(os.path.dirname(W), 'SCR/..')      # the work dir, then its parent directory
+    t = re.sub(r'(?<![\w/.])scratchpad/', 'SCR/../', t)                    # relative mentions of the parent directory
     m = BAD.search(t)
     if m:
         sys.exit('sync_back.sh: %s contains text that must not be published (%r) - nothing copied' % (rel, m.group(0)[:40]))

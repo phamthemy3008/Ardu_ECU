@@ -1,0 +1,100 @@
+{
+ "summary": "fw-main-a re-verified independently against the committed tree (firmware and tests at d2b0ab8, part 1 = 0e6d234). I reran every original proof with the part-1 sim on the pre-round sketch, and every before and after number reproduced exactly; lead fact (b) also reproduced exactly. 11 of the 12 work-order items are FIXED, including the top-priority serial gate (fw-boot-safety-1 plus the fw-proto-1 additions). The fw-proto-3 deviation from the literal A14 k wording is the safer reading: the literal variant, mutant R2, makes `e<ctl>stop` run alloff and cancel the purge on a hot engine. One item is FIX_INTRODUCED_DEFECT: MISSED-1, the button sampled in the supervisor tick. It works for real presses, but periodic interference on GPIO22 now causes a false E-STOP mid-run, which the old 30 ms loop debounce never did. In one case it also caused a phantom 3 s hold, giving ALL-OFF and a cancelled purge on a hot engine. Mutation: 48 mutants, 38 killed. 7 survivors are test gaps; the other 3 cannot be reached by a test or are design choices. Other residuals, all low: after an ESC calibration with the thermocouple unplugged, an E-STOP still runs the starter for 60 s; floods of different STOP commands still give 30-42 ms loop passes and lose RX bytes; plus the test gaps. Lead facts: (a) confirmed. (b) holds for identical STOP floods only. (c) agreed. (d) the repaired NVS value is already written back once, so only a URL the operator sets again is lost at the next boot; no safety effect, keeping it is fine. Full report: SCR/fix/review2/reverify-fw-main-a.md. Experiments: SCR/fix/review2/work/reverify-fw-main-a/ (tree/tests/host/sim/reverify.inc, before/, mut/mut.py, mut/mut_result.txt, NOTES.md). The repository was not modified.",
+ "items": [
+  {
+   "id": "fw-egt e03Text request",
+   "verdict": "FIXED",
+   "reasoning": "The E03 report line uses egtGuard.e03Text(). egt_e03_unconfirmed fails on the pre-round sketch (it prints FAULT=OPEN) and with mutant X1 (faultText), and passes on the current tree."
+  },
+  {
+   "id": "fw-boot-safety-5",
+   "verdict": "FIXED",
+   "reasoning": "harness.cpp now models what the lead's guidance lists: the 12 B event item, data items of at most 1020 B with an 8 B header and 4 B alignment, wrap with the ring tail kept occupied, and freeing when the data enters the FIFO. availableForWrite() follows the agreed formula on real ring positions; SIM_UART_CAP=1 caps it at 2020 and SIM_UART_ALL=1 turns timing on for every scenario. Acceptance and dashboard scenarios run in both modes. With the pre-round sketch the model reproduces the reviewers' numbers: rpm_cadence E06 90.1 ms, TX block 70.8 ms. SIM_UART_ALL=1, with and without the cap: 106/109. The 3 failures are the documented BUSY refusals of 8 setters pasted 5 ms apart; the dashboard's own groups are 5 lines at most."
+  },
+  {
+   "id": "fw-boot-safety-1 (+fw-proto-1 additions, txmin/rxdrop)",
+   "verdict": "FIXED",
+   "reasoning": "Every element of the lead decision is in the code and pinned by tests:\n- hb is handled before the gate;\n- ERR:REFUSED|BUSY|<word> for the first dropped line, one EV:RX_BUSY|DROPPED=n when room returns;\n- STOP lines always run, outputs first, echo after;\n- ERR/EV lines unconditional; reserves 384/1536 with a static_assert <= 1900;\n- one write per reply; stale/noise only counted while busy, with one summary;\n- identical STOP lines coalesced; RX read every pass; 8 executed lines per pass;\n- status ends with ` | txmin=<n> | rxdrop=<n>`.\nPre-round sketch (reproduced): cfg x250 12.2 s pass and task-WDT panic, E05 in 4 bursts, 238 RX bytes lost, estop valve LOW after 787 ms. Current tree, both modes: pass 0.07 ms, write 0 ms, RPM gap 0.32 ms, E06 39.7 ms, estop 141 us, button 30.1 ms, purge survives. Identical STOP floods: 1.75/1.81, 2.01/2.44, 2.01/2.07 ms. ser_dash_seq: 0 BUSY. My bench session with rpmdetail, status polling and sliders: 0 BUSY. A pump raise is refused BUSY while TX is busy; a reduction is executed. Mutants G1-G4, G6, G8-G12, G14, G15 and G17 are killed. Residuals are reported separately: floods of different STOP commands (new defect) and test gaps G5, G7, G13, G16."
+  },
+  {
+   "id": "fw-boot-safety-4",
+   "verdict": "FIXED",
+   "reasoning": "Every de-energising handler applies the outputs before it logs or prints: valve1/valve2 off (merged), pump off, pump <us>, ign off, starter off, esccal end, estop and alloff. In ser_stop_lines, with a full TX ring, the pad goes LOW before the first serial write. Mutants F1, F2 and F3 (print before apply) are killed."
+  },
+  {
+   "id": "fw-boot-safety MISSED-1",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The intended function works: presses of 100 and 300 ms during a 700 ms stall cut fuel within 150 ms with exactly one report, and a button held at boot is ignored. My sweep of 5 press lengths x 17 phases of the 50 ms tick gave exactly one E-STOP each and no cut below the 30 ms debounce. Mutants B1, B3, B5 and B7 are killed.\n\nBut the two-sample filter adds a false trip path the old loop debounce did not have. Periodic LOW pulses whose period is close to a divisor of 50 ms cut fuel mid-run: 9970/500 us, 500.01/50 us, 9990/200 us and 10010/100 us all tripped. With 9970/500 us, buttonSupervisorCut() copied one raw read into btnStable; the continuing pulses then read as a 3 s hold, so EV:A05 + WARNING followed and the hot-engine purge was cancelled. The pre-round sketch gives 0 EV lines with the same input.\n\nThe existing EMI scenario does not pin the two-sample rule: mutant B2, one-sample cut, survives."
+  },
+  {
+   "id": "fw-boot-safety-2/-3 (help line)",
+   "verdict": "FIXED",
+   "reasoning": "The help text reads 'alloff | stop | off | shutdown -> every output off at once incl. starter, NO cooling purge (estop purges)'. tel_help_cfg pins it; mutant W4 (old line) is killed."
+  },
+  {
+   "id": "fw-boot-safety MISSED-3",
+   "verdict": "FIXED",
+   "reasoning": "tripEngine arms purgeArm() for code 4 while another trip is latched and the starter is running. purgeArm does nothing if a purge is already active, and there is still one TRIP2 line per latch episode. COOL_DONE switches the starter off, and a 'starter' command takes over. Mutant T1 is killed. Mutant T2, any TRIP2 code arms the purge, survives: test gap."
+  },
+  {
+   "id": "fw-egt-3 + fw-egt MISSED + regression-3 (A14 a E-STOP table)",
+   "verdict": "FIXED",
+   "reasoning": "thermalReason() = EGT valid > 80 C, or EGT invalid AND (outputsEverOn OR egtSeenHot OR reset reason not power-on), and the four rows match A14 a. Mutants E1-E6 and E8-E10 are all killed: each history term, the old fail-closed row 2, operator vs automatic cause, raise without thermal, threshold. My row3 experiment: a cold 1010 us starter is kept at 1010 with no purge after estop, and a cold 1600 us starter is kept after a button press. Changed expectations in the existing scenarios (supervisor_stall, purge_cancel, purge (a), stale_rx, button_stuck_boot, egt_estop_purge, ota_block_wdt) follow from A14 and keep the purge paths covered. Residual (low new defect): after an ESC calibration with the TC unplugged on a power-on boot, an E-STOP still runs the starter for 60 s. Mutant E7, button as automatic cause, survives: test gap."
+  },
+  {
+   "id": "contract MISSED-3 (purge-speed raise)",
+   "verdict": "FIXED",
+   "reasoning": "With a thermal reason, a running starter below 1300 us is raised and the line reads EV:A03|START=1300; a faster setting is kept; the E02 trip variant works the same. Without a thermal reason there is no raise (cold 1010 us stays). Mutants E8 (no raise), E9 (raise without thermal) and E11 (old value in the line) are killed."
+  },
+  {
+   "id": "contract-3 (two texts)",
+   "verdict": "FIXED",
+   "reasoning": "The exact [BUTTON] press line is printed only with room. allOffReport() prints EV:A05 followed by one WARNING line with EGT=<c> or ERR, only with a thermal reason and room; this covers the alloff command, its aliases and the 3 s hold. Mutants W1, W2 and W3 are killed. The dashboard already parses the WARNING line."
+  },
+  {
+   "id": "fw-proto-3",
+   "verdict": "FIXED",
+   "reasoning": "pump 1500<ctl>estop runs estop (pump never above 1300); status<ctl>estop and estop<ctl>estop give one EV line; CRC-valid lines with a leading glitch byte still run. Mutant R1 (the earlier behaviour) is killed. The engineer deviated from the literal A14 k text: the rescue is skipped when the whole stripped line is ANY STOP. This is the safer reading. Mutant R2, the literal variant, makes e<ctl>stop run alloff after estop and cancel a hot purge. Whenever the whole line is a STOP X and the segment is a different STOP Y, Y is a proper suffix of X, so X is the operator's command. The lead should align the A14 k wording. Part 2's 'STOP before the first control byte' addition was checked: no energising path, and the buffers are bounded."
+  },
+  {
+   "id": "run.sh time limit (lead note 2)",
+   "verdict": "FIXED",
+   "reasoning": "HOST_SUITE_TIMEOUT=x exits 2. On a fake tree with a 30 s suite and a 2 s limit, the suite is reported 'FAIL (stopped after the 2 s limit)' and run.sh exits 1. The real run.sh passes 3/3 suites."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "supervisorTick() ~1838-1852; buttonSupervisorCut() ~2637-2643",
+   "title": "Supervisor button sampling: false E-STOP from periodic interference, and a phantom 3 s hold that cancels a hot purge",
+   "evidence": "Scratch experiment `h_rv exp btnperiodic` (tree/tests/host/sim/reverify.inc, R8). Setup: engine on fuel, EGT 300 C, loop running normally, 20 s of periodic LOW pulses on GPIO22.\n- 9970 us period / 500 us LOW: EV:A03|EGT=300.0 + [BUTTON] at 9.97 s, then EV:A05 + '-> WARNING: engine may be hot' at 12.97 s (phantom 3 s hold: ALL-OFF, purge cancelled, starter off).\n- 500.01/50 us, 9990/200 us and 10010/100 us: E-STOP, fuel cut mid-run.\nPre-round sketch (ed96678) with the identical input: 0 EV lines, fuel stays on, because the loop needs 30 ms of continuous LOW.\nCause: two LOW samples 50 ms apart can both land on a pulse whose period is close to a divisor of 50 ms. buttonSupervisorCut() then sets btnStable from a single raw read, so continued pulses keep the loop from ever seeing a 30 ms release.\nThe EMI scenario does not pin the rule: mutant B2 (one-sample cut) survives safety_button_supervisor.",
+   "suggested_fix": "Keep the lead's two-sample rule, but make each tick robust: read the pin several times inside the tick (e.g. 4 reads spread over 100-200 us) and count the tick as LOW only if all reads are LOW. In buttonSupervisorCut(), do not copy one raw read into btnStable: report the press once (suppress the loop's second report with a flag) and leave the press/hold decision to the loop's 30 ms debounce. Add deterministic scenarios: 0.5 ms and 1 ms pulses placed exactly on consecutive supervisor ticks -> no cut; ~100 Hz pulse trains -> no cut and no EV:A05."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "applyOutputs() ~1581 (`if (fuelOn() || ignCmd) outputsEverOn = true;`)",
+   "title": "ESC calibration counts as 'fuel energised': E-STOP after or during esccal with the thermocouple unplugged starts the starter for 60 s",
+   "evidence": "`h_rv exp esccal`: TC unplugged on a power-on boot, `esccal start`, 6 s, then estop -> EV:A03|EGT=ERR, purge 1, starter target 1300, pad 1300, outputsEverOn 1. An estop during the calibration (to abort it) gives the same. fuelOn() includes pumpUs > 1000, which the calibration sets with the valves forced closed, so no fuel ever reached the engine. Observation (1) of fw-egt-3 (an E-STOP on an engine that never ran starts the starter for 60 s) therefore survives in this case. A12 / tripFuelOn() already says the calibration does not count as fuel on. Not a regression: the pre-round sketch purged on every E-STOP with the EGT invalid.",
+   "suggested_fix": "Set the flag with `if (tripFuelOn() || ignCmd) outputsEverOn = true;` (calibration excluded). Add a sim case: TC unplugged, power-on boot, esccal, estop -> EV:A04, starter never above 1002 us."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "rxDispatch() STOP path ~534-540; RX_LINES_PER_PASS / TX_ESS_RESERVE ~402-414",
+   "title": "Floods of different STOP commands still block the loop for tens of ms and overflow the RX ring",
+   "evidence": "`h_rv exp altflood` (engine at 100k RPM, both availableForWrite modes):\n- `estop/alloff` x750: pass 11-26 ms, write 2.3-9.6 ms, RX lost 178-2213 B.\n- 5 different STOP commands x300: pass 30-31 ms; a 6 B 'EV:A04' write waited 27 ms (ring wrap).\n- `estop/status` x500: pass 40-42 ms, RX lost 794 B (hot).\nIdentical floods stay at 1.8-2.4 ms only because they are coalesced. Each different STOP line prints an EV line (println = 2 writes, about 76 ring bytes), and up to 8 run per pass, so the 384 B reserve is exceeded. The source comment 'one loop pass prints at most a few of them' does not hold. Fuel and ignition are off after the first line, with no E05, E04 or panic. Pre-round sketch with the same input: 1.5-2.6 s passes and 5-10 kB RX loss (it even lost the final alloff), so this is a residual, not a regression.",
+   "suggested_fix": "Lead decision. Options: write the EV lines of STOP handlers as one write each (TX_LIT or one buffer); limit STOP lines that produce EV output per pass while TX room is below the reserve; or accept and document the bound (about 40 ms per pass)."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/sim/scenarios_serial.inc, scenarios_estop.inc",
+   "lines": "sc_ser_burst, sc_ser_stop_lines, sc_safety_button_supervisor, sc_trip2_e04_purge, sc_estop_table",
+   "title": "Surviving mutants: several rules of the fix are not pinned by tests",
+   "evidence": "mut/mut.py, 48 mutants of the sketch, scenarios unchanged: 38 killed. Survivors that are test gaps:\n- G5: no per-pass RX bound.\n- G7: coalescing across a non-STOP line.\n- G13: fuel-cut exemption widened to a pump raise.\n- G16: TX_ESS_RESERVE = 0.\n- B2: one-sample button cut.\n- T2: a TRIP2 of any code arms the purge (A14 e allows only E04).\n- E7: button press treated as an automatic cause.\nThe current code is correct in each case where it matters (my experiments pumpraise and row3). B4, B6 and B8 are race guards or design choices without a deterministic test.",
+   "suggested_fix": "Add cases:\n- a mixed STOP flood that checks a per-pass bound;\n- `estop / starter 1300 / estop` in one pass -> two EV lines;\n- `pump <higher>` while TX is busy -> ERR:REFUSED|BUSY and pump target unchanged;\n- an EV line right after non-essential output near the limit never waits;\n- TRIP2 E06 with a running starter -> no purge timer;\n- a button press with a cold running starter -> starter kept, PURGE=0;\n- a deterministic pulse on two consecutive supervisor ticks."
+  }
+ ],
+ "suites": "- Firmware compile (CI toolchain, ESP32 core 3.3.11, --warnings all) on the current tree: default build 1,227,235 B (93 %), bench build (ArduinoOTA on) 1,280,482 B (97 %). 0 warnings, exit 0 for both; 9,518 B left under the 1,290,000 B budget.\n- tests/host/run.sh (nice 10): 3 of 3 suites passed.\n  - egt: 30 tests, 0 failed.\n  - rpm: 49 PASS + 66 PASS.\n  - sim: 109/109 in the default build and 109/109 in the bench build.\n- run.sh time limit: a non-numeric HOST_SUITE_TIMEOUT exits 2; a 2 s limit on a 30 s suite reports it as stopped and exits 1.\n- Whole sim with the UART timing model on every scenario (SIM_UART_ALL=1, with and without the 2020 cap): 106/109. The 3 failures are the documented BUSY refusals of 8 setters pasted 5 ms apart.\n- Before proof: the part-1 sim (0e6d234) against the pre-round sketch (ed96678) gives 87/102, and every 'before' number reproduced.\n- Mutation (48 mutants, 2 jobs): 38 killed, 10 survived.\n- Not run: the dashboard harness (lead instruction, the dashboard engineer is editing it) and the server check script (not in this group)."
+}

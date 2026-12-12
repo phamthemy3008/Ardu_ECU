@@ -424,3 +424,62 @@ A14 (firmware; lead decisions after the FINAL adversarial review - they refine s
    (k) RX framing: when a line contained a control byte and the text after the last control byte is a STOP command, that
        STOP is executed (once), whatever happened to the text before it.
    (l) Every handler that de-energises an output applies the outputs before it logs or prints.
+
+A15 (firmware; lead decisions of ROUND 2, after the independent re-verification of the A14 work - they refine A14 and
+win where they differ; details and acceptance tests: `fix/orders/order-r2-fw-rpm.md`, `fix/orders/order-r2-fw-main.md`):
+ a. RPM pair candidate (refines A14 h): a pair value that contradicts a live reference set by VALID evaluations
+    (ratio 1.6..2.5, not a plausible step) is first a single OCCURRENCE: reference kept, evaluation ambiguous, E06
+    (window and fast path) does not act on it. A second occurrence within PAIR_HOLD_MS ESTABLISHES the pair hypothesis
+    (reference raised, STEP x 2, E06 on the pair value, as A14 h) for as long as occurrences recur within PAIR_HOLD_MS.
+    It is RELEASED when none occurred for PAIR_HOLD_MS and a self-consistent single train agrees with the kept
+    reference. A 0.5 x reading after VALID without any pair occurrence (every 2nd pulse lost) is unchanged: STEP,
+    E06 on 2 x. Priority: over-speed protection and "no wrong VALID" before "no false trip".
+    At ppr 2 a steady rising-edge bounce at 15-30 % of the period reads 2 x (never VALID): accepted, pinned by a test.
+ b. E-stop button in the supervisor tick (refines A14 c): the supervisor may cut on the button only while
+    updateButton() has not run for more than BTN_DEBOUNCE_MS + 10 ms; a tick counts as LOW only when several reads
+    spread over about 150-200 us are all LOW; two consecutive LOW ticks; the report is made once and the raw level is
+    never copied into the debounced state (press / release / 3 s hold stay with the loop debounce).
+ c. E-STOP purge table (refines A14 a): for the trip cause E03 the EGT counts as invalid in the purge decision
+    (report `EV:A03|EGT=ERR`, or `EV:A03|START=<us>` with a running starter). ESC calibration does not set the
+    "fuel or igniter energised since boot" history (only tripFuelOn() or the igniter does).
+ d. OTA URL migration (refines A14 f): only the earlier default file (repository file host, repository name in either
+    spelling, exact firmware path) is cleared, once per device (one-shot NVS key) and in imported files; a URL set by
+    the operator is kept across boots. `ota check` with an empty URL answers NO_URL whether or not WiFi is up.
+ e. Stop-line rescue (wording of A14 k aligned with the code): the rescue of a STOP word after a control byte is
+    skipped when the whole stripped line is itself a STOP command (that command runs).
+ f. Floods of different stop commands: bounded (longest loop pass <= 60 ms, outputs off after the first line) and
+    accepted for abnormal input; pinned by a test.
+
+A16 (firmware; lead decisions of ROUND 3, after the independent re-verification of the A15 work - they win over A15
+where they differ; details and acceptance tests: `fix/orders/order-r3-fw-main.md`):
+ a. E-stop button in the supervisor tick (REPLACES A15 b): the supervisor's button path never depends on the loop.
+    Cut condition: two consecutive LOW samples 50 ms apart with fuel or igniter on, whatever the loop does (no gate on
+    the loop's button service, no arm flag, no veto). A sample is LOW only when 4 reads at irregular offsets (about
+    0 / 60 / 99 / 177 us) are all LOW, so that a spike train in step with a PWM frequency cannot cover all four.
+    Reason: the A15 b hand-over between the two detectors lost real presses of 100-150 ms in rare loop timings
+    (proved by the re-verification of 4d50432); stop reliability has priority over immunity against false stops.
+    One physical press = one report: "the same press" = no release seen by the loop or by a supervisor sample since the
+    supervisor's cut; then the loop debounce does not report again and times the 3 s hold from the cut. The raw level
+    is never copied into the debounced state.
+    ACCEPTED residual: interference that holds the input LOW for longer than one sample (about 0.2 ms) at two
+    consecutive ticks stops the engine (one E-STOP report, no ALL-OFF); hardware remedy: RC filter on the button input.
+ b. Config import (refines A15 d): `loadcfg` clears the earlier default update URL only when the imported file itself
+    contains an `otaurl` line with that value.
+ c. Reports of the supervisor's button cut (lead change on top of the round-3 work, `fix/notes/X-r3-lead.md`): every
+    cut of something energised is reported by the loop as a normal E-STOP - once per physical press, and once more for
+    each cut of something that was energised again while the button stays pressed (also when the tick falls inside a
+    loop pass and `applyOutputs()` has already switched the commands off). Only a cut flag that comes back with nothing
+    energised since the report (two-core race on the same press) is not reported again.
+ d. One report per press at any loop timing (lead change of ROUND 4, `fix/notes/X-r4-lead.md`; replaces the 200 ms
+    window of the round-3 guard): the loop does not report a supervisor button cut when this press is already
+    reported (debounced level LOW, or the supervisor-press mark set) AND nothing was energised since that report
+    (no forced switch-off pending from `applyOutputs()`, no fuel, no igniter command). Every other supervisor button
+    cut is reported as in c.
+    ACCEPTED residual: under a held, already reported button, a cut of something energised again is not reported
+    when the operator's own off command is handled in the same loop pass before `applyOutputs()` (state = the
+    operator's own off; the next energise attempt is cut and reported).
+ e. Order of the two cores at a cut (lead change of ROUND 4): the supervisor raises its flag (`supTrip` /
+    `supBtnCut`) BEFORE it writes the outputs; `applyOutputs()` looks at the flags again AFTER its own writes and
+    writes valve 1, valve 2, igniter off and the pump ESC to the safe value again. The cut outputs therefore end
+    off whichever core wrote last. No critical section (the LEDC write may take a lock).
+    ACCEPTED: a cut output can carry a pulse of about a microsecond when the loop's write and the cut cross.

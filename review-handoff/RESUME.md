@@ -24,15 +24,15 @@ bash review-handoff/tools/restore_workdir.sh "$W"
 
 Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`, `g++`, Node.js 22 và Playwright (Chromium).
 
-### Kiểm tra mốc xuất phát (code tại `c293472`, chưa sửa gì thêm)
+### Kiểm tra mốc xuất phát (code tại `a6bb8ea`)
 
 | Lệnh | Kết quả đúng |
 |---|---|
-| `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (mô phỏng 91/91 ở cả hai bản build) |
-| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, khoảng 1.220.000 byte (93 %) |
-| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, khoảng 1.273.000 byte (97 %) |
-| `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 630 pass, 0 fail in 29 scenarios` (7-8 phút) |
-| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | `RESULT: 374 passed, 0 failed` (375 với `--slow`; 1 mục SKIP nếu máy không có IPv6) |
+| `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (mô phỏng 118/118 ở cả hai bản build) |
+| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.228.547 byte (93 %) |
+| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.281.802 byte (97 %) |
+| `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 899 pass, 0 fail in 36 scenarios` (khoảng 10 phút) |
+| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 436 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
 
 Nếu một dòng không khớp thì dừng lại tìm nguyên nhân trước khi sửa bất cứ thứ gì.
 
@@ -52,6 +52,12 @@ Mỗi bước là một lần chạy script điều phối với tham số lấy
 | 6 | `VERIFY_FW`, `VERIFY_WEB`, `VERIFY_SERVER` | `tools/wf_orders.js` (`mode: verify`) | không sửa gì (chỉ đọc) | 1-5 | Gom `new_defects` và các mục chưa `FIXED` thành phiếu việc vòng 2, sửa, rồi kiểm chứng lại đúng các mục đó |
 | 7 | `DOCS` | `tools/wf_docs.js` | các `README.md`, CHANGELOG, `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md` | code đã chốt | xử lý `mismatches` của người kiểm tra |
 | 8 | — | — | — | 7 | chạy lại toàn bộ bốn bộ kiểm tra ở mục 1, viết báo cáo cuối, cập nhật mô tả PR |
+
+**Tình trạng tại `a6bb8ea` (12/12/2026):** bước 1-5 đã xong và đã commit, kèm ba vòng sửa bổ sung cho firmware
+(phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`, `order-r4-lead.md`; các vòng này không
+có khóa trong `args.json` — tham số khởi chạy có dạng như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương
+ứng). Bước 6: EGT và sketch chính đã kiểm chứng; RPM (`b0bfdd4`), phần chỉnh ở `a6bb8ea` và server (`71bb7e6`) đang kiểm
+chứng; dashboard chưa. Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
 
 Sau MỖI lần chạy script:
 

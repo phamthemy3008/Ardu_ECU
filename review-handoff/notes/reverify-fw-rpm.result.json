@@ -1,0 +1,67 @@
+{
+ "summary": "The RPM work in ed96678 fixes the defects it targets and all suites pass, but the new pair rule adds a false-trip mechanism (N1, medium). A pulse-synchronous disturbance of 10-50 ms on a healthy, qualified engine now locks the module into AMBIG at 2x the true speed for as long as pulses continue. Result: a false E07 1.5 s later, or an immediate E06 when the true speed is above half the limit (EV:E06/E07 = over-speed / RPM-loss fuel cut). The old code rode through these disturbances.\n\nFixing N1 needs a lead decision. The obvious remedy (an ambiguous ~2x candidate does not extend the step reference) re-opens MISSED-1: in fuzz case 76, E06 never fires.\n\nSuite results (CI-toolchain compile, tests/host/run.sh 3/3) match lead fact (a); see suites for the numbers. The new tests detect the defects: 14 policy checks fail against the pre-round header, and all 21 targeted mutants are killed.\n\n- fw-rpm-1 + MISSED-1: the original defects are fixed. On the verifier's grids, rows without E06 ≤ 1.05 L fell from 55→11 (v1), 24→0 (v5) and 27→4 (v7). The leftover rows behave exactly as in the original: the signal shows one pulse per revolution at the interrupt input (accepted hazard P7 / pulses below the floor). In the differential fuzz, E06 is never later or missing; 77 cases gain an E06.\n- fw-rpm-2, MISSED-2 and regression-2/fw-rpm-6 are fixed. MISSED-2: false E07 under pulse loss during ramps fell from up to 16/24 seeds per cell to 0.\n- fw-rpm-3 and fw-rpm-5 correctly have no code change; the required INFO test and the baseline are in place, with the same results as the original.\n\nAlso found:\n- N2 (low): at ppr 2 a steady rising-edge bounce makes the pair read 2x, overriding a correct 1x value (P13d is INFO only).\n- N3 (low, pre-existing, outside this group): the egt test binary segfaults when the replay log folders are missing.\n- Lead fact (d): agreed that the OTA URL migration should run once. A manual `ota check` works without x-MD5, so a deliberately set repository URL is lost at every reboot.\n\nFull report: SCR/fix/review2/reverify-fw-rpm.md\nExperiments: SCR/fix/review2/work/reverify-fw-rpm/",
+ "items": [
+  {
+   "id": "fw-rpm-1 + MISSED-1",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The original defect is fixed. Verifier grids, original header vs new:\n- v1: 55/80 rows without E06 <= 1.05 L -> 11. All 11 rows are identical in the original. Ten are ppr 2, w 0.10, floor 40: the pulses vanish below the ISR floor at 150k. One is sp 0.25: the gap is below the floor, so the ISR sees one pulse per revolution (P7).\n- v5: 24 bad rows -> 0; highest E06 point 1.032 L.\n- v7: 27 -> 4. The 4 are waveforms with one comparator pulse per revolution (P7).\n- ppr-1 two-pulse train: E06 at 0.505 L (accepted item 1).\n- Differential fuzz (240 random cases): E06 never later or missing; 77 cases gain an E06.\n- Hazard tests pass: P12e, P12f, P12g (H7), P13a.\n- The new tests fail against the pre-round header (P01d, P12a-d, P12h, P13a, P13c, P14a, P15a, P17b, P17c). The pair mutants P01, P03-P12 are killed.\n\nNew defect (N1). The pair candidate (2x) is chosen over a correct eb at ppr 2, or over no candidate at ppr 1. It forces ambig and extends refV_/refMs_ on every evaluation. The up-step rule only covers e.ok, so after a short disturbance every 1x reading is a 0.5 step: STEP/AMBIG with E06 on 2x, with no end.\n- burst.cpp: qualified engine, ppr 2, 60k, 30 ms burst -> E07 at 7.53 s, VALID 0/34 afterwards. Original: VALID 34/34, no trip.\n- burst2.cpp: ppr 1 and ppr 2 at 80k/100k -> E06 at 6.05-6.12 s.\n- Fuzz cases 112, 144 and 230: false E06 at 0.50-0.60 L.\n\nThe engineer saw this as a 'residual' in open_issues, but no test covers a disturbance that ends. The naive remedy loses E06 in fuzz case 76 (MISSED-1 with an intermittent pair), so the lead must decide."
+  },
+  {
+   "id": "fw-rpm-2",
+   "verdict": "FIXED",
+   "reasoning": "Implements the lead's variant: at ppr 1 only, near window = max(12 % T, 2*floor + 10 us), capped at 20 % T (RpmV2.h:579-581, :613). The mid-period exclusion and the ppr-2 hug window are unchanged.\n- Verifier's v2 (ppr 1, floor 40, qualified): a = g = 42 us at the rising or falling edge, 80k-135k, is now CHATTER and VALID 33/33 with no E06/E07. The original gave AMBIG + E07, or E06 for falling-edge bounces.\n- Larger structures stay AMBIG as decided. Some now trip E06 on the 2x pair, which is accepted item 1 at ppr 1.\n- P02c and P02d stay AMBIG.\n- 2-theta hump at floors 20-250 us (hump.cpp, 180 cases): identical to the original, no wrong VALID.\n- P13a fails against the old header.\n- Mutants W01, W02, W03 and V_NW20 are killed in my run."
+  },
+  {
+   "id": "MISSED-2",
+   "verdict": "FIXED",
+   "reasoning": "fitRelock() (RpmV2.h:502-511) runs only inside the re-lock window, after fitAnchor. It requires a plausible step from the last VALID, >= 80 % explained and >= 50 % singles. The step check still applies afterwards, and refLive covers anchor because refMs_ >= lastValidMs_.\n- Lead grid (v9e: ramps +10k/+25k/+50k/-25k/-50k RPM/s x loss 0.20/0.30/0.35 x 24 seeds, qualified): original 0-16 false E07 per cell; new 0 in every cell, with 0 VALID rows below 0.75x truth.\n- H7 (P12g) and a dropout followed by a half-rate return (P15f) stay AMBIG with E06 on 2x.\n- fw-rpm-3 dropouts: v3 output is byte-identical to the original.\n- P14a fails against the old header. Mutants R01 and R05 are killed."
+  },
+  {
+   "id": "fw-rpm-3",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "The lead decided not to change the code (the obvious fix creates a 0.5x VALID). The required INFO test P15e is present, and its output is identical against the original header. The verifier's v3 output is byte-identical between original and new, and the FAIL-able neighbours P15d and P15f pass."
+  },
+  {
+   "id": "fw-rpm-4 + MISSED-3",
+   "verdict": "FIXED",
+   "reasoning": "All tests the lead required exist and can fail:\n- P12d: ppr-2 B at 15-40 % and 60-85 %.\n- P15a: the 30-34 % / 66-70 % boundary.\n- P15d: Y02.\n- P15b: fast-path guards.\n- P15c: 25 % jump in the re-lock window.\n\nThe reviewers' mutants Y02-Y31, Y20H, V_MID, V_NW20 and V_PAIR0 are in mutate.sh, plus the new P/R/W mutants. My MUTATE_JOBS=2 subset run killed 21 of 21 (Y02 by P15d, Y25 by P12d/P13e, V_MID by P15a, and the pair, re-lock and window mutants).\n\nTiming-only or time-out kills are marked INCONCLUSIVE and re-run serially; the TIMING set is empty because A02 now counts work. The 5 accepted survivors (V_S1, P02, R02, R03, R04) have reasons in the script; R02's reason is slightly generous, but no harm was shown. rpm run.sh takes 28-48 s, under 120 s."
+  },
+  {
+   "id": "regression-2 / fw-rpm-6",
+   "verdict": "FIXED",
+   "reasoning": "- C01 runs lock-step: the ISR thread may lead by at most 5 ms of the consumer's published time. The condition-variable hand-over has no lost wake-up (seq_cst flags + mutex) and ends on g_stop. A minimum evaluation count is asserted.\n- The free run is used only under TSAN, with the VALID ratio printed, not asserted.\n- A02 asserts an operation-count budget (12000 units, measured max 3456); host CPU time is information only.\n- rpm/run.sh reports a time-out as TIMEOUT, exit 3.\n- A grep of tests/host/** finds no other wall-clock assertion.\n- Spot checks under load: concurrency_test 200/200 and rpm_tests 10/10. The engineer's 2000/200 loops were not repeated, per lead instruction."
+  },
+  {
+   "id": "fw-rpm-5",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "No code change, by decision. The baseline is now a FAIL-able regression test (V4a/V4b in rpm_tests). The numbers are identical with the original and the new header: sigma 0.2 gives 150/150 for seeds 1-3; sigma 0.3 gives 100/120/120 of 150. No wrong VALID, qualified at 4.3-4.4 s, no trip. So the fw-rpm-2 window change did not make it worse."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "703-720, 773-776",
+   "title": "A short pulse-synchronous disturbance locks the module into AMBIG at 2x through the step-reference chain: false E07/E06 on a healthy qualified engine, no VALID again while pulses continue",
+   "evidence": "The pair candidate (2x) wins over a correct self-consistent eb at ppr 2, or is used when no train is self-consistent at ppr 1 (:703-707). It forces ambig (:710). The up-step rule only applies when e.ok (:718), so the 2x value becomes refV_ and refMs_ is refreshed on every evaluation (:774-776). After the disturbance ends, every 1x reading has ratio 0.5 and stays STEP/AMBIG with mul 2 (:717), with no end.\n\nReproductions (SCR/fix/review2/work/reverify-fw-rpm/exp; start from rest, qualified 4.32 s, trusted, burst of one extra pulse per period at 6.0 s):\n- burst.cpp, ppr 2, 60k, 30/60/150 ms: E07 at 7.53 s, VALID 0/34 after the burst. Original: VALID 34/34, no trip.\n- burst2.cpp, ppr 1, wide extra pulse, 80k/100k: E06 at 6.12 s reporting 160000/200000. ppr 2, 80k/100k: E06 at 6.05/6.12 s. Original: no trip.\n- Lock-in rate over 34 burst start offsets (ppr 2, 60k): 10 ms 2/34, 15 ms 4/34, 20 ms 5/34, 30 ms 10/34, 50 ms 16/34. Original: 0/34 at 30 and 50 ms.\n- Differential fuzz: cases 112, 144 and 230 give a false E06 at 0.50-0.60 L after a burst; the original rode through.\n\nPre-existing part: only an extra pulse exactly at mid-period locked the original in (trace3, ph 0.50). No test covers a disturbance that ends.",
+   "suggested_fix": "Lead decision needed. The obvious remedy, prototyped in SCR/fix/review2/work/reverify-fw-rpm/proto, is to treat an ambiguous 1.6..2.5x candidate against a live reference as upStep, so it does not extend refV_. It keeps tests/host/rpm green and makes every burst case behave like the original. But it re-opens MISSED-1: in fuzz case 76 (ppr 2, 10 % loss, merged 0.5x train acquired VALID first), E06 never fires.\n\nA fix must tell 'the earlier VALID was right' from 'the earlier VALID was 0.5x', or the lead accepts and documents the false-trip mechanism. Either way, add FAIL-able tests:\n- (a) A 10-300 ms burst on a qualified VALID engine (ppr 1 wide extra pulse, ppr 2 any visible extra pulse): no E07, no E06 after the burst, VALID again within 0.5 s.\n- (b) Fuzz case 76: E06 at <= 1.05 L."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "703-707",
+   "title": "At ppr 2 a steady rising-edge bounce (15-30 % of the period) makes the pair read 2x and overrides a correct 1x candidate; E06 at about 0.53 L",
+   "evidence": "P13d INFO output, original header vs new:\n- 60k with a 42 us bounce: original AMBIG with E06 value 60000 (correct); new E06 value 119880.\n- 80k with a 42/50 us bounce: original had no candidate; new trips E06 at 160000 (limit 152k), i.e. about 0.53 L.\n\ntrace2 persistent case (ppr 2, 60k): original e06 is 1x, new e06 is 2x.\n\nAccepted item 1 covers 2x only at ppr 1. The lead decision assumed the pair reads the true speed at ppr 2. The chatter gate excludes only the CHATTER class; at ppr 2 a bounce beyond the 15 % hug window is classified AMBIG.\n\nThe result is fail-safe (the signal was AMBIG or NOISY already, W07), and it is listed in behaviour_changes, but the only test is INFO.",
+   "suggested_fix": "Have the lead accept it explicitly and turn P13d into a FAIL-able pin of the accepted behaviour, with a docs line. Or, at ppr 2, do not let the pair override a self-consistent eb when the a-train's extra pulses are all shorter than the relative floor. Any such change must keep MISSED-1 / v5 green."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/egt/test_replay.cpp",
+   "lines": "255-260 (loadCsv/loadTelemetry callers)",
+   "title": "Pre-existing, outside this group: the egt host test crashes with SIGSEGV when LogFileFromSD/ or PROJECT_CURRENT/Docs/BringUp_Logs/ is absent",
+   "evidence": "In a git-archive snapshot of PROJECT_CURRENT/Firmware/ECU_ManualV1 + tests/host only, tests/host/run.sh printed 'Segmentation fault \"$TMP/egt_tests\" \"$ROOT\"' and '=== egt: FAIL (exit 139) ==='. After adding the two log folders the egt suite passed 30/0. The file was last changed in f3f6068, before this round. A full clone is not affected.",
+   "suggested_fix": "In testReplay, check that the directories and files exist and report a clear 'replay logs missing' check result instead of crashing."
+  }
+ ],
+ "suites": "- Firmware CI-toolchain compile (core 3.3.11, --warnings all), snapshot = d2b0ab8:\n  - default: 1,227,235 B (93 %), RAM 56,988 B, 0 warnings\n  - bench (-DECU_ENABLE_ARDUINO_OTA=1, placeholder password on the command line): 1,280,482 B (97 %), RAM 61,640 B, 0 warnings\n- tests/host/run.sh: 3 suites passed.\n  - egt: 30 tests, 0 failed\n  - rpm: 49 PASS / 0 FAIL / 1 INFO, and 66 / 0 / 4\n  - sim: 109/109 default and 109/109 bench\n  - The first attempt on a partial snapshot without the replay log folders crashed in egt (SIGSEGV, pre-existing).\n- tests/host/rpm/run.sh with 2 threads: ALL PASSED. C01 294 evaluations, 293/293 VALID; A02 max 3456 of 12000 units; 48 s under load.\n- Spot loops: concurrency_test 200/200; rpm_tests 10/10.\n- mutate.sh subset (MUTATE_JOBS=2, 21 mutants for the high/medium items): 21 killed.\n- New tests against the pre-round header: 14 policy FAIL; rpm_tests only A02 (cost hook absent).\n- Dashboard harness: not run (lead instruction).\n- Server check.sh: not run (outside this group, server.js not touched by it)."
+}

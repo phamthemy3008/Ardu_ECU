@@ -1,0 +1,128 @@
+{
+ "items": [
+  {
+   "id": "fw-ota-wifi-1",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The finding itself is fixed. In rv_v1_default_url (port of the verifier's V1), the NVS typo default becomes '' with one CFG notice, there is no GET, no window and no EV at WiFi connect, and confirm answers EV:OTA_ERR|NO_URL with nothing flashed. For an operator URL without x-MD5, the automatic check gives NO_MD5 with no window and the manual check gives NEW_VER|UNVERIFIED with a window. Mutants M1 and M2 are killed by ota_url_typo and ota_auto_check. Regression, confirming lead fact (d): validateConfig (ino 812-815) clears any raw.githubusercontent.com URL containing /Adru_ECU/ or /Ardu_ECU/ on every NVS load and every loadcfg. In rv_d_url_after_reboot, 'set ota url <raw Ardu_ECU URL>' is saved, and the next boot gives otaUrl='' and NVS='' with the CFG notice. This differs from the lead's one-time migration and from the claim that 'set ota url keeps what was typed'. Low severity, no safety impact (see new_defects)."
+  },
+  {
+   "id": "fw-ota-wifi-2+MISSED-2",
+   "verdict": "FIXED",
+   "reasoning": "rv_r3_toctou (port of the reviewer's R3): when the server sends a changed x-MD5, or none, at confirm, nothing is flashed and simUpdateBytesWritten is 0. The same MD5 in a different letter case still flashes. rv_v3_loadcfg_pending (verifier's V3): a loadcfg URL change cancels the window at once, and confirm flashes nothing. The approach matches the core 3.3.11 sources: onStart runs after the headers, _cbProgress(0) runs after Update.begin (which does not erase), and writeStream returns 0 after abort(). Mutant M4 is killed. M4b (no setMD5sum) and M17 are equivalent mutants. M5 (the loop-side cancel) survives the repo suite, a test gap listed under new_defects."
+  },
+  {
+   "id": "fw-ota-wifi-3",
+   "verdict": "FIXED",
+   "reasoning": "rv_v4_stream_token (verifier's V4): Updater error 6 now gives EV:OTA_ERR|NETWORK (it was FLASH). I checked the token map against the Update.h codes, and mutant M6 is killed. The full token set follows the lead's list, plus the existing MD5_MISMATCH and HTTP_CODE, which the engineer reported. The dashboard texts for BAD_MD5 (invalid header) and MD5_MISMATCH (data mismatch) match the firmware's meaning."
+  },
+  {
+   "id": "fw-ota-wifi-4",
+   "verdict": "FIXED",
+   "reasoning": "ota_stall: a silent connection ends after 105.0 s on http and 30.0 s on https with NETWORK, and no TWDT reset. I checked the derivation in the 3.3.11 sources. NetworkClient does not override setTimeout, so Stream::setTimeout takes ms, and readBytes waits getTimeout() for each gap. The Updater retries 300 times with delay(100). The TLS socket is O_NONBLOCK and read() returns -1 at once. Nothing resets the plain client's timeout after onStart. Mutant M7 is killed. Accepted residual: a server that trickles a byte faster than every 250 ms is not bounded."
+  },
+  {
+   "id": "fw-ota-wifi-5",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "The lead decided not to fix this in this change-set; it is a documented limitation. No verifyRollbackLater or rollback code was added. The engineer passed it to the docs owner."
+  },
+  {
+   "id": "fw-ota-wifi-6",
+   "verdict": "FIXED",
+   "reasoning": "wifi_scan passes. rv_scan_worst sends 40 SSIDs of 32 non-ASCII bytes and one of 40 '\\n' bytes. The result is one write of 545 B (<= 640) containing only printable bytes, and the injection SSIDs stay inside the WIFISCAN line. Mutants M8 (no encoding) and M18 (no cap) are killed. The dashboard decodes %XX (index.html 3565-3584)."
+  },
+  {
+   "id": "fw-ota-wifi-7",
+   "verdict": "FIXED",
+   "reasoning": "rv_r1_late_assoc_live (port of the reviewer's R1): after the 20 s time-out, autoReconnect is false. A late association while live prints 'WIFI: Connected! Local IP: 192.168.1.77' and sends no HTTP request. wifi_connect passes, and mutants M9 and M9b are killed."
+  },
+  {
+   "id": "fw-ota-wifi-MISSED-1",
+   "verdict": "FIXED",
+   "reasoning": "rv_v2_hot_reboot (verifier's V2 plus variants), each with 0 GETs and coolstop starting the purge within 1 ms: POWERON (EN reset) + EGT 450 is skipped as 'EGT > 100 C'; POWERON + EGT invalid as 'EGT invalid'; PANIC + 95 C as 'abnormal reset'; SW + 450 as 'EGT > 100 C'. The manual 'ota check' is refused EGT_INVALID / ENGINE_HOT and the force variants work (ota_refusals, cmd_refusals). Mutants M3, M3b, M3c and M3d are killed."
+  },
+  {
+   "id": "fw-boot-safety-MISSED-4",
+   "verdict": "FIXED",
+   "reasoning": "rv_m4_ota_busy (bench build): during an upload, pump, valve1 on, valve2 on, ign on, esccal start and starter 1400 each get ERR:REFUSED|OTA_BUSY|<kw>, and nothing is energised. starter 1000, starter off and coolstop are still accepted. Mutants M10 and M10b are killed by ota_arduino_ota."
+  },
+  {
+   "id": "lead-4a",
+   "verdict": "FIXED",
+   "reasoning": "cmd_rx_rescue's new cases pass, and mutant M11 is killed. My probes: estop<ctl>pump 1500 runs estop; off<ctl> runs alloff; pump off<ctl>1500 gives a RANGE refusal and then pump off; estop<ctl>x<ctl>status runs estop. No case added fuel. rxDispatch(stopOnly) returns true only for a STOP. pre[] is copied before the whole-line dispatch, and the after-last segment keeps priority. By design a STOP in a middle segment is ignored (pump 1500<ctl>estop<ctl> runs nothing)."
+  },
+  {
+   "id": "lead-4b",
+   "verdict": "FIXED",
+   "reasoning": "I reproduced the ser_burst STOP floods exactly: off x3000 longest write 1.75 ms / pass 1.81 ms, estop x1500 2.01 / 2.44 ms, alloff x1500 2.01 / 2.07 ms. RPM gap <= 2.44 ms, no E05/E04 and no RX loss. These are pinning checks (write <= 3 ms, pass <= 5 ms); the STOP path itself is unchanged."
+  },
+  {
+   "id": "regression-5",
+   "verdict": "FIXED",
+   "reasoning": "tel_sd_swap passes the decision's three cases (another card with a same-named old file, the same card back, every name used), and mutants M12, M12b and M13 are killed. rv_sd_swap_probes: when its own file is truncated, logging moves to a new file with a header. Residual inherent in the lead's size rule: another card whose same-named file is LONGER than what this boot wrote gets appended to (908 B in the probe). The work stays inside the SD task and NVS is not written there."
+  },
+  {
+   "id": "regression-MISSED-1",
+   "verdict": "FIXED",
+   "reasoning": "rpm_tone_recorded replays rows that are really in LogFileFromSD/ECU259.CSV and ECU247.CSV (e.g. 62730,...,190777). At rest the tone is never trusted, gives W08 and NO_ROTATION. On fuel E06 trips at 62756 ms, and the ERR:E06 line format is unchanged. The SD row ends in |RNOISE=UNTRUSTED. noiseName() reports UNTRUSTED before WARN/CLEAN, and AMBIG on the candidate path, so the row carries the trust state. Mutant M16 is killed. No protection was relaxed."
+  },
+  {
+   "id": "fw-proto-MISSED-1",
+   "verdict": "FIXED",
+   "reasoning": "tel_refuse_flood passes. rv_refuse_flood_paced runs every refusal (n = 10 / 40 / 200, alternating pump and valve1, latched): the first rows plus the REPEAT counts equal the refusals printed, the estop row (CAUSE=CMD) reaches the card, and 0 rows are dropped. tel_sd_priority shows the last 4 slots take only prio rows. Mutants M14, M14b, M15 and M15b are killed."
+  },
+  {
+   "id": "fw-proto-4",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "The lead decided nothing changes here. The boot line 'SD LOG: card not available...' (1543), SD=OK/OFF/- (1480-1481) and the sdstatus hint (1567) are present. The all-names-used case is covered by regression-5."
+  },
+  {
+   "id": "known-handled",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "run.sh is unchanged, and these items belong to other owners per the order. The full run.sh passes."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "812-815 (validateConfig)",
+   "title": "An OTA URL the operator sets is erased at every boot and every loadcfg (migration is not one-time and matches too broadly)",
+   "evidence": "In rv_d_url_after_reboot (SCR/fix/review2/work/reverify-fw-main-b/scenarios_rv.inc), 'set ota url https://raw.githubusercontent.com/someone/Ardu_ECU/main/x/firmware.bin' is stored in NVS. After rebootKeep, otaUrl='' and nvs='', and 'CFG(NVS): otaurl old repository default -> empty' is printed. The condition is strcmp(src,\"set\")!=0 plus the raw.githubusercontent.com prefix plus (/Adru_ECU/ or /Ardu_ECU/), so it matches any account, branch and file. It runs on every NVS load and every SD import, and each such boot writes NVS back. This confirms lead fact (d). Tests that encode the broad match: ota_url_typo and tel_cfg_repair.",
+   "suggested_fix": "Migrate only the exact historic default path (raw.githubusercontent.com/<any>/{Adru,Ardu}_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin), and only from NVS or an imported file. Store a one-shot NVS key (e.g. 'otamig'=1) after the first migration so a URL the operator sets later is kept. Add a sim case: set raw URL, reboot, URL kept. Adapt tel_cfg_repair. The docs should say that a repository raw URL gives NO_MD5 on the automatic check."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/sim/scenarios_ota.inc",
+   "lines": "ota_pending_window 'loadcfg that changes the URL cancels a pending update'",
+   "title": "The loop-side cancel of a pending OTA window on a URL change is not pinned by any test",
+   "evidence": "Mutant M5 removes otaCancelOnUrlChange() from updateOtaNotice(). That call is the only cancel path for loadcfg or a config repair. With it removed, the whole repository sim still passes. The test sends loadcfg and ota confirm in the same pass, and the confirm-time cancel hides the gap. My rv_v3_loadcfg_pending checks the window right after loadcfg, and it fails on M5 with pending=1. Without the loop cancel, telemetry keeps OTA=PENDING_* (the dashboard modal) until confirm or the 30 s timeout. Nothing is flashed.",
+   "suggested_fix": "In that sub-case, send loadcfg alone, run a few ms, then check !otaUpdatePending, exactly one EV:OTA_CANCELED and telemetry OTA=OFF before sending ota confirm."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/egt/test_replay.cpp",
+   "lines": "replay setup (~256-291)",
+   "title": "egt_tests crashes with SIGSEGV instead of failing when LogFileFromSD is absent (pre-existing, EGT group)",
+   "evidence": "Running tests/host/run.sh on a copy without LogFileFromSD gives 'egt: FAIL (exit 139)' with no message. The egt_tests binary built from c293472 also exits 139 on an empty root, so this predates this round. With the repository root it passes.",
+   "suggested_fix": "Before using the replay data, CHECK that the CSV list is non-empty and return a FAIL naming the missing directory."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "1035-1036 (otaPrecheck), 2331-2335 (ota check handler)",
+   "title": "With an empty URL and WiFi off, 'ota check' answers NO_WIFI while 'ota confirm' answers NO_URL (nit)",
+   "evidence": "rv_nourl_nowifi: on a fresh boot with WiFi not connected, 'ota check' gives EV:OTA_ERR|NO_WIFI and 'ota confirm' gives EV:OTA_ERR|NO_URL. otaPrecheck() tests WiFi before the URL, but the confirm handler tests otaUrl first. The lead text says both commands answer NO_URL for an empty URL.",
+   "suggested_fix": "Test otaUrl[0] before WiFi.status() in otaPrecheck(), or in the ota check branch."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "1371 (sdRemount), 1508-1521 (sdLogUsed/sdPickLogSlot), 1564 (printSdStatus)",
+   "title": "sdPickLogSlot uses the global sdLogPath as its probe buffer and now runs in the SD task during a re-mount (nit, cosmetic)",
+   "evidence": "sdLogUsed(i) calls sdLogName(i), which writes sdLogPath. Since this round, sdRemount() calls sdPickLogSlot() on Core 0 while loop() may print sdLogPath (sdstatus). A status line can therefore show a probe name during the search, and the char array is written and read concurrently. No row is affected: sdStartFile sets the final name before any write.",
+   "suggested_fix": "Probe with a local char buffer in sdLogUsed/sdPickLogSlot, and write sdLogPath only in sdStartFile/initSdLogging."
+  }
+ ],
+ "suites": "I ran everything on a copy of d2b0ab8; the working tree is identical for firmware and tests/host. CI-toolchain compile (core 3.3.11, --warnings all): default build rc=0, 1,227,235 B; bench ArduinoOTA build rc=0, 1,280,482 B (9,518 B under the 1,290,000 budget); 0 warnings. tests/host/run.sh with LogFileFromSD and Docs linked into the copy: egt PASS, rpm PASS (49 PASS / 66 PASS, 0 FAIL), sim 109/109 default and 109/109 bench, '3 suite(s) passed', rc=0, 58 s. An earlier run on a copy without LogFileFromSD had egt crash with SIGSEGV (pre-existing, see new_defects). The STOP floods match the lead's numbers exactly: 1.75/1.81, 2.01/2.44, 2.01/2.07 ms. Server check.sh (localhost, own work dir): 374 passed, 0 failed. Dashboard harness: not run, per the lead's binding note (index.html and the harness are being edited). My own scenarios, ported from the reviewers' original proofs (V1-V4, R1, R3, scan inject, refuse flood, SD swap, OTA_BUSY) plus new probes, all show the fixed behaviour in the default and bench builds. Mutation check: 27 targeted mutants run against the repo scenarios. 24 are killed and 2 are equivalent (M4b no setMD5sum, M17 no cancel in set ota url). 1 survives: M5, the loop-side URL-change cancel, which is a test gap. Report: SCR/fix/review2/reverify-fw-main-b.md; experiments and notes: SCR/fix/review2/work/reverify-fw-main-b/.",
+ "summary": "All 13 implemented items in fw-main-b are fixed, with one low regression from the fw-ota-wifi-1 fix. Every item was re-proved against d2b0ab8 using ports of the reviewers' original experiments, and the fixes were checked against the core 3.3.11 sources (Stream timeout units, TLS non-blocking reads, HTTPUpdate callback order, Updater abort before any write). The fixed items are: fw-ota-wifi-2 to -4, -6, -7 and MISSED-1, fw-boot-safety MISSED-4, lead 4a and 4b, regression-5, regression MISSED-1 and fw-proto MISSED-1. fw-ota-wifi-5, fw-proto-4 and known-handled were rightly not changed. fw-ota-wifi-1 fixes the original finding but introduces a low regression, confirming lead fact (d): validateConfig clears any raw.githubusercontent.com Ardu_ECU/Adru_ECU URL on every boot and every loadcfg, including one the operator typed. I agree the migration should be one-time; the dependent tests, NVS write-back, savecfg/loadcfg and docs are listed in the report. Other new findings, none safety-relevant: (1) a test gap — the loop-side cancel of a pending window on a URL change is not pinned (mutant M5 survives the repo sim); (2) a nit — 'ota check' answers NO_WIFI instead of NO_URL when WiFi is off; (3) a cosmetic data race on sdLogPath, now used as a probe buffer inside the SD task; (4) a pre-existing EGT-test crash when the log directory is missing. No new path energises fuel or ignition or delays a STOP. Protocol strings match the dashboard parsers. Suites: compile 0 warnings (default 1,227,235 B, bench 1,280,482 B); run.sh 3/3 PASS with sim 109/109 in both builds; server check 374/0. The dashboard harness was not run, per the lead."
+}

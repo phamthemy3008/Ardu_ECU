@@ -1,0 +1,149 @@
+{
+ "status": "done",
+ "summary": "Every item in the order is done in the repository working tree (no git writes). Section A (OTA/WiFi) and D MISSED-4 (OTA_BUSY) are fixed, and so are lead additions 4a (STOP rescue before the first control byte) and 4b (STOP floods pinned in ser_burst). Section C is done: SD re-mount / all-names-used, plus the recorded-interference scenario, with the E06 SD row now carrying RNOISE. Section F is done: refusal-row rate limit and 4 reserved SD queue slots; fw-proto-4 needed no change. fw-ota-wifi-5 is not fixed, as the lead decided (documented limitation). Both builds compile with the CI toolchain without sketch warnings. Default build: 1,227,235 B (+3,528). Bench ArduinoOTA build: 1,280,482 B (+3,564), which leaves 9,518 B under the 1,290,000 budget. tests/host/run.sh on the repo passes: egt PASS, rpm PASS, sim 109/109 in both builds. All new or changed tests except the pinning guards fail on the 0e6d234 sketch (scratch copy work-main-b/vbase). The 4b floods and two 4a guard cases pass on 0e6d234 by design. Notes: SCR/fix/notes/X-fw-main-b.md",
+ "items": [
+  {
+   "id": "fw-ota-wifi-1",
+   "action": "fixed",
+   "what": "The default otaUrl is now empty. validateConfig() moves the old repository-host defaults (raw.githubusercontent.com .../Adru_ECU/ or .../Ardu_ECU/) from NVS or /ECUCFG.TXT to empty, with one CFG notice, and the new value is written back once. A URL typed with 'set ota url' is kept as typed. With an empty URL the automatic check prints one line and sends no EV and opens no window; ota check / ota confirm answer EV:OTA_ERR|NO_URL. An automatic check that gets 200 without x-MD5 gives EV:OTA_ERR|NO_MD5 and no window. A manual check keeps EV:OTA_NEW_VER|UNVERIFIED and the 30 s window. firmware.bin was not touched.",
+   "proof": "ota_url_typo (rewritten), ota_auto_check '200 without x-MD5 is not offered', ota_https_verified, tel_cfg_repair, tel_help_cfg all PASS. On the 0e6d234 sketch ota_url_typo, ota_auto_check and ota_https_verified FAIL (the old auto check gave EV:OTA_NEW_VER|UNVERIFIED with a window)."
+  },
+  {
+   "id": "fw-ota-wifi-2+MISSED-2",
+   "action": "fixed",
+   "what": "A verified check stores its x-MD5 and URL (otaPendingMd5/otaPendingUrl). At confirm, upd.setMD5sum(pending MD5) is set. onStart reads the answer's x-MD5 and sets plain.setTimeout. If the answer has no x-MD5 or a different one, a captureless onProgress callback calls Update.abort() at progress 0, before writeStream, so nothing is written. The result is EV:OTA_ERR|NO_MD5 or EV:OTA_ERR|CHANGED. The success line prints the flashed MD5. otaCancelOnUrlChange() runs every pass, at confirm and in 'set ota url', and cancels a pending window whenever otaUrl differs from the checked URL (set ota url, loadcfg, any path). It uses the existing line plus EV:OTA_CANCELED.",
+   "proof": "ota_update: NO_MD5 / CHANGED / invalid x-MD5 cases check simUpdateBytesWritten==0 && Update.aborts==1. ota_update_unverified: a file served under the checked MD5 that differs gives MD5_MISMATCH. ota_pending_window: loadcfg URL change gives one EV:OTA_CANCELED and nothing flashed; the same URL keeps the window. All FAIL on 0e6d234 (e.g. 'other x-MD5 than the checked file' got <none>, i.e. it was flashed)."
+  },
+  {
+   "id": "fw-ota-wifi-3",
+   "action": "fixed",
+   "what": "otaUpdateErrToken now maps: UPDATE_ERROR_STREAM/ABORT and negative HTTPClient errors -> NETWORK; HTTP_UE_TOO_LESS_SPACE / UPDATE_ERROR_SPACE / UPDATE_ERROR_SIZE -> TOO_BIG; BIN_VERIFY_HEADER_FAILED / BIN_FOR_WRONG_FLASH / UPDATE_ERROR_MAGIC_BYTE -> NOT_FIRMWARE; FLASH only for write/erase/read/activate. The full token set after EV:OTA_ERR| is now NO_WIFI, NO_URL, BAD_URL, HTTP_<code> (check) / HTTP_404 / HTTP_403, REDIRECT, NOT_FIRMWARE, NO_SIZE, TOO_BIG, NETWORK, BAD_MD5, FLASH, NO_MD5 (new), CHANGED (new). Two existing tokens not in the order's list are kept: MD5_MISMATCH (image written but MD5 differs) and HTTP_CODE (confirm answered with another HTTP code). The HTTPUpdate shim gained an Updater model (forced error codes, stream stall, abort, setMD5sum/onStart/onProgress).",
+   "proof": "ota_update_unverified loops Updater errors 6, 12, 1, 2, 3, 9, 4, 5, 8 and expects the matching tokens: PASS. On 0e6d234: errors 6/12 -> FLASH (expected NETWORK), 4/5 -> FLASH (expected TOO_BIG), 8 -> FLASH (expected NOT_FIRMWARE)."
+  },
+  {
+   "id": "fw-ota-wifi-4",
+   "action": "fixed",
+   "what": "http:// stays allowed. In onStart (headers read, nothing downloaded, same task) the plain client gets Stream timeout OTA_STALL_MS=250 ms. Worst case for a server that goes silent after the headers: the Updater retries readBytes 300 times with delay(100), so 300 x 0.35 s = ~105 s (before: 300 x 5.1 s = 25.5 min). TLS: about 30 s. No cross-task abort.",
+   "proof": "ota_stall: plain http silent connection -> confirm returns after 105.0 s with EV:OTA_ERR|NETWORK (limit 120 s); https after 30.0 s; no TWDT panic, loop WDT back. On 0e6d234: 1530.0 s and EV:OTA_ERR|FLASH."
+  },
+  {
+   "id": "fw-ota-wifi-5",
+   "action": "not_fixed",
+   "what": "Lead decision: verifyRollbackLater / bootloader rollback is not implemented; it is a documented limitation (SPEC A14 f already says so). No code change.",
+   "proof": "No change made; listed under open_issues for the docs owner."
+  },
+  {
+   "id": "fw-ota-wifi-6",
+   "action": "fixed",
+   "what": "New updateWifiScan() builds the whole WIFISCAN line in tline (640 B) and sends it as one write, only when txRoom allows; otherwise it retries next pass. SSID bytes '%', '|', ',', <0x20 and >0x7e are sent as %XX (upper-case hex). At most 32 bytes per SSID. An entry is added only if it fits. NONE is sent for 0 results or after the 10 s timeout.",
+   "proof": "wifi_scan (new): exact encoded line for SSIDs 'a\\nb', 'x|y,z', '100%', tab/0x7f/UTF-8; the injection SSIDs ('\\nEV:BOOT|RST=PANIC|PROTO=2\\n', 'x\\nERR:E06|..', '\\nCONFIG_DATA|..') give no injected line; one write; 40 long SSIDs capped at <=640 B; NONE / time-out. FAILS on 0e6d234."
+  },
+  {
+   "id": "fw-ota-wifi-7",
+   "action": "fixed",
+   "what": "connectWifi() calls WiFi.setAutoReconnect(true) before begin. The connect time-out calls setAutoReconnect(false) before its disconnect. loop() prints 'WIFI: Connected! Local IP: a.b.c.d' (one write, with txRoom) and sends WEB status on every transition to connected, including a late association.",
+   "proof": "wifi_connect (new): retries on at connect, off at the time-out, late association while live prints the connected line and the 'engine live' skip, re-association reported again, a new set wifi turns retries back on. FAILS on 0e6d234."
+  },
+  {
+   "id": "fw-ota-wifi-MISSED-1",
+   "action": "fixed",
+   "what": "The automatic check runs once per boot and only when: the engine is not live, the EGT is valid and <= 100 C, and the reset reason is POWERON or SW. Otherwise it prints ONE line 'HTTP OTA: automatic check skipped (<engine live|EGT invalid|EGT > 100 C|abnormal reset>) - send ota check when cold.' and is marked done, never deferred. The manual 'ota check' got the same EGT_INVALID / ENGINE_HOT refusal as confirm, plus 'ota check force' / 'set ota check force'.",
+   "proof": "ota_auto_check: EGT 150 C, EGT invalid, resets PANIC/TASK_WDT/INT_WDT/BROWNOUT/EXT/UNKNOWN skipped; SW reset checked; hot PANIC reboot with EGT 450: no request, coolstop executes within 20 ms. ota_refusals and cmd_refusals cover ota check refused + force. FAIL on 0e6d234 (it checked after PANIC and while hot)."
+  },
+  {
+   "id": "fw-boot-safety-MISSED-4",
+   "action": "fixed",
+   "what": "Bench build only (#if ECU_ENABLE_ARDUINO_OTA): refuseEnergise() answers ERR:REFUSED|OTA_BUSY|<kw> while otaBusy. This covers pump, valve1 on, valve2 on, ign on and esccal start. The starter handler refuses a starter > 1000 us with ERR:REFUSED|OTA_BUSY|starter. STOP commands are unaffected.",
+   "proof": "ota_arduino_ota (bench build) checks all 6 replies, all outputs stay off, 'starter off' / estop still accepted: PASS. FAILS on the 0e6d234 bench build."
+  },
+  {
+   "id": "lead-4a",
+   "action": "fixed",
+   "what": "rxLine(): when a line contained a control byte, the whole stripped line is not a STOP, and the text after the LAST control byte is not a STOP, the text before the FIRST control byte is dispatched stopOnly. That uses the same rxDispatch matching, including '#' handling. rxFirstLen is recorded at the first control byte and the text is copied to pre[24] before the whole-line dispatch. The after-last segment keeps priority; at most one STOP per line; middle segments are ignored.",
+   "proof": "cmd_rx_rescue new cases: 'estop<01>status' on a hot running engine -> one EV:A03, fuel off, purge, status not executed; 'pump off<01>garbage' -> pump off once (EV:A01); 'estop #a1<01>x#b2' -> estop. These 3 FAIL on 0e6d234. The guards 'estop<01>alloff' and 'estop<01>pump 1500<02>alloff' (alloff only, one EV) pass on both, as required. Existing cases unchanged."
+  },
+  {
+   "id": "lead-4b",
+   "action": "fixed",
+   "what": "The STOP path is unchanged. ser_burst gained three floods with their own limits, on fuel, in both free-space modes, 3 s each: off x3000, estop x1500, alloff x1500. Limits: longest write <= 3 ms, longest loop pass <= 5 ms, RPM gap <= 10 ms, no E05/E04/panic, no RX loss, STOP executed, never refused. The 2 ms write limit of the other bursts stays.",
+   "proof": "Measured (matches the lead's numbers): off x3000 write 1.75 ms / pass 1.81 ms / RPM gap 1.75 ms; estop x1500 2.01 / 2.44 / 2.44 ms; alloff x1500 2.01 / 2.07 / 2.01 ms. These are pinning tests; they also pass on 0e6d234."
+  },
+  {
+   "id": "regression-5",
+   "action": "fixed",
+   "what": "Changes, all inside the SD task except the boot path:\n- New sdStartFile(slot) writes a separator line and the header when every log name is used, or just the header otherwise.\n- sdBootBytes counts what this boot wrote to the file.\n- sdRemount() continues in sdLogPath only if the file exists and its size >= sdBootBytes. Otherwise it takes a fresh slot via sdPickLogSlot and writes the header. No NVS write from the SD task.\n- initSdLogging uses sdStartFile, so the all-names-used boot case also gets separator + header.\n- The SD shim gained File::size().",
+   "proof": "tel_sd_swap (new): another card with the same-named old file -> old file untouched, new /ECU001.CSV with header and the resume line names it; the same card back -> appends to its own file, one header; another card with every name used -> /ECU999.CSV gets 'old', separator, header. tel_logidx 'every slot used' now expects separator + header. The swap and full-card cases FAIL on 0e6d234."
+  },
+  {
+   "id": "regression-MISSED-1",
+   "action": "fixed",
+   "what": "New scenario rpm_tone_recorded replays raw-rate rows from the owner's logs as an interference tone: ECU259 at rest and ECU247 61.2-66.7 s on fuel. The tone owns the input while raw > max(3 x shaft, 100k). Pinned behaviour: at rest never a trusted value and no rotation proof, EV:W08 at rest, ign on refused NO_ROTATION while priming, no trip. On fuel: no trip on the 118796/152403 segments; E06 at log time 62756 ms, 26 ms after the 190777 tone starts. The ERR:E06 line already carries RPM (190476) and LIMIT; its format is unchanged. The SD row did NOT say whether the value was trusted, so the E06 SD event text only now gets '|RNOISE=<noiseName>' via a new optional sdMore parameter of tripEngine. No protection was relaxed.",
+   "proof": "rpm_tone_recorded PASS. Its SD row reads \"ERR:E06|RPM=190476|LIMIT=160000|RNOISE=UNTRUSTED\",OK,E06. On 0e6d234 only the SD trust check fails; the pinned behaviour holds on both."
+  },
+  {
+   "id": "fw-proto-MISSED-1",
+   "action": "fixed",
+   "what": "refuse() now logs through sdLogRefusal(). A 4-entry table keyed by the 'REFUSED <reason> <kw>' row lets the first row per key per second through and counts the repeats in that second. The count is written as one row 'REFUSED <reason> <kw> REPEAT=<n>' when the second ends (updateSdTelemetry) or when that key's next row comes. Fuel/ignition refusals are still logged (first row + count). sdQueueRow got a prio flag: plain EVENT rows need more than SD_PRIO_SLOTS=4 free slots. sdLogPrio() is used for trip ERR and EV:TRIP2 rows, emergencyStop rows, allOff rows, EV:ACK, EV:BOOT and BOOT SD_LOG_READY.",
+   "proof": "tel_refuse_flood (new): the verifier's flood with n=10/40/80 -> one first row, one 'REPEAT=5' row, the estop row (CAUSE=CMD) queued and on the card. A second case covers ign-on refusals across two seconds plus 'ota check' getting its own row. tel_sd_priority: sdtest fills only down to 4 free; estop and ack rows still get in. Both FAIL on 0e6d234. Note: with the part-1 RX gate only 6 of the paste's refusals execute now (the rest are BUSY), so on 0e6d234 the estop row is no longer lost in this paste; tel_sd_priority proves the reserved slots."
+  },
+  {
+   "id": "fw-proto-4",
+   "action": "not_a_defect",
+   "what": "Nothing to change; confirmed present: boot line 'SD LOG: card not available. ECU continues without SD logging.'; telemetry SD=OK/OFF/-; sdstatus hint 'Logger not running: insert a card, then send 'set sdlog on' (engine stopped).'. The all-names-used part is covered by regression-5.",
+   "proof": "tel_sd_remount 'no card at boot, set sdlog on after inserting one' PASS (unchanged)."
+  },
+  {
+   "id": "known-handled",
+   "action": "not_a_defect",
+   "what": "Per the order nothing was done for HOST_SUITE_TIMEOUT in run.sh, E03 FAULT=UNCONFIRMED and rpmdetail shape PAIR; run.sh not modified.",
+   "proof": "tests/host/run.sh unchanged; full run rc=0."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+  "/home/user/Ardu_ECU/tests/host/sim/README.md",
+  "/home/user/Ardu_ECU/tests/host/sim/harness.cpp",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_cmd.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_ota.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_rpm.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_safety.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_serial.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_telemetry.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/shim/HTTPClient.h",
+  "/home/user/Ardu_ECU/tests/host/sim/shim/HTTPUpdate.h",
+  "/home/user/Ardu_ECU/tests/host/sim/shim/SD.h",
+  "/home/user/Ardu_ECU/tests/host/sim/shim/WiFi.h"
+ ],
+ "behaviour_changes": [
+  "Default OTA URL is now empty (showcfg 'ota url=-'). An old repository default from NVS or /ECUCFG.TXT is replaced by empty with one notice, 'CFG(NVS): otaurl old repository default -> empty (set ota url <your server>)' (CFG(SD) for loadcfg), and written back once. 'set ota url' keeps what was typed.",
+  "Empty URL: the automatic check prints 'HTTP OTA: no OTA URL set - automatic check skipped.' (no EV). 'ota check' and 'ota confirm' answer 'EV:OTA_ERR|NO_URL' (confirm reports NO_URL even without WiFi).",
+  "Automatic check runs only when not live, EGT valid and <= 100 C, and the reset reason is POWERON or SW (an EXT/PANIC/WDT/BROWNOUT/UNKNOWN reset skips it). Otherwise it prints one line 'HTTP OTA: automatic check skipped (engine live|EGT invalid|EGT > 100 C|abnormal reset) - send ota check when cold.' It is never deferred.",
+  "Automatic check answered 200 without x-MD5: 'EV:OTA_ERR|NO_MD5' with readable line 'server sent no x-MD5 - cannot tell its file from the running firmware (may be OLDER), nothing offered. Send 'ota check' to see it anyway.' No window. A manual check still gives EV:OTA_NEW_VER|UNVERIFIED and a 30 s window.",
+  "'ota check' (also 'set ota check', 'check ota') is now refused 'ERR:REFUSED|EGT_INVALID|ota check' / 'ERR:REFUSED|ENGINE_HOT|ota check' like confirm. New 'ota check force' / 'set ota check force' skips only the EGT check. Help line: 'ota check [force] | ota confirm [force] ...'.",
+  "Confirm after a verified check flashes only the checked file. An answer without x-MD5 gives 'EV:OTA_ERR|NO_MD5' ('update FAILED (server sent no x-MD5 now - send ota check again) - running firmware unchanged.'). Another or invalid x-MD5 gives new token 'EV:OTA_ERR|CHANGED' ('update FAILED (server offers another file than the checked one - send ota check again) - running firmware unchanged.'). Nothing is written in either case. An invalid x-MD5 after a verified check is now CHANGED; before it was BAD_MD5.",
+  "Success line is now 'HTTP OTA: SUCCESS - new firmware written and verified (MD5 <md5>). Rebooting...', or '(MD5 none, image checks only)' for an unverified check whose answer had no x-MD5.",
+  "Any change of otaUrl (set ota url, loadcfg, any path) cancels a pending window with 'HTTP OTA: pending update canceled (URL changed).' + 'EV:OTA_CANCELED'. Setting the same URL again no longer cancels.",
+  "OTA error tokens: Updater stream/abort -> NETWORK (was FLASH); space/size -> TOO_BIG (was FLASH); magic byte / wrong flash -> NOT_FIRMWARE (was FLASH). FLASH now only for write/erase/read/activate. MD5_MISMATCH and HTTP_CODE kept.",
+  "A plain http download whose server goes silent now ends after ~105 s with EV:OTA_ERR|NETWORK (was ~25.5 min, FLASH); https after ~30 s.",
+  "OTA readable lines are written only when the TX ring has room; EV:OTA_* lines are always written. otaResult sends the readable line and the EV line in one write.",
+  "WIFISCAN: SSID bytes '%', '|', ',', < 0x20 and > 0x7e are sent as %XX (upper-case hex). The whole line is one write (sent when TX room allows), capped at 640 B (networks that do not fit are left out), max 32 SSID bytes each.",
+  "'WIFI: Connected! Local IP: a.b.c.d' is printed on every transition to connected, including a late association after 'WIFI: connect timeout'. WiFi auto-reconnect is switched off before the time-out disconnect and on again in connectWifi().",
+  "Bench build only: pump, valve1 on, valve2 on, ign on, esccal start and starter > 1000 us during an ArduinoOTA upload answer 'ERR:REFUSED|OTA_BUSY|<kw>' (kw: pump, valve1 on, valve2 on, ign on, esccal start, starter).",
+  "RX framing: if a line contained a control byte, and neither the whole stripped line nor the text after the last control byte is a STOP, then a STOP before the FIRST control byte (same matching, '#' handled) is executed once. The after-last segment wins (e.g. 'estop<ctl>alloff' runs only alloff); at most one STOP per line; middle segments are ignored.",
+  "SD re-mount: logging continues in the same file only if it exists and holds at least what this boot wrote. Otherwise a new file (next free name) with header is used, and the resume line names it. With every log name used, /ECU999.CSV gets the line '# ---- next log (all 1000 log names used) ----' and the header before rows (at boot and after a re-mount). Before, it was appended without a header.",
+  "SD refusal rows: 'REFUSED <reason> <kw>' at most once per reason+keyword per second. The repeats of that second become one row 'REFUSED <reason> <kw> REPEAT=<n>'.",
+  "SD queue: the last 4 free slots take only trip (ERR:E0x, EV:TRIP2), E-STOP (EV:A0x|CAUSE=..), ALL_OFF, EV:ACK, EV:BOOT and BOOT SD_LOG_READY rows. Other EVENT rows (e.g. sdtest, refusals) are dropped and counted earlier. sdtest replies 'SD test: not logged ...' when only 4 slots are free.",
+  "E06 SD event row text now ends with '|RNOISE=<CLEAN|WARN|UNTRUSTED|AMBIG|NOISY|NO_SIGNAL>'. The console line 'ERR:E06|RPM=<n>|LIMIT=<n>' is unchanged."
+ ],
+ "open_issues": [
+  "Docs owner (SPEC A14 k / protocol docs): add the new rule 'otherwise a STOP before the first control byte runs (after-last segment wins, one STOP per line, middle text ignored)'.",
+  "Docs owner: fw-ota-wifi-5 is not implemented. There is no bootloader rollback (verifyRollbackLater); a bootable but broken image stays and is recovered by USB flashing. SPEC A14 f already states it; the user docs should say it too.",
+  "Dashboard owner (index.html): (1) decode %XX in WIFISCAN SSIDs before showing or using them (raw '|' / ',' can no longer appear inside a name); (2) texts for the new EV:OTA_ERR|NO_MD5 and EV:OTA_ERR|CHANGED; (3) 'ota check' may now be refused ENGINE_HOT / EGT_INVALID, so offer 'ota check force' as for confirm; (4) an empty OTA URL is now the default, so prompt for one.",
+  "Log readers / analysis tools: /ECU999.CSV may contain a '# ----' separator line followed by a repeated header; E06 event text ends with '|RNOISE=..'; 'REFUSED .. REPEAT=<n>' rows count folded refusals.",
+  "Residual of fw-ota-wifi-4 (no cross-task abort, as decided): a server that keeps trickling a byte at least every 250 ms is not bounded by the stall limit. Only a fully silent connection ends in ~105 s (http) / ~30 s (https).",
+  "SD: after a card swap the SD task picks the new file without writing the NVS log index (no NVS from that task). The next boot's forward probe / binary search skips used names, so nothing is overwritten.",
+  "Possible 4b improvement, NOT implemented (lead: STOP path unchanged). When a STOP finds every output already in its stopped state with the same cause, and the identical EV line was printed within the last second, and the TX ring has no room: skip that identical EV line and count it. Report the count once room returns (e.g. one 'EV:STOP_REPEAT|N=<n>' line, or a status field). This removes the ~2 ms wait per flood line and drops no new information, because outputs did not change and the line is byte-identical. Any STOP that changes an output or has another cause would still print at once.",
+  "Bench image budget: 1,280,482 B of 1,290,000 (9,518 B left after +3,564 B from this part)."
+ ],
+ "verification": "CI toolchain (compile.sh, esp32 core 3.3.11, --warnings all), final sketch: default build exit 0, 'Sketch uses 1227235 bytes' (start 1,223,707, so +3,528). Bench build with -DECU_ENABLE_ARDUINO_OTA=1 -DECU_OTA_PASSWORD=\"bench-pass-123\": exit 0, 'Sketch uses 1280482 bytes' (start 1,276,918, so +3,564; budget 1,290,000, 9,518 B left). No warning from the sketch. The first build had one -Wformat-truncation warning and an Arduino-prototype error; both were fixed before the final build. Host sim in the dev tree: default 109/109, bench 109/109. Then the files were copied into the repo and the complete 'bash tests/host/run.sh' was run on the repo working tree: egt PASS, rpm PASS (49 PASS / 66 PASS, 0 FAIL), sim PASS (109/109 in both builds), 'Host tests: 3 suite(s) passed (egt rpm sim), 0 failed', rc=0, 83 s. Fail-without-fix check: the new or changed tests were built against the 0e6d234 sketch in scratch copy SCR/fix/work-main-b/vbase. These FAIL there: ota_auto_check, wifi_connect, wifi_scan, ota_update, ota_update_unverified, ota_stall (1530 s / FLASH), ota_pending_window, ota_refusals, ota_url_typo, ota_https_verified, ota_arduino_ota (bench), cmd_rx_rescue (3 new cases), tel_sd_swap, tel_logidx, tel_refuse_flood, tel_sd_priority, rpm_tone_recorded (SD trust check). The ser_burst STOP floods and the 4a alloff guards pass on 0e6d234 by design (pinning). No git write commands were used; RpmV2.h, EgtGuard.h, tests/host/rpm and tests/host/egt were not touched; run.sh was not changed."
+}

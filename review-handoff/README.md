@@ -3,28 +3,29 @@
 Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` và danh sách sửa đã chốt, để
 không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; trước khi merge vào `main` có thể xoá.
 
-## Trạng thái của nhánh (tại commit `c293472`)
+## Trạng thái của nhánh (tại commit `a6bb8ea`, 12/12/2026)
 
-- Các đợt sửa chính (firmware, dashboard, server, CI) đã nằm trong nhánh và đã qua test trên máy chủ build
-  (biên dịch bằng toolchain của CI, test host, mô phỏng toàn bộ firmware, test dashboard không giao diện).
-- Vòng review cuối (9 nhánh, mỗi phát hiện được kiểm chứng độc lập) đã xong. **Các bản sửa theo vòng review này
-  CHƯA được thực hiện.** Ba mục mức cao còn tồn tại:
-  1. Dán nhiều dòng lệnh vào serial terminal lúc máy đang chạy có thể làm vòng lặp điều khiển đứng vài giây
-     (`review2/fw-boot-safety.md`, mục 1).
-  2. Cảm biến RPM cho 2 xung/vòng cách nhau không đều: không có giá trị RPM và không có bảo vệ quá tốc
-     (`review2/fw-rpm.md`, mục 1).
-  3. Kết nối lại cổng serial từ trình duyệt có thể reset ECU qua mạch auto-reset DTR/RTS của board
-     (`review2/regression.md` mục 1, `review2/web-sec.md` mục 1).
-- Chưa có thay đổi nào được chạy trên động cơ thật. Version chưa tăng. Tài liệu (README, CHANGELOG, checklist chạy
-  thử) chưa cập nhật theo code cuối.
-- **Chưa nên merge PR và chưa nên chạy có nhiên liệu với firmware của nhánh này** cho tới khi các mục trong
-  `review2/curated-final-*.md` được xử lý và kiểm chứng lại.
+- Các bản sửa theo vòng review cuối **đã được thực hiện** và commit theo từng phần, mỗi phần được chạy lại trong một
+  bản clone sạch trước khi commit: module RPM và EGT, sketch chính (cổng serial không chặn vòng lặp, nút dừng, bảng
+  E-STOP, OTA / WiFi / thẻ SD), dashboard (hai phần), prompt trợ lý của server. Ba mục mức cao của vòng review
+  (dán nhiều dòng lệnh làm đứng vòng lặp; RPM 2 xung/vòng cách không đều; kết nối lại cổng serial có thể reset ECU)
+  đã được xử lý trong các phần đó.
+- Kiểm chứng lại độc lập (`review2/reverify-*.md`, kết quả có cấu trúc trong `notes/reverify-*.result.json`):
+  - EGT, sketch chính: xong. Các điểm tìm thêm được sửa ở ba vòng bổ sung (`orders/order-r2-fw-main.md`,
+    `order-r3-fw-main.md`, `order-r4-lead.md`). Đường nút dừng tại `775d300` đã qua kiểm chứng về việc dừng; phần
+    chỉnh tiếp ở `a6bb8ea` đang được kiểm chứng.
+  - Module RPM (`b0bfdd4`, phiếu `order-r2-fw-rpm.md`): đang kiểm chứng, còn điểm mở.
+  - Server (`71bb7e6`): đang kiểm chứng. Dashboard (`8f08115`): chưa kiểm chứng lại.
+- Chưa làm: tài liệu (README, CHANGELOG, checklist chạy thử — danh sách phải ghi: `review2/docs-carry-forward.md`),
+  lượt chạy cuối của cả bốn bộ kiểm tra, báo cáo cuối. Version chưa tăng.
+- Chưa có thay đổi nào được chạy trên động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu với firmware
+  của nhánh này** cho tới khi các phần kiểm chứng trên kết thúc và các điểm mở được xử lý.
 
 ## Nội dung
 
 | Đường dẫn | Là gì |
 |---|---|
-| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; phụ lục A14 là các quyết định mới nhất |
+| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A16 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
 | `review2/<nhánh>.md`, `<nhánh>.verify.md` | Báo cáo của người review và của người kiểm chứng độc lập (bằng chứng, hướng sửa) |
 | `review2/curated-final-fw.md`, `-web.md`, `-server.md`, `-docs.md` | **Danh sách sửa đã chốt** cho firmware, dashboard, server, tài liệu |
 | `review2/curated-mod-*.md`, `curated-docs.md` | Quyết định của các vòng review trước (RPM, EGT, tài liệu) |
@@ -44,15 +45,18 @@ Ghi chú khi đọc:
 - Các báo cáo đánh giá riêng cho server / CI không nằm trong thư mục này; code trên nhánh là bản tham chiếu.
 - Các file viết bằng tiếng Anh vì dùng làm đầu vào cho bước sửa tiếp theo.
 
-## Thứ tự làm tiếp (theo `orders/`; lệnh cụ thể trong `RESUME.md`)
+## Thứ tự làm tiếp (lệnh cụ thể trong `RESUME.md`)
 
-1. `order-fw-rpm.md` và `order-fw-egt.md` (hai module, làm song song được).
-2. `order-fw-main-a.md` (cổng serial không chặn vòng lặp, nút dừng, bảng E-STOP), sau đó `order-fw-main-b.md`
-   (OTA / WiFi / thẻ SD).
-3. `order-web-a.md` (kết nối, đường dừng, cảnh báo cho người vận hành), sau đó `order-web-b.md`.
-4. Server (`order-server.md`, theo `review2/curated-final-server.md`) và tài liệu (`review2/curated-final-docs.md`,
-   `curated-docs.md`).
-5. Kiểm chứng lại độc lập từng mục, chạy lại toàn bộ bộ test, rồi mới xét tăng version và merge.
+Đã xong: các phiếu `order-fw-rpm.md`, `order-fw-egt.md`, `order-fw-main-a.md`, `order-fw-main-b.md`, `order-web-a.md`,
+`order-web-b.md`, `order-server.md` và các vòng bổ sung `order-r2-*.md`, `order-r3-fw-main.md`, `order-r4-lead.md`.
+
+Còn lại:
+
+1. Đọc kết quả các phần kiểm chứng đang chạy (RPM, `a6bb8ea`, server); sửa nếu có điểm phải sửa, rồi kiểm chứng lại
+   phần đã sửa.
+2. Kiểm chứng lại độc lập phần dashboard.
+3. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
+4. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
 
 ## Chạy bộ test dashboard
 
