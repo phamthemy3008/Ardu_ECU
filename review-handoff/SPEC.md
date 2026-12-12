@@ -498,3 +498,16 @@ refine A15 a and win where they differ; details and acceptance tests: `fix/order
     (never a wrong VALID, never E07). At ppr 1 the first occurrence never feeds E06.
  d. While a pair is established, a single-train measurement 1.6..2.5 x the kept reference is another occurrence
     (never VALID); only a measurement that agrees with the kept reference ends the hypothesis.
+
+A18 (firmware, sketch; lead decisions of ROUND 5 after the independent re-verification of the A16 work; details:
+`fix/orders/order-r5-fw-main.md`):
+ a. The debounce's own report of a press covers a switch-off that the supervisor's cut forced earlier in the same
+    loop pass: `buttonEstop()` clears the forced mark before it reports (one E-STOP report for the press, hold and
+    purge decision not restarted). A cut of something energised again AFTER that report is still reported (A16 d).
+ b. ACCEPTED residual (no code change): when the timer task is preempted between its fuel check and its flag store
+    while the loop handles the pending stall trip, ERR:E05 can be printed twice for one stall, or E05 can follow a
+    button report after a stall of more than 800 ms. The second emergency stop finds everything off.
+ c. Precision of A16 e: for the pump ESC the crossing of the loop's write and the cut can let at most one 50 Hz
+    frame carry the pulse width from before the cut; the safe value is always the last one written.
+ d. Test pins added for: the stall flag raised before the output writes (stall branch on its own), and the guard of
+    the supervisor's report using the commanded outputs incl. ESC calibration.

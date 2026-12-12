@@ -27,6 +27,10 @@ history, no round or finding ids, no host names, no personal data.
    handled in the same loop pass; (g) when the loop's output write and the supervisor's cut cross, a cut output can
    carry a pulse of about a microsecond.
 4. Operator E-STOP on a cool engine no longer stops a running starter (E-STOP purge decision table) - state the table.
+5. (round 5) One E-STOP report per press also when a command handled in the same loop pass was switched off by
+   the cut. ACCEPTED: ERR:E05 can appear twice for one stall, or follow a button report after a stall of more
+   than 0.8 s (rare timing; harmless: everything is already off). Pump ESC: when the loop's write and the cut
+   cross, at most one 50 Hz frame can still carry the earlier pulse width; the safe value is always last.
 
 ## B. RPM measurement (RpmV2)
 1. Supported signal: one pulse per revolution, or two pulses per revolution; with two unequally spaced pulses the
