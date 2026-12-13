@@ -575,3 +575,33 @@ c. Possible later improvement, NOT done: at ppr 1, when a clean train stays self
    longer than PAIR_FACT_MS, hand the reference over instead of waiting RELOCK_MS (verifier's proposal). It needs
    its own differential verification; every change in this part has so far moved risk from one case to another.
 
+
+## A23. RPM module after round 5 (13/12, lead decision; newer than A22) — end of the RPM work of this session
+
+a. Round 5 is accepted as delivered: no functional change (the header without comments is identical to 85a7fe9);
+   pin P18ah for the mutant "ppr-1 doubled train refreshes the reference time" (no longer on the accepted list);
+   INFO rows P18ai, P18aj, P18ak; header comments with the ppr-1 limit and the corrected rationale of contradicts().
+b. Measured on the new INFO rows, previous header (a2e18de) against the current code (85a7fe9), by the lead:
+   - P18ai (an evenly spaced 2 x train right after noise that outlasted the reference: VALID at 2 x the true speed,
+     reading locked): 3 of 96 runs on both. ACCEPTED limit, over-read (E06 at about half the limit, E07 when
+     qualified). A candidate change (apply the doubling / up-step check to an ambiguous extension of a reference
+     that is no longer VALID-derived) is NOT made: it needs its own differential verification.
+   - P18aj (a pair for 1 s at idle, 1 s later +50k RPM/s to 1.1 x the limit, 10..30 % random pulse loss; 48 runs):
+     E06 more than 100 ms late 19 -> 21, more than 1 s late 6 -> 7 (worst 2045 ms on both), no E06 within about 2 s
+     3 -> 3. Without pulse loss E06 comes after 35..38 ms. ACCEPTED limit, documented with these numbers: overspeed
+     protection needs a pulse train without random loss. A candidate change (a floor for the E06 value from the
+     counted pulse rate while no self-consistent candidate exists) is NOT made: it trades late trips under loss
+     against false trips under noise and needs its own design and verification round. Owner decision in the final
+     report.
+     Lead measurement afterwards (exp/est.cpp of the round-5 work directory, current code, 32 runs per cell):
+     pulse loss alone, no pair before - E06 at most 63 / 126 / 126 / 409 ms late at 10 / 20 / 30 / 40 % loss, none
+     missing; with the 1 s pair before - more than 100 ms late 2 / 14 / 19 / 9, more than 1 s late 0 / 2 / 10 / 6,
+     no E06 0 / 1 / 8 / 23 of 32. The weak spot is therefore a reading that is NOT VALID when the loss sets in:
+     re-acquisition needs 8 loss-free periods in a row, meanwhile there is usually no self-consistent candidate
+     (E06 value 0), and E07 is not armed below the qualification speed. README: operator rule "fuel on and SIG
+     other than OK: overspeed protection is not guaranteed" (commit cb51cf5).
+   - P18ak (noise during an acceleration to 2.1 x at ppr 1, 180 runs): E07 114 -> 122; the E06 value of the rows
+     that are not VALID after the noise is never 0 and never below 0.919 x the true speed on both; above 1.1 x in
+     one run on both (the reading locks at 2 x). The one-sided statement is not pinned.
+c. No further RPM round in this session. Documentation: README (ppr-1 paragraph) carries the numbers of b
+   (commits 1ef4325, cb51cf5).

@@ -1,0 +1,58 @@
+{
+ "status": "done",
+ "summary": "Round 5 of the RPM module: tests and comments only, no functional change. When I started, `git diff 85a7fe9 -- RpmV2.h tests/host/rpm` was empty, as required. B06 is now killed by a new pin (P18ah) and is no longer on the accepted list. The ppr-1 limit is documented in the header comments, and three new INFO rows record its measured cost (P18ai, P18aj, P18ak). All suites are green.\n\nHow I reproduced B06: the reported run (dd family 4, seed 1, run 2236) gives VALID 57389 on B06 while the truth is 28694; the current header gives no such row. Mechanism, from traces of internal state: at ppr 1 a real step of about 2.14 x happens under narrow noise. The noise keeps the shape ambiguous while the single train stays self-consistent at the new speed, so the doubling rule in `contradicts()` applies and the reference is kept. B06 also refreshes `refMs_`, so the old idle reference never expires. An evenly spaced extra pulse then reads 4.29 x that old reference. That is above 4.0, so it is not a contradiction, and above 2.5, so it is not an up-step. It is therefore VALID at 2 x the truth, and the reading stays locked afterwards. On the 96-run pin grid, P18ah fails on B06 in 73 runs and passes on the current header. A wider check of 10,368 runs gives 0 on the current header and 5636 on B06.\n\nNotes are in SCR/fix/notes/X-r5-fw-rpm.md. They include the R5-3 correction: the first candidate after the gap is the real accelerated train, not a pair formed by noise. The work directory with the experiments and grids is SCR/fix/work-r5-rpm/.",
+ "items": [
+  {
+   "id": "R5-1a",
+   "action": "fixed",
+   "what": "New pin P18ah in policy_tests.cpp (group doubledLead). Setup: ppr 1, VALID at idle (13385 at limit 60k, the reported run; 22000 at 100k). Narrow random extra pulses (50 us) start 0.1 or 0.3 s before a 2.144 x step (124230 or 400000 RPM/s) and last until 2.2 or 2.6 s after it, so the doubled train outlasts RELOCK_MS. After 0.2 s of clean signal comes an extra pulse at mid-period for 0.25 s. Grid: 2 speeds x 2 rates x 2 x 2 x noise share 0.3/0.6 x 3 offsets = 96 runs. Check: no VALID row more than 1.25 x the true speed. The same grid with the lead-out directly after the noise (gap 0) fails on the current header too: 3 of 96 runs, against 74 of 96 on B06. That part is not pinned; it is the INFO row P18ai.",
+   "proof": "Current header: '96 runs, with VALID > 1.25 x the true speed 0 (0 rows), E06 0, E07 0, not VALID at the end 0' (PASS). Failing line on B06: 'P18ah FAIL ... never VALID > 1.25 x the true speed FAIL 13385, 124230 RPM/s, noise from 0.1 s before to 2.2 s after the step on 30 % of the periods, offset 0: 3 VALID rows > 1.25 x; ... 96 runs, with VALID > 1.25 x the true speed 73 (207 rows), E06 0, E07 0, not VALID at the end 73'. Robustness grid (3 speeds, F 2.05/2.14/2.2, gap 0.1/0.2/0.3, lead-out 0.2/0.4 s at phase 0.48/0.52, 6 offsets; 10,368 runs): current header 0, B06 5636. In the targeted mutation run P18ah kills only B06."
+  },
+  {
+   "id": "R5-1b",
+   "action": "fixed",
+   "what": "Removed B06 from ACCEPTED in tests/host/rpm/mutate.sh. I re-read the reasons for B08 and B09 and left them unchanged; both still survive and stay accepted.",
+   "proof": "Targeted mutation run (`MUTATE_JOBS=2 mutate.sh B01..B09 J01..J07 K06`): 17 mutants, 15 killed, 0 survived, 2 accepted survivors (B08, B09), exit 0. B06 KILLED by P18ah; every other killer is as before (B01/B04 P18aa, B02 P18ab, B03 P18r2, B05 P18ac, B07 P18ad, J01 P18m1 P18m2 P18u, J02-J05 P18u, J06 P18q P18u2, J07 P18q P18m1 P18m2 P18u P18u2, K06 P18u2)."
+  },
+  {
+   "id": "R5-2a",
+   "action": "fixed",
+   "what": "RpmV2.h, comment lines only. (1) After the pair-hypothesis text in the header comment I added a paragraph 'Limit at ppr 1'. It says: a real rise of 1.8..2.2 x across a signal gap or noise is not believed until the reference expires (RELOCK_MS after it was last set). The reading stays non-VALID meanwhile (E07 when qualified, qualification delayed), and E06 uses the higher candidate, which on a clean train is the true speed. While a pair is established, a measurement 1.6..2.5 x the kept reference is an occurrence even when it is a real rise; with 20 % random pulse loss the E06 value can then be 0 for about 1 s while the true speed is above the limit, and longer with more loss. (2) I rewrote the comment on contradicts() with the corrected rationale: it applies to pair candidates and, on the ppr-1 `!e.ok` path, to a self-consistent single train, which can be the real speed after a fast rise across a gap. None of the lines matched by mutate.sh were touched.",
+   "proof": "`g++ -fpreprocessed -dD -E -P` on 85a7fe9 and on the working tree gives identical output (md5 06b8a2c3604b1e16f6f4042ca68d116a for both; cmp identical). `git diff 85a7fe9 -- RpmV2.h` contains no changed line other than `//` lines (18 lines changed)."
+  },
+  {
+   "id": "R5-2b",
+   "action": "fixed",
+   "what": "INFO row P18aj '[known limit]' for the est family. Setup: ppr 1, VALID at 0.20 or 0.25 x the limit (60k or 100k); an extra pulse at 68 % for 1 s establishes a pair; 1 s later the engine rises at 50k RPM/s to 1.1 x the limit; random pulse loss of 10, 20 or 30 % from the end of the pair; trips before the crossing are cleared. 4 offsets, 48 runs.",
+   "proof": "'48 runs: E06 > 100 ms later 21, > 1 s later 7 (worst 2045 ms), none 3'. The trace of the reported worst case (L 60k, 0.25, 20 % loss, k 1) shows the E06 value at 0 from 5.1 to 7.0 s and VALID at 7.13 s, which is the reported 1044 ms."
+  },
+  {
+   "id": "R5-2c",
+   "action": "fixed_differently",
+   "what": "Gap case: I made it the INFO row P18ak instead of a pin, because the preferred pin ('E06 value follows the true speed') does not hold in every run. Setup: ppr 1, qualified at 31k or 35k; 0.3, 0.6 or 1.0 s of random-phase extra pulses while accelerating at 30k, 50k or 100k RPM/s to 2.1 x; 10 offsets, 180 runs. Where it fails: 39 rows in 1 run read about 2 x the true speed (the reading locks at 2 x after the noise). With 20 offsets this appears in 5 of 18 cells and is identical on the previous header a2e18de, so it does not come from the ppr-1 rule. The lower bound holds in every row: the E06 value is never 0 and never below 0.919 x the truth.",
+   "proof": "'180 runs: E07 122, E06 0; non-VALID rows 1219, E06 value < 0.9 x the true speed 0, > 1.1 x 39 (in 1 runs), ratio 0.919..2.001'. The comparison with a2e18de was made with exp/gape.cpp in the work directory: same ratio ranges per cell."
+  },
+  {
+   "id": "R5-3",
+   "action": "fixed",
+   "what": "Notes file fix/notes/X-r5-fw-rpm.md: measurements, grids, counts on the current header and on B06, mechanisms, and the correction that the 7 additional E07 runs of the gap experiment come from the real accelerated train, not from a pair formed by noise.",
+   "proof": "File written and kept current: SCR/fix/notes/X-r5-fw-rpm.md"
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h (comment lines only)",
+  "/home/user/Ardu_ECU/tests/host/rpm/policy_tests.cpp",
+  "/home/user/Ardu_ECU/tests/host/rpm/mutate.sh"
+ ],
+ "behaviour_changes": [
+  "None: RpmV2.h code is unchanged (only comment lines changed), and no protocol string or operator-visible behaviour changed. Test output gains P18ah (PASS/FAIL) and P18ai, P18aj, P18ak (INFO); mutate.sh now reports B06 as a mutant that must be killed."
+ ],
+ "open_issues": [
+  "Pre-existing (P18ai, not fixed, needs its own differential verification): at ppr 1, if the evenly spaced 2 x lead-out follows the noise directly, the idle reference has already expired. An ambiguous evaluation then extends the non-VALID-derived reference (refValid_ false) to the 2 x value without any check, the next evaluation is VALID at 2 x the truth, and the reading stays locked afterwards (true train read as a halving, E06 value 2 x, E07 when qualified). Measured: 3 of 96 runs on the current header, 74 of 96 on B06. A possible change, NOT made: apply the doubling or up-step check to an ambiguous extension of a non-VALID reference as well.",
+  "Pre-existing, related (found while building the pin, not fixed): within the life of a live VALID reference at ppr 1, a measurement above 4.0 x the reference is neither a contradiction (band 1.6..4.0) nor an up-step (1.6..2.5). After a fast real ~2.1 x step under noise, an evenly spaced extra pulse that arrives while the old idle reference is still live can therefore be VALID at 2 x the truth (the gap-0 runs of P18ai on the current header). Any change here needs its own differential check.",
+  "Gap family (P18ak): the one-sided statement 'while not VALID after the noise, the E06 value is never 0 and never below 0.9 x the true speed' holds in all 1219 rows and could be pinned if the lead wants it. The two-sided pin does not hold because of a pre-existing 2 x lock after the noise (same on a2e18de); that is an over-read (fail-safe direction) but a false-E06 risk at half the limit.",
+  "est family (P18aj): with 30 % loss E06 can come up to about 2 s late (worst 2045 ms). The report attributes this mainly to acquisition failing under loss, which is the same on the previous header; the header comment says 'longer with more loss'.",
+  "Not run, per the lead: the complete mutate.sh, the arduino-cli compile (with a comment-only header change the image sizes should stay 1,229,200 B and 1,282,416 B), the dashboard harness and the server check."
+ ],
+ "verification": "(a) tests/host/rpm/run.sh 2 (nice 10, 41 s wall): concurrency + TSAN pass; rpm_tests 'RESULT: 49 PASS, 0 FAIL, 1 INFO'; policy_tests 'RESULT: 101 PASS, 0 FAIL, 10 INFO' (before: 100/0/7); 'ALL RPM HOST TESTS PASSED'. The new groups add doubledLead 0.2 s and ppr1Limits 0.3 s of CPU; a standalone policy_tests run with 2 threads took 15.4 s wall. (b) P18ah passes on the current header (0 of 96) and fails on B06 (73 of 96 runs, 207 rows; failing line quoted in item R5-1a). It kills no other mutant of the targeted set. (c) `MUTATE_JOBS=2 tests/host/rpm/mutate.sh B01 B02 B03 B04 B05 B06 B07 B08 B09 J01 J02 J03 J04 J05 J06 J07 K06`: '17 mutants: 15 killed, 0 survived, 2 accepted survivors, 0 invalid, 0 inconclusive', exit 0; B06 KILLED (P18ah); B08 and B09 accepted. (d) `g++ -fpreprocessed -dD -E -P` output identical for 85a7fe9 and the working-tree header (md5 06b8a2c3604b1e16f6f4042ca68d116a for both). (e) tests/host/run.sh (90 s wall): 'Host tests: 3 suite(s) passed (egt rpm sim), 0 failed'; sim 118/118 in both builds."
+}
