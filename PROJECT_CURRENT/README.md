@@ -428,12 +428,16 @@ chỉ cắt ở khoảng gấp đôi giới hạn).
   12 064 lần vượt giới hạn: 61 lần trễ hơn, 6 lần sớm hơn, không mất lần E06 nào). Con số tuyệt đối của trường hợp đó
   (một cặp xung 1 s ở tốc độ không tải, 1 s sau tăng tốc 50k RPM/s lên 1,1 × giới hạn, mất ngẫu nhiên 10..30 % số xung;
   48 lần chạy): E06 trễ hơn 100 ms ở 21 lần, hơn 1 s ở 7 lần (tệ nhất khoảng 2 s), không có E06 trong khoảng 2 s sau khi
-  vượt ở 3 lần (không có quy tắc gần gấp đôi của `ppr 1`: 19 / 6 / 3); không mất xung thì E06 sau 35–38 ms. **Bảo vệ quá
-  tốc cần tín hiệu RPM không mất xung.** Hiếm (3 / 96 lần chạy, có hay không có quy tắc đó): một bước tăng tốc thật
-  khoảng 2,1 lần dưới nhiễu hẹp kéo dài hơn 2 s, rồi ngay sau đó một xung thừa cách đều ở giữa chu kỳ — chuỗi 2× đó được
-  đọc là hợp lệ ở gấp đôi tốc độ thật và số đọc giữ như vậy (E06 ở khoảng nửa giới hạn, E07 khi đã đạt chuẩn: dừng nhầm,
-  không che quá tốc). Trên nửa giới hạn, một xung thừa pha ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa
-  giới hạn (an toàn, có chủ ý).
+  vượt ở 3 lần (không có quy tắc gần gấp đôi của `ppr 1`: 19 / 6 / 3); không mất xung thì E06 sau 35–38 ms. Chỉ mất
+  xung, không có cặp xung trước đó (32 lần chạy mỗi mức): E06 trễ nhiều nhất 63 / 126 / 126 / 409 ms ở mức mất 10 / 20 /
+  30 / 40 %. Điểm yếu vì vậy là lúc số đọc đang **không hợp lệ** (sau một đợt cặp xung hay nhiễu) mà tín hiệu lại mất
+  xung: bắt lại tín hiệu cần 8 chu kỳ liền nhau không mất xung, trong lúc đó thường không có chuỗi xung nhất quán nào để
+  xét E06 (giá trị xét E06 bằng 0), và E07 chưa hoạt động khi động cơ chưa đạt chuẩn. **Quy tắc vận hành: đang có nhiên
+  liệu mà `SIG` khác `OK` (hoặc có `EV:W07`) thì bảo vệ quá tốc không còn được bảo đảm — không tăng ga, dừng nếu kéo
+  dài.** Hiếm (3 / 96 lần chạy, có hay không có quy tắc đó): một bước tăng tốc thật khoảng 2,1 lần dưới nhiễu hẹp kéo
+  dài hơn 2 s, rồi ngay sau đó một xung thừa cách đều ở giữa chu kỳ — chuỗi 2× đó được đọc là hợp lệ ở gấp đôi tốc độ
+  thật và số đọc giữ như vậy (E06 ở khoảng nửa giới hạn, E07 khi đã đạt chuẩn: dừng nhầm, không che quá tốc). Trên nửa
+  giới hạn, một xung thừa pha ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa giới hạn (an toàn, có chủ ý).
 - **`ppr 2`**: giá trị cặp xung được tính cho E06 ngay từ lần xuất hiện đầu; hai giá trị cặp xung vượt giới hạn trong
   1,5 s cũng cắt E06. Lợi: xung thứ hai lúc thấy lúc không không che được quá tốc thật. Giá: trên tín hiệu sạch, đều, ở
   trên nửa giới hạn, một đợt nhiễu chèn thêm một xung mỗi chu kỳ (dài hơn khoảng 20 ms) có thể dừng máy bằng E06 —
