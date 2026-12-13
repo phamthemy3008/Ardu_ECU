@@ -162,3 +162,44 @@ J.2 Dashboard (report `reverify-r2-web.md`): for the operator-visible changes of
 J.3 Server (report `reverify-server2-lead.md`): the assistant prompt is corrected by the lead in a commit of its own
    (E06 / E07 / AMBIG / `set ppr` sentences, second step on the command line, start-up banner, restart causes); the
    docs engineer does not edit `server.js`.
+
+## K. State after the commits of 13/12 (newest: wins over J, B.4 and F where they differ)
+
+K.1 RPM module, `set ppr 1` (commit `85a7fe9`, notes `X-r4-fw-rpm.md`, SPEC A20 a): a pair of pulses whose value is
+   1.8..2.2 x a reference set by valid readings is treated as an extra pulse whatever the age of the reference.
+   Measured by the engineer in host simulation (the independent verification of this commit is still running -
+   if its report `reverify-r4-fw-rpm.md` exists when you write, its numbers win): noise lead-in at idle (0.20..0.28 x limit) that ends in a regular extra pulse at
+   35 % or 50 % of the period - E07 in 0 of 960 runs each (before: 627 and 601 of 960), no E06, no wrong VALID,
+   VALID again within 0.8 s. Limitation J.1 (4) therefore applies to `set ppr 2` ONLY.
+   Cost at ppr 1: a real doubling of the speed that happens entirely inside a noise burst ends in E07 slightly more
+   often (499 instead of 492 of the 720 runs of that experiment; the 7 extra runs are in configurations that already
+   tripped in 85-95 % of the runs). Starter ramps 1.5k -> 40k RPM at 5k / 15k / 40k RPM/s with bursts and pairs: no
+   run got worse (13 of 600 burst runs got better: no long LOST stretch).
+   `set ppr 2`: behaviour unchanged; the limits (1)-(4) of J.1 are now written in the header comment of `RpmV2.h`
+   and counted by the information rows P18ae / P18af / P18ag of `tests/host/rpm/policy_tests.cpp`.
+   Two more notes of the engineer for the known-limitations text: (i) at ppr 2, pulses narrower than `minPulseUs`
+   vanish near the limit (a pulse 5 % of a revolution wide lasts 18.6 us at 161k RPM, below the 20 us floor), so the
+   floor must be chosen below the real pulse width at the limit - check the value against the code before writing
+   it; (ii) on a steep starter ramp (40k RPM/s) the displayed value lags behind the true speed (display only: E06
+   is judged on the higher candidate and E07 is not qualified below 30,000 RPM).
+   Test numbers at this commit: rpm_tests 49 PASS / 0 FAIL / 1 INFO; policy_tests 100 PASS / 0 FAIL / 7 INFO;
+   `mutate.sh` 187 mutants.
+K.2 Dashboard (commit `cc260c8`, notes `X-r3-web.md`, SPEC A21). Operator-visible changes of this round:
+   - console (also console copy / download and the "Chưa kết nối ECU" toast): `set wifi ...` shows the password as
+     `****` in every form the firmware accepts - quoted name with or without a blank before the password, unquoted
+     name, unterminated quote; `set wifi off`, `set wifi disconnect` and a name without password stay readable;
+   - start sequence, the step that raises starter and pump together while the starter is not turning yet: the toast
+     "ĐỒNG BỘ: chỉ tăng Đề ..." appears 0.7 s after the key; when the ECU serial port was busy it is replaced by
+     "ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề có thể CHƯA được thực hiện ..."; when the ECU refuses the
+     starter, or no port is open, only that refusal / "Chưa kết nối ECU" toast appears;
+   - "Dùng máy chủ này" in the update dialog: the loopback note and warning also appear when the page was opened
+     from `localhost.` (trailing dot) or from `0.0.0.0`.
+   Known and left as they are (known limitations of the dashboard): an open Wi-Fi network named `off` or
+   `disconnect` cannot be joined from the Wi-Fi dialog (the command means "Wi-Fi off"); `http://[::]:port` is not
+   treated as the local machine; the loopback warning text does not name 0.0.0.0.
+   Harness at this commit: 1008 checks / 0 failed in 37 scenarios; `mask_fuzz.js` compares the console masking
+   with a port of the firmware's `set wifi` parse (see the harness README).
+K.3 Server (commit `9764ee5`, notes `X-server3-lead.md`): ten sentences of the assistant prompt were corrected to
+   the current RPM module and dashboard; the server check now has 461 checks (1 more is skipped on a machine
+   without IPv6). The docs writer does not edit `server.js`; the docs checker re-reads those sentences against the
+   code and reports mismatches.

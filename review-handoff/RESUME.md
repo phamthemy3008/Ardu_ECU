@@ -24,15 +24,15 @@ bash review-handoff/tools/restore_workdir.sh "$W"
 
 Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`, `g++`, Node.js 22 và Playwright (Chromium).
 
-### Kiểm tra mốc xuất phát (code tại `d44718f`)
+### Kiểm tra mốc xuất phát (code tại `85a7fe9`)
 
 | Lệnh | Kết quả đúng |
 |---|---|
 | `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (mô phỏng 118/118 ở cả hai bản build) |
-| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.228.979 byte (93 %) |
-| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.282.194 byte (97 %) |
-| `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 985 pass, 0 fail in 37 scenarios` (khoảng 12 phút) |
-| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 446 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
+| `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.229.200 byte (93 %) |
+| như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.282.416 byte (97 %) |
+| `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 1008 pass, 0 fail in 37 scenarios` (khoảng 13 phút) |
+| `CHECK_WORK=$W/fix/servercheck review-handoff/server/check.sh` | với `--slow`: `RESULT: 461 passed, 0 failed` (1 mục SKIP nếu máy không có IPv6) |
 
 Nếu một dòng không khớp thì dừng lại tìm nguyên nhân trước khi sửa bất cứ thứ gì.
 
@@ -53,15 +53,14 @@ Mỗi bước là một lần chạy script điều phối với tham số lấy
 | 7 | `DOCS` | `tools/wf_docs.js` | các `README.md`, CHANGELOG, `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md` | code đã chốt | xử lý `mismatches` của người kiểm tra |
 | 8 | — | — | — | 7 | chạy lại toàn bộ bốn bộ kiểm tra ở mục 1, viết báo cáo cuối, cập nhật mô tả PR |
 
-**Tình trạng tại `d44718f` (13/12/2026):** bước 1-5 đã xong và đã commit, kèm các vòng sửa bổ sung cho firmware và
-server (phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
-`order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`, `order-r4-fw-rpm.md`,
-`order-r3-web.md`; các vòng này không có khóa trong `args.json` — tham số khởi chạy có dạng
-như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương ứng). Bước 6: EGT, sketch chính, server và dashboard
-đã kiểm chứng, kể cả module RPM vòng 3, dashboard vòng 2 và bản chỉnh prompt server (báo cáo
-`review2/reverify-r3-fw-rpm.md`, `reverify-r2-web.md`, `reverify-server2-lead.md`); còn mở: vòng 4 của module RPM
-(`orders/order-r4-fw-rpm.md`), vòng 3 của dashboard (`orders/order-r3-web.md`) - cả hai đang làm - và chỉnh prompt
-server theo báo cáo kiểm chứng. Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
+**Tình trạng tại `85a7fe9` (13/12/2026):** bước 1-5 đã xong và đã commit, kèm các vòng sửa bổ sung cho firmware,
+dashboard và server (phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`,
+`order-r4-lead.md`, `order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`,
+`order-r4-fw-rpm.md`, `order-r3-web.md`; các vòng này không có khóa trong `args.json` — tham số khởi chạy có dạng
+như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương ứng). Bước 6: mọi phần đã kiểm chứng, trừ phần thay
+đổi của module RPM vòng 4 (`85a7fe9`, đang chạy; báo cáo sẽ là `review2/reverify-r4-fw-rpm.md`); dashboard vòng 3
+(`cc260c8`) và bản chỉnh prompt server (`9764ee5`) chỉ có lượt kiểm tra của lead. Bước 7 đang chạy. Bước 8 chưa làm.
+Chi tiết: `README.md` cùng thư mục.
 
 Sau MỖI lần chạy script:
 
