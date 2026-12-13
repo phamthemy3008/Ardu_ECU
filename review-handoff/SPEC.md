@@ -605,3 +605,103 @@ b. Measured on the new INFO rows, previous header (a2e18de) against the current 
      one run on both (the reading locks at 2 x). The one-sided statement is not pinned.
 c. No further RPM round in this session. Documentation: README (ppr-1 paragraph) carries the numbers of b
    (commits 1ef4325, cb51cf5).
+
+
+## A24. RPM module: measurements after the fact check of the final report (13/12, lead decision; newer than A23)
+
+a. Correction of A23 b (last sentence of the lead measurement there): "the weak spot is a reading that is NOT VALID
+   when the loss sets in" is too wide. Lead measurement (experiment estn.cpp, current code, 32 runs per cell;
+   `SCR/lead_noise/summary.txt`, archived in work-experiments-rpm-r6.zip):
+   - random-phase extra pulses for 1 s that END before the acceleration (one per period, one in half of the
+     periods, three per period), then 10..40 % random pulse loss: as pulse loss alone. Acceleration 1 s after the
+     end of the noise: E06 at most 41 / 92 / 131..366 / 691 ms late at 10 / 20 / 30 / 40 % loss, none missing.
+     Acceleration 0 / 0.1 s after it: at most 177 ms up to 30 % loss; with 40 % loss one run of 32 at 1493 ms and
+     two without E06 in the densest case.
+   - a regular extra pulse (a pair) for 1 s: the long delays of P18aj. They do not depend on how long ago the pair
+     ended (1 / 2 / 3 s measured: no E06 in 1 / 0 / 1 of 32 runs at 20 % loss, 8 / 10 / 9 at 30 %, 23 / 21 / 16 at
+     40 %): after a pair that lasted longer than PAIR_FACT_MS the single train at constant speed stays ambiguous
+     (reading not VALID, E06 on 2 x its value) for as long as it continues and each value is within 0.8..1.25 x
+     the one before: at constant speed without end, and through a rise of +50k RPM/s from about 17,400 RPM or more
+     (E06 then trips at about half the limit: 14 of 32 runs at +50k RPM/s, 32 of 32 at +20k RPM/s). Only a rise that
+     is fast relative to the speed ends it (+50k RPM/s from 12k..15k). (Correction of the first wording "it becomes
+     VALID again when the speed changes", found by the engineer of round 6.) On a clean train with a fast relative
+     rise E06 comes after 38..40 ms.
+b. NEW measured limit (no change of behaviour in any round of the new module; against the original firmware see e):
+   noise that CONTINUES through the acceleration. One extra pulse
+   at a random phase in a share of the periods, from idle (0.20 / 0.25 x limit, limit 60k / 100k, reading VALID
+   before), +50k RPM/s to 1.1 x limit, NO pulse loss, engine not qualified (idle below 30,000 RPM): share 5 % - E06
+   at most 68 ms late; 10 % - at most 382 ms; 20 % - at most 1327 ms (later than 1 s in 4 of 32); 30 % - no E06
+   within 2 s in 21 of 32; 50 % and 75 % - none in 32 of 32; 100 % - none in 20 of 32 (in 5 more runs a false E06
+   before the crossing would have stopped the engine). Cause: no self-consistent train and no pair candidate, so
+   the E06 value is 0 (trace in the summary). The module then relies on E07, which needs a qualified engine: with a
+   qualified engine (limit 120k / 160k, idle 36k / 40k, 50k and 150k RPM/s, shares 10..100 %) fuel was cut by E07
+   or E06 no later than 1 s after the crossing in every run (16 per cell). Not qualified: only EV:W07
+   (RPM_UNVERIFIED) every 5 s.
+   This is the measured form of the accepted limit "noise that dominates the pickup signal can hide a real
+   over-speed" (review_final_note (3)). It does not need a dominating tone: sporadic extra pulses in about a third
+   of the periods are enough while the engine is not qualified.
+c. Decisions:
+   - No functional change in this session (as A23 c). Candidate remedies for the owner's decision, NOT made:
+     (1) a trip when fuel is on and the reading has been unverified for longer than a set time (the W07 condition
+     promoted to a trip): bounds the unprotected time, costs availability with a bad sensor; (2) a ceiling from the
+     counted pulse rate for the E06 value while no self-consistent candidate exists (over-reads under noise: the
+     safe side; under-reads under loss). Each needs its own design, changes in the sketch, the dashboard and the
+     documents, and an independent verification.
+   - Round 6, tests and comments only (order-r6-fw-rpm.md): correct the header comment (the "about 1 s" of the
+     ppr-1 limit understates the measured result; state the persistence of the state after an established pair;
+     state the limit of b in the protection paragraph), INFO rows for a and b, and a pin for the qualified case if
+     it holds on the whole grid.
+   - Documentation: README ppr-1 paragraph and operator rule (EV:W07 or SIG other than OK with fuel on = no
+     over-speed protection), assistant prompt of the server (its ppr-1 sentence said "about 1 s").
+d. The stop-button change of the fifth round of the sketch (eab9704) had only the lead's check. Independent
+   verification started 13/12 (report: reverify-r5-fw-main.md).
+e. Comparison with the RPM algorithm of the ORIGINAL firmware (lead, 13/12; `SCR/lead_noise/estold.cpp` = rpmISR() +
+   updateRpm() of the default branch ported for "starter off, pump on"; same trains and seeds; a port by the lead,
+   to be checked by the independent verification of this round). At the old default limit 160,000 the old check
+   could never trip (candidates above 160,000 were discarded, the 450 us filter rejected every pulse above about
+   133,000 RPM); with a lower limit (60k / 100k, 32 runs per line):
+   - clean signal, +50k RPM/s from 12k..15k: old reading collapses to 0, no E06 in 16 of 32 (new: 0 of 32, 40 ms);
+     +20k RPM/s: old 300 ms late, new 44 ms;
+   - random pulse loss 10 / 20 / 30 / 40 %, +20k RPM/s: old at most 353 / 772 / 1913 ms and none in 0 / 0 / 14 / 32;
+     new at most 45 / 76 / 165 / 472 ms, none missing;
+   - pair for 1 s, then the same loss: old as loss alone (the old mask ignores the pair); new none in 0 / 0 / 1 / 15,
+     at most 238 / 211 / 2291 / 2239 ms; without loss the new module trips at about half the limit (the continuing
+     2 x ambiguity) in 32 of 32;
+   - three random extra pulses per period, continuing: old no E06 in 32 of 32; new none in 0..1 of 32;
+   - ONE random-phase extra pulse in a share of the periods, continuing, engine not qualified: at +20k RPM/s no E06
+     after the crossing at share 20 / 30 / 50 / 75 %: old 0 / 2 / 16 / 20 of 32, new 0 / 17 / 32 / 28 of 32; at
+     +50k RPM/s old 16 / 18 / 31 / 31 (16 of them the clean-signal collapse), new 0 / 21 / 32 / 32.
+   Per limit (16 runs per line, `cmp_old_new3.out`; the sums above mix two limits): limit 60k, +20k RPM/s, share
+   20 / 30 / 50 / 75 %: old no cut in 0 / 0 / 0 / 4 of 16 (trips 0.2..0.3 s late), new 0 / 10 / 16 / 13; limit
+   100k, +20k RPM/s: old 0 / 2 / 16 / 16, new 0 / 7 / 16 / 14 (the old 450 us raw-edge filter rejects the real
+   pulse after a noise edge there, so the old reading falls); limit 60k, +50k RPM/s: old no cut in 16 of 16 on the
+   clean signal and in 16 / 16 / 15 / 15 at these shares (the collapse of the old reading), new 0 / 10 / 16 / 16;
+   limit 100k, +50k RPM/s: old 0 / 2 / 16 / 16, new 0 / 11 / 16 / 16.
+   So the statement "not a regression" holds for every measured case except one band: a continuing sparse
+   random-phase extra pulse (about 30..75 % of the periods), an unqualified engine, a LOW limit (60k) and a gentle
+   acceleration (+20k RPM/s) - there the old algorithm, which accepted such pulses into its median and so read high,
+   cut in 16 / 16 / 12 of 16 runs where the new module has no E06 value in 10 / 16 / 13 of 16. This goes into the
+   final report as the first open decision (c stays: no functional change without the owner; the remedy of
+   c (1)/(2) is the recommended next step).
+g. Outcome of d (wf verify r5-fw-main, 13/12): eab9704 is correct - R5-1, R5-2, R5-3 FIXED, R5-4 RIGHTLY_REJECTED,
+   nothing open (explorer 18,100 + 39,100 schedules: no output on again, no duplicate or missing button report;
+   21 mutants). One NEW finding, LOW and PRE-EXISTING (identical on a6bb8ea): one physical press can give two
+   E-STOP reports when the press was reported by the supervisor and a supervisor sample falls in the release
+   bounce (the debounce then accepts a second "press"): one more report line and SD row, the 1.5 s hold restarted,
+   the purge decision taken again; no output can be energised. LEAD DECISION: accepted and documented as a residual
+   of the A16 a class (README, final report); no code change (the level `supBtnHigh` must not be treated as a raw
+   change in `updateButton()` - it would block the debounce while nothing is energised; a remedy would need a
+   one-shot edge flag from the supervisor and a round of its own).
+f. Round 6 (commit 527dabb, notes X-r6-fw-rpm.md): done as ordered - comment lines of RpmV2.h only (the header
+   without comments is identical to bcb1068), rows P18al / P18am / P18an (information) and P18ao (check);
+   policy_tests 102 PASS / 0 FAIL / 13 INFO; targeted mutation run 59 mutants: 46 killed, 0 survived, 13 accepted.
+   The statement of b for a QUALIFIED engine is corrected: every run is cut by E07 or E06, but not within 1 s - at
+   the latest 1476 ms after the crossing on the grid of P18am (16 of 1280 runs later than 1 s; 35 of 2560 and
+   1515 ms on a wider grid), because VALID evaluations in between restart the 1.5 s of E07. Lead check in a clean
+   clone: tests/host/run.sh 3 suites passed, both images unchanged in size (1,229,200 / 1,282,416 bytes, 0
+   warnings). Complete mutate.sh at 1ef4325 (the header code is the same): 187 mutants, 174 killed, 0 survived, 13
+   accepted.
+h. The final independent verification planned in c (round 6, the lead's measurement tool, the port of the original
+   algorithm, the wording of README / assistant prompt / final report) was NOT run: the owner asked on 13/12 to stop
+   spending on further rounds. Its orders exist (orders/order-v6-measure.md, orders/order-v6-text.md). The final
+   report says which statements have only the lead's check.

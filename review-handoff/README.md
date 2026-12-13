@@ -50,10 +50,14 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
     mô phỏng 118/118 ở cả hai bản build), hai bản compile, mười hai bản đột biến lead tự viết (mười một bị bắt, một
     tương đương). `mutate.sh` đầy đủ tại code cuối: đang chạy khi ghi dòng này (bản đột biến nói trên đã ra khỏi danh
     sách chấp nhận; trong lượt chạy riêng của kỹ sư cho nhóm liên quan: 17 bản, 15 bị bắt, 2 được chấp nhận). Vòng 5
-    không có lượt kiểm chứng độc lập riêng. **Giới hạn quan trọng nhất còn lại** (quyết định của chủ máy, phụ lục A23):
-    ở `set ppr 1`, khi số đọc đang không hợp lệ (sau một đợt xung đôi / nhiễu) mà tín hiệu lại mất ngẫu nhiên từ
-    khoảng 20 % số xung, E06 có thể đến trễ tới khoảng 2 s hoặc không đến; chỉ mất xung (tới 30 %) thì trễ nhiều
-    nhất khoảng 0,13 s; tín hiệu sạch 35-38 ms. Quy tắc vận hành đã ghi trong `PROJECT_CURRENT/README.md`.
+    không có lượt kiểm chứng độc lập riêng. `mutate.sh` đầy đủ sau đó đã chạy xong: 187 = 174 bị bắt / 0 lọt / 13
+    chấp nhận. **Giới hạn quan trọng nhất còn lại** (quyết định của chủ máy; phụ lục A24 sửa lại phụ lục A23, số đo ở
+    `review2/docs-carry-forward.md` mục M): ở `set ppr 1`, (1) nhiễu KÉO DÀI trong lúc tăng tốc (một xung thừa ở pha
+    ngẫu nhiên trong khoảng 30 % số chu kỳ trở lên) khi động cơ chưa đạt chuẩn làm E06 không có giá trị để xét -
+    không có gì tự cắt nhiên liệu, chỉ còn `EV:W07`; (2) sau một đợt xung đôi đã xác lập mà tín hiệu lại mất ngẫu
+    nhiên từ khoảng 20 % số xung, E06 có thể đến trễ tới khoảng 2 s hoặc không đến. Chỉ mất xung thì trễ nhiều nhất
+    khoảng 0,2 s tới mức mất 30 % (0,7 s ở 40 %); tín hiệu sạch 38-40 ms. Quy tắc vận hành đã ghi trong
+    `PROJECT_CURRENT/README.md`.
   - Server (`71bb7e6`): kiểm chứng xong (`review2/reverify-server.md`), các mục đều đạt; sáu điểm mức thấp về câu
     chữ của prompt và về bộ kiểm tra đã được sửa ở `0776669` (`orders/order-server2-lead.md`,
     `notes/X-server2-lead.md`); phần chỉnh này đã được kiểm lại (`review2/reverify-server2-lead.md`): 6/6 mục đạt,
@@ -78,22 +82,40 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
   test. Một người viết, một người khác soát từng câu so với code (`notes/D2.md`, `review2/docs-check.md`: 28 chỗ
   sửa trong tài liệu; các điểm lệch nhỏ phía code còn để nguyên: `review2/docs-carry-forward.md` mục L.3). Hai đoạn
   số đo về `set ppr 1` trong README do lead thêm sau bước soát.
-- Lượt chạy cuối của bốn bộ kiểm tra (clone sạch của `1ef4325`; các commit sau đó chỉ đổi câu chữ README và ghi chú
-  trong thư mục này): dashboard 1008 kiểm tra / 37 kịch bản qua toàn bộ; server 463 qua / 0 lỗi (1 mục bỏ qua vì
-  máy thử không có IPv6); `tests/host/run.sh` qua toàn bộ (EGT 30 test; RPM 49 + 101 kiểm tra, 11 dòng INFO ghi giới
-  hạn đã biết; mô phỏng 118/118 ở cả hai bản build); hai bản compile 1.229.200 / 1.282.416 byte, không cảnh báo.
-  Log: `review2/work-experiments-rpm-r5.zip`, thư mục `lead_final/`.
+- Lượt chạy đầy đủ gần nhất của bốn bộ kiểm tra (clone sạch của `1ef4325`): dashboard 1008 kiểm tra / 37 kịch bản qua
+  toàn bộ; server 463 qua / 0 lỗi (1 mục bỏ qua vì máy thử không có IPv6); `tests/host/run.sh` qua toàn bộ (EGT 30
+  test; RPM 49 + 101 kiểm tra; mô phỏng 118/118 ở cả hai bản build); hai bản compile 1.229.200 / 1.282.416 byte,
+  không cảnh báo; `tests/host/rpm/mutate.sh` đầy đủ: 187 đột biến, 174 bị bắt, 0 lọt, 13 chấp nhận có lý do.
+  Log: `review2/work-experiments-rpm-r5.zip` (`lead_final/`) và `review2/work-experiments-rpm-r6.zip` (`final_logs/`).
+- **Các commit sau lượt chạy đó** (không chạy lại cả bốn bộ; từng phần được kiểm riêng):
+  - `e16f957` prompt trợ lý của server (câu về độ trễ E06 sau đợt xung đôi, ý nghĩa của `NOISY`, `EV:W07`): bộ kiểm
+    tra server 467 qua / 0 lỗi. Chỉ có kiểm tra của lead.
+  - `527dabb` module RPM vòng 6 (`orders/order-r6-fw-rpm.md`, ghi chú `notes/X-r6-fw-rpm.md`, SPEC phụ lục A24): chỉ
+    chú thích trong `RpmV2.h` (header bỏ chú thích giống hệt `bcb1068`) và bốn dòng test mới P18al..P18ao;
+    `policy_tests` 102 qua / 0 lỗi / 13 dòng INFO; lượt đột biến chọn lọc 59 bản: 46 bị bắt, 0 lọt, 13 chấp nhận.
+    Lead kiểm trong clone sạch: `tests/host/run.sh` qua toàn bộ, hai bản compile giữ nguyên kích thước, không cảnh
+    báo. Chưa có kiểm chứng độc lập.
+  - `8489f45` README: đoạn `ppr 1` viết lại theo số đo (trạng thái sau đợt xung đôi đã xác lập; **nhiễu kéo dài khi
+    động cơ chưa đạt chuẩn làm E06 không có giá trị để xét**), ghi chú `NOISY`, giới hạn nút dừng. Chỉ lead kiểm.
+- Kiểm chứng độc lập thay đổi nút dừng `eab9704`: **đạt** (`review2/reverify-r5-fw-main.md`); một điểm mức thấp có từ
+  trước (một lần nhấn có thể được báo hai lần khi tiếp điểm rung lúc nhả) được ghi thành giới hạn, không sửa code.
+- **Chưa làm (chủ repo yêu cầu dừng chi thêm cho kiểm chứng):** lượt kiểm chứng độc lập cuối cho vòng 6, cho công cụ
+  đo của lead (`estn.cpp`), cho bản chuyển thuật toán RPM cũ (`estold.cpp`) và bảng so sánh cũ / mới, và cho câu chữ
+  README / prompt / báo cáo cuối. Hai phiếu đã soạn sẵn, chạy được ngay bằng chế độ `verify` của `tools/wf_orders.js`:
+  `orders/order-v6-measure.md` (key `r6-fw-rpm`) và `orders/order-v6-text.md` (key `v6-text`, bản đồ nguồn
+  `notes/X-v6-text.md`). Tóm tắt số đo và quyết định: `review2/docs-carry-forward.md` mục M.
 - Báo cáo cuối đã gửi cho chủ repo (không nằm trong repo). Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên ECU thật hay động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu
   với firmware của nhánh này** cho tới khi làm xong checklist chạy thử trên bàn
   (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) và chủ repo trả lời các quyết định mở
-  (`review2/docs-carry-forward.md` mục L.6).
+  (`review2/docs-carry-forward.md` mục M.8; quyết định số 1: cách xử lý việc E06 không cắt được khi tín hiệu RPM
+  nhiễu kéo dài lúc động cơ chưa đạt chuẩn).
 
 ## Nội dung
 
 | Đường dẫn | Là gì |
 |---|---|
-| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A23 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
+| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A24 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
 | `review2/<nhánh>.md`, `<nhánh>.verify.md` | Báo cáo của người review và của người kiểm chứng độc lập (bằng chứng, hướng sửa) |
 | `review2/curated-final-fw.md`, `-web.md`, `-server.md`, `-docs.md` | **Danh sách sửa đã chốt** cho firmware, dashboard, server, tài liệu |
 | `review2/curated-mod-*.md`, `curated-docs.md` | Quyết định của các vòng review trước (RPM, EGT, tài liệu) |
@@ -134,7 +156,7 @@ Còn lại (việc của chủ repo):
 1. Sửa mạch RPM theo trình tự đo trước (`PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md`), rồi làm checklist chạy thử
    trên bàn không nhiên liệu (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) - chưa ai làm thử checklist này
    trên bo thật.
-2. Trả lời các quyết định mở (`review2/docs-carry-forward.md` mục L.6).
+2. Trả lời các quyết định mở (`review2/docs-carry-forward.md` mục M.8).
 3. Sau đó mới xét tăng version và merge.
 
 ## Chạy bộ test dashboard

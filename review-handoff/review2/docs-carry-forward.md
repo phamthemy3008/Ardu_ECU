@@ -259,3 +259,79 @@ L.6 Open decisions for the owner (final report): keep or remove the ppr-1 rule (
    with a reading that is not VALID plus pulse loss (A23 b); refusing energising commands while the stop-button pin
    is LOW; the update path behind an authenticating proxy; version bump and merge; where the dashboard harness and
    the server check should live if `review-handoff/` is removed.
+
+## M. State after the measurements and the last rounds of 13/12 (newest: wins over L, K and B where they differ)
+
+M.1 Correction of L.2. Its sentence "the weak spot is a reading that is not VALID when the loss sets in" is too wide,
+   and "E06 up to about 1 s late" (first version of the README and of the assistant prompt) understated the result.
+   Measured by the lead (`lead_noise/summary.txt` in `work-experiments-rpm-r6.zip`) and reproduced by the engineer of
+   round 6 with a generator of his own inside `policy_tests` (decision SPEC A24):
+   - Pulse loss alone, or random-phase extra pulses that ENDED before the loss (row P18an): E06 at most 43 / 100 /
+     177 / 691 ms late at 10 / 20 / 30 / 40 % loss, none missing; after noise that ended, the same up to 30 % loss;
+     with 40 % loss and the acceleration within 0.1 s of the end of the noise one run at 1493 ms and no E06 in 2 of
+     192 runs.
+   - After an ESTABLISHED PAIR (a regular extra pulse for PAIR_FACT_MS = 0.8 s or longer) the single train that
+     follows is read as a lost every-2nd pulse of the pair value: not VALID (`SIG=LOST`, `RNOISE=AMBIG`), E06 value
+     2 x the true speed, and every such evaluation renews the reference at 2 x. This lasts while each value is
+     within 0.8..1.25 x the one before - at constant speed without end, and through a rise of +50k RPM/s from about
+     17,400..20,000 RPM or more (E06 then trips at about half the limit). Only a faster relative rise ends it. Row
+     P18ao pins it (never VALID above 1.25 x the true speed; E06 value below the true speed only within 0.2 s after
+     the end of the pair; grid 0.15..0.30 x limit - at 0.12 x limit, 7,200 RPM, 2 of 64 runs had one VALID
+     evaluation at 3 x the true speed at the end of the pair, outside the pinned grid).
+     Random pulse loss in this state (row P18aj and the header comment): 20 % loss - E06 up to 1.3 s late, none
+     within 2 s in 1 of 32 runs; 30 % - up to 2.0 s, none in 8; 40 % - none in 23; no loss - 38..40 ms.
+M.2 NEW known limit (decision A24 b, rows P18al / P18am): noise that CONTINUES through an acceleration. One extra
+   pulse at a random phase in a share of the periods, engine NOT qualified (idle below 30,000 RPM), +50k RPM/s to
+   1.1 x limit, no pulse loss, 32 runs per share: 10 % - E06 at most 382 ms late; 20 % - at most 1327 ms (4 runs
+   later than 1 s); 30 % - no E06 within 2 s in 21 runs; 50 % - in 32; 100 % - in 20 (a false E06 before the
+   crossing in 5 more). Cause: an evaluation without a measurement, a self-consistent train or a pair candidate has
+   the E06 value 0 (`RNOISE=NOISY`); E07 needs a qualified engine; what is left is `EV:W07` every 5 s.
+   QUALIFIED engine (31k..45k RPM, limit 80k / 100k, +50k and +150k RPM/s, 1280 runs): every run is cut by E07 or
+   E06, at the latest 1476 ms after the crossing (later than 1 s in 16 runs; 35 of 2560 and 1515 ms on a wider
+   grid - VALID evaluations in between restart the 1.5 s of E07); from a share of 30 % most cuts are E07 BEFORE the
+   crossing (a false stop caused by the noise).
+   This is the measured form of the older accepted limit "noise that dominates the pickup signal can hide a real
+   over-speed" - it does not need a dominating tone.
+M.3 Comparison with the RPM algorithm of the original firmware (lead's port `lead_noise/estold.cpp`, same trains;
+   SPEC A24 e; final verification: see M.7). At the original default limit (160,000) the original over-speed check
+   could never trip. With a lower limit the new module is better under pulse loss, pair + loss, dense continuing
+   noise and a fast clean acceleration. In ONE band the original cut and the new module does not: a continuing
+   sparse random-phase extra pulse (30..75 % of the periods), engine not qualified, limit 60k, +20k RPM/s - original
+   no cut in 0 / 0 / 4 of 16 runs, new module 10 / 16 / 13 of 16 (the original took the noise pulses into its
+   median and read high).
+M.4 Decisions (A24 c): NO functional change of the RPM module in this session. Candidate remedies for the owner
+   (final report, decision 1): (1) the W07 condition as a trip (fuel on and no trusted VALID reading for a set
+   time) - bounds the unprotected time, needs an exception for the phase of a start in which there are no pulses
+   yet, costs availability with a bad sensor; (2) a ceiling from the counted pulse rate for the E06 value while no
+   self-consistent candidate exists - over-reads under noise (false stops with a tone), under-reads under loss.
+   Operator rule in the README and the assistant prompt: with fuel on and `SIG` other than `OK`, or `EV:W07`: do
+   not increase the throttle, stop if it lasts longer than 1-2 s.
+M.5 RPM module, round 6 (commit `527dabb`, notes `X-r6-fw-rpm.md`): tests and comments only; the header without
+   comments is identical to `bcb1068` / `85a7fe9`; both firmware images keep their size. Rows P18al, P18am, P18an
+   (information) and P18ao (check: it states a property of the phase after a pair - no VALID reading above
+   1.25 x the true speed, E06 value not below the true speed; eight single mutants of the lead did not make it fail
+   because existing rows catch them first or because the E06 value is covered twice there, so it documents the
+   property rather than guarding one line). policy_tests 102 PASS / 0 FAIL / 13 INFO. `mutate.sh`: R02 is still on the table
+   of accepted survivors although an existing check (P18m) kills it - a stale entry, harmless (a killed mutant is
+   reported KILLED), to be removed with the next change of the script. Seen by the engineer, not changed: a VALID
+   reading lags the true speed during a fast acceleration (0.65 x the true speed 0.13 s after the start of a rise
+   of +150k RPM/s, 0.85 x at +50k RPM/s) - measurement lag of the evaluation cadence, the same on a clean train.
+M.6 Stop button, independent verification of `eab9704` (`reverify-r5-fw-main.md`; SPEC A24 g): correct - R5-1,
+   R5-2, R5-3 fixed, R5-4 rightly rejected; 18,100 + 39,100 interleavings: no output on again, no duplicate or
+   missing button report; 21 mutants. One NEW low finding that was there before the change: one physical press can
+   give two E-STOP reports when the press was reported by the supervisor (loop stalled) and a supervisor sample
+   falls in the release bounce; one more report line and SD row, the 1.5 s hold restarted; no output can be
+   energised. Accepted and documented (README, "Giới hạn đã biết"); a remedy needs a one-shot edge flag from the
+   supervisor and a round of its own (treating the level `supBtnHigh` as a raw change would block the debounce).
+M.7 NOT independently verified (the owner asked to stop spending on further verification rounds): the lead's
+   measurement tool `estn.cpp` beyond what the engineer of round 6 reproduced (sections 1, 2, 3, 5, 7 of the summary,
+   with a generator of his own in `policy_tests`), the port of the original algorithm `estold.cpp` and the
+   old-versus-new tables (M.3), the README / assistant-prompt / report wording of 13/12, and round 6 itself (lead
+   check in a clean clone only). The orders for that verification are written and can be run as they are:
+   `orders/order-v6-measure.md` (key r6-fw-rpm) and `orders/order-v6-text.md` (key v6-text, lead's map
+   `notes/X-v6-text.md`), mode `verify` of `tools/wf_orders.js`.
+M.8 Open decisions for the owner (final report, section 5; replaces L.6): (1) a remedy for the blind / late E06
+   (M.2, M.1) - recommended: remedy (1) of M.4 after the hardware rework and real logs; (2) `ppr` setting and the
+   ppr-1 rule (A22 a); (3) the update path behind an authenticating proxy; (4) refusing energising commands while
+   the stop-button pin is LOW; (5) version bump and merge; (6) where the dashboard harness and the server check
+   should live if `review-handoff/` is removed; (7) flash headroom of the bench build.
