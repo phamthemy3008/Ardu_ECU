@@ -2337,6 +2337,140 @@ static void tPpr1Limits(TestOut& o) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
+// P18al..P18ao: ppr 1, a disturbance before or during an acceleration to over-speed.
+// ppr 1 (pulse 10 %, floor 40), VALID at the idle speed S0 (limit L). From t0 = tS + 0.0137 k s for D s a disturbance:
+//   DI_PAIR  an extra pulse at 68 % of the period (width 12 %) in every period (a pair),
+//   DI_ONE   one extra pulse per period at a random phase 0.15..0.85 (width 8 %),
+//   DI_SHARE as DI_ONE, in a share of the periods only,
+//   DI_THREE three extra pulses per period at random phases 0.10..0.90 (width 4 %),
+//   DI_NONE  no disturbance;
+// with `thru` the disturbance continues to the end of the run. Random pulse loss p from t0 + D on. From
+// tA = t0 + D + q the engine accelerates at `rate` to 1.1 x L; the run ends 2 s after it reaches 1.1 x L. tLim: the true
+// speed crosses L. With `clearEarly` an E06 before tLim is recorded (early, from t0 on) and cleared, so that e06 is the
+// first E06 after the crossing; e07: first E07 from t0 on.
+enum Dist { DI_PAIR = 0, DI_ONE, DI_SHARE, DI_THREE, DI_NONE };
+struct DistRun { ERun R; Fn rp; double t0 = 0, tA = 0, tLim = 0, early = -1, e06 = -1, e07 = -1; };
+static DistRun distRun(double L, double S0, Dist md, bool thru, double share, double D, double q, double p, double rate,
+                       double tS, int k, bool clearEarly) {
+  DistRun X; X.t0 = tS + 0.0137 * k; X.tA = X.t0 + D + q;
+  const double S2 = 1.1 * L, t0 = X.t0, tA = X.tA, T = tA + (S2 - S0) / rate + 2.0;
+  X.tLim = tA + (L - S0) / rate;
+  X.rp = [=](double tUs) { const double t = tUs / 1e6; double v = t < 1.0 ? 300 + (std::min(S0, 20000.0) - 300) * t : std::min(S0, std::min(S0, 20000.0) + 60000 * (t - 1));
+                           return (t >= tA) ? std::min(S2, S0 + rate * (t - tA)) : v; };
+  std::mt19937 gl(11u + (unsigned)k), gz(77u + (unsigned)k); std::uniform_real_distribution<double> ul(0, 1), uz(0, 1);
+  std::mt19937_64 rng(3u + (unsigned)k); std::normal_distribution<double> gn(0, 1);
+  std::vector<std::pair<double, double>> iv;
+  for (double t = 0; t < T * 1e6;) {
+    const double Tp = 60e6 / X.rp(t);
+    const bool drop = t >= (t0 + D) * 1e6 && ul(gl) < p;
+    if (!drop) { const double j = gn(rng) * 0.001 * Tp; iv.push_back({t + j, t + j + 0.10 * Tp}); }
+    if (t >= t0 * 1e6 && (thru || t < (t0 + D) * 1e6)) {
+      if (md == DI_PAIR) iv.push_back({t + 0.68 * Tp, t + 0.80 * Tp});
+      else if (md == DI_ONE) { const double z = 0.15 + 0.70 * uz(gz); iv.push_back({t + z * Tp, t + (z + 0.08) * Tp}); }
+      else if (md == DI_SHARE) { const double z = 0.15 + 0.70 * uz(gz); if (uz(gz) < share) iv.push_back({t + z * Tp, t + (z + 0.08) * Tp}); }
+      else if (md == DI_THREE) for (int m = 0; m < 3; m++) { const double z = 0.10 + 0.80 * uz(gz); iv.push_back({t + z * Tp, t + (z + 0.04) * Tp}); }
+    }
+    t += Tp;
+  }
+  RpmV2 r; r.configure(1, 40, (float)L, true);
+  ECfg c = fuelCfg(0.5); c.loopJitterMs = 1.0; c.seed = (unsigned)k + 1;
+  c.hook = [&X, clearEarly](double t, RpmV2& rr) {
+    if (t >= X.t0 && X.e07 < 0 && rr.rpmLostTrip()) X.e07 = t;
+    if (clearEarly && t < X.tLim && rr.overspeedTrip()) { if (X.early < 0 && t >= X.t0) X.early = t; rr.clearTrips(); }
+    if (t >= X.tLim && X.e06 < 0 && rr.overspeedTrip()) X.e06 = t;
+  };
+  X.R = runEdges(r, fromIntervals(iv), T * 1e6, c);
+  return X;
+}
+static void tNoiseThrough(TestOut& o) {
+  {
+    // Not qualified (idle 12k..25k): one extra pulse at a random phase in a share of the periods from t0 on, continuing
+    // through the acceleration 2 s later, no pulse loss.
+    std::string d;
+    for (double share : {0.10, 0.20, 0.30, 0.50, 1.00}) {
+      int n = 0, late1s = 0, none = 0, noneEarly = 0, early = 0, e07 = 0, w07 = 0; double worst = -1;
+      for (double L : {60000.0, 100000.0}) for (double fr : {0.20, 0.25}) for (int k = 0; k < 8; k++) {
+        const DistRun X = distRun(L, fr * L, DI_SHARE, true, share, 1.0, 1.0, 0.0, 50000.0, 3.0, k, true);
+        n++; early += X.early >= 0; e07 += X.e07 >= 0;
+        w07 += std::count_if(X.R.w07.begin(), X.R.w07.end(), [&X](double t) { return t >= X.t0; }) > 0;
+        if (X.e06 < 0) { none++; noneEarly += X.early >= 0; }
+        else { late1s += X.e06 - X.tLim > 1.0; worst = std::max(worst, X.e06 - X.tLim); }
+      }
+      d += fmt("%.0f %%: E06 > 1 s late %d, none %d (%d of them after an early E06), early E06 %d, worst %.0f ms, E07 %d, W07 in %d of %d runs; ",
+               share * 100, late1s, none, noneEarly, early, worst * 1e3, e07, w07, n);
+    }
+    info(o, "P18al", "[known limit] ppr 1, not qualified, idle 0.20 / 0.25 x limit (60k / 100k): an extra pulse at a random phase in 10..100 % of the periods that continues while the engine accelerates at 50k RPM/s to 1.1 x limit: E06 after the true speed crosses the limit (E06 value 0 without a self-consistent train or pair candidate)", d);
+  }
+  {
+    // Qualified (running at 31k..45k RPM with fuel on from 0.5 s, qualified at about 3.3 s), limit 80k / 100k: the real
+    // pulse and the extra pulse stay above the 40 us floor up to 1.1 x limit. The same noise from 6.0 s on, acceleration
+    // at 50k / 150k RPM/s 2 s later. No trip is cleared: the first E06 or E07 cuts the fuel.
+    std::string d;
+    for (double share : {0.10, 0.20, 0.30, 0.50, 1.00}) {
+      int n = 0, late = 0, notQual = 0, byE06 = 0, byE07 = 0, before = 0; double worst = -9;
+      for (double rate : {50000.0, 150000.0}) for (double L : {80000.0, 100000.0})
+        for (double S0 : {31000.0, 35000.0, 40000.0, 45000.0}) for (int k = 0; k < 16; k++) {
+          const DistRun X = distRun(L, S0, DI_SHARE, true, share, 1.0, 1.0, 0.0, rate, 6.0, k, false);
+          const double t06 = X.R.e06 >= 0 ? X.R.e06 : 1e9, t07 = X.R.e07 >= 0 ? X.R.e07 : 1e9, cut = std::min(t06, t07);
+          n++; notQual += !(X.R.qual >= 0 && X.R.qual < X.t0) || cut < X.t0;
+          late += cut > X.tLim + 1.0; before += cut < X.tLim; worst = std::max(worst, cut - X.tLim);
+          if (cut < 1e8) (t06 <= t07 ? byE06 : byE07)++;
+        }
+      d += fmt("%.0f %%: cut later than 1 s after the crossing or missing %d (latest %.0f ms after the crossing), cut by E07 %d, by E06 %d, before the crossing %d, not qualified or tripped before the noise %d, of %d runs; ",
+               share * 100, late, worst * 1e3, byE07, byE06, before, notQual, n);
+    }
+    info(o, "P18am", "[known limit] ppr 1, qualified (31k..45k, limit 80k / 100k), an extra pulse at a random phase in 10..100 % of the periods continuing through an acceleration at 50k / 150k RPM/s to 1.1 x limit: time from the true speed crossing the limit to the first E07 or E06 (E07 after 1.5 s without a VALID evaluation, or after 2 non-VALID evaluations once a VALID one reached 85 % of the limit; VALID evaluations in between delay it)", d);
+  }
+}
+static void tNoiseEnded(TestOut& o) {
+  // Not qualified: a disturbance for 1 s that ends (one extra pulse per period at a random phase, the same in half of the
+  // periods, three per period), then random pulse loss 10..40 %; acceleration 0 / 0.1 / 1.0 s after the end of the
+  // disturbance, against the same pulse loss without a disturbance before it.
+  std::string d;
+  for (double p : {0.1, 0.2, 0.3, 0.4}) {
+    int nN[2] = {0, 0}, noneN[2] = {0, 0}, nL[2] = {0, 0}, noneL[2] = {0, 0}; double wN[2] = {-1, -1}, wL[2] = {-1, -1};
+    for (Dist md : {DI_ONE, DI_SHARE, DI_THREE, DI_NONE}) for (double q : {0.0, 0.1, 1.0})
+      for (double L : {60000.0, 100000.0}) for (double fr : {0.20, 0.25}) for (int k = 0; k < 8; k++) {
+        const DistRun X = distRun(L, fr * L, md, false, 0.5, 1.0, q, p, 50000.0, 3.0, k, true);
+        const int qi = q > 0.5;
+        int& n = md == DI_NONE ? nL[qi] : nN[qi]; int& none = md == DI_NONE ? noneL[qi] : noneN[qi]; double& w = md == DI_NONE ? wL[qi] : wN[qi];
+        n++;
+        if (X.e06 < 0) none++; else w = std::max(w, X.e06 - X.tLim);
+      }
+    d += fmt("loss %.0f %%: after noise - acceleration 0 / 0.1 s later: worst %.0f ms, none %d of %d; 1 s later: worst %.0f ms, none %d of %d | loss alone - %.0f ms, none %d of %d; %.0f ms, none %d of %d; ",
+             p * 100, wN[0] * 1e3, noneN[0], nN[0], wN[1] * 1e3, noneN[1], nN[1], wL[0] * 1e3, noneL[0], nL[0], wL[1] * 1e3, noneL[1], nL[1]);
+  }
+  info(o, "P18an", "[known limit] ppr 1, not qualified, idle 0.20 / 0.25 x limit (60k / 100k): extra pulses at random phases for 1 s that END, then 10..40 % random pulse loss and +50k RPM/s to 1.1 x limit: E06 latency after the true speed crosses the limit, next to the same pulse loss alone", d);
+}
+static void tPairHold(TestOut& o) {
+  // A pair (extra pulse at 68 %) for 1 s at the idle speed, then a clean single train at the same speed for 3 s. Rows from
+  // the end of the pair to the start of the acceleration: VALID rows above 1.25 x the true speed, rows with the E06
+  // value at 2 x, and rows with an E06 value below the true speed (time after the end of the pair).
+  int n = 0, valid = 0, hi = 0, rows = 0, low = 0, lowRuns = 0, twice = 0, shown = 0; double lastLow = 0; std::string d;
+  for (double L : {60000.0, 100000.0, 152000.0}) for (double fr : {0.15, 0.20, 0.25, 0.30}) for (int k = 0; k < 8; k++) {
+    const DistRun X = distRun(L, fr * L, DI_PAIR, false, 0.0, 1.0, 3.0, 0.0, 50000.0, 3.0, k, false);
+    const double e = X.t0 + 1.0;
+    int l = 0;
+    for (const ERow& w : X.R.rows) {
+      if (w.t <= e || w.t >= X.tA) continue;
+      const double tr = X.rp(w.t * 1e6);
+      rows++;
+      if (w.st == RpmV2::VALID) { valid++; hi += w.rpm > 1.25 * tr; }
+      if (w.e06 < 0.98 * tr) {
+        l++; lastLow = std::max(lastLow, w.t - e);
+        if (w.t - e > 0.21 && shown++ < 3) d += fmt("FAIL E06 value %.0f at %.2f s, true %.0f, %.2f s after the pair; ", w.e06, w.t, tr, w.t - e);
+      }
+      twice += w.st != RpmV2::VALID && w.e06 > 1.9 * tr && w.e06 < 2.1 * tr;
+    }
+    n++; low += l; lowRuns += l > 0;
+  }
+  d += fmt("%d runs, %d rows: VALID %d (above 1.25 x the true speed %d), not VALID with the E06 value at 2 x %d; E06 value below the true speed in %d rows of %d runs, latest %.0f ms after the end of the pair",
+           n, rows, valid, hi, twice, low, lowRuns, lastLow * 1e3);
+  check(o, "P18ao", "ppr 1 at 0.15..0.30 x limit (60k / 100k / 152k), a pair for 1 s, then a clean single train at constant speed for 3 s: never VALID above 1.25 x the true speed, E06 value below the true speed only within 0.2 s after the end of the pair",
+        hi == 0 && lastLow <= 0.21, d);
+}
+
+// ------------------------------------------------------------------------------------------------------------
 int main(int argc, char** argv) {
   struct T { const char* name; void (*fn)(TestOut&); };
   const T tests[] = {{"fx", tFx}, {"discriminator", tDiscriminator}, {"asym", tAsym}, {"tones", tTones}, {"duty", tDuty},
@@ -2349,7 +2483,8 @@ int main(int argc, char** argv) {
                      {"noiseLead", tNoiseLead}, {"isolated", tIsolated}, {"accelPair", tAccelPair}, {"latePins", tLatePins},
                      {"noiseIdle", tNoiseIdle}, {"midTrain", tMidTrain}, {"bandEdges", tBandEdges}, {"holdEdges", tHoldEdges},
                      {"afterPair", tAfterPair}, {"episodePins", tEpisodePins}, {"ppr2Limits", tPpr2Limits},
-                     {"doubledLead", tDoubledLead}, {"ppr1Limits", tPpr1Limits}};
+                     {"doubledLead", tDoubledLead}, {"ppr1Limits", tPpr1Limits}, {"noiseThrough", tNoiseThrough},
+                     {"noiseEnded", tNoiseEnded}, {"pairHold", tPairHold}};
   const size_t nT = sizeof tests / sizeof tests[0];
   std::vector<TestOut> outs(nT); std::vector<double> secs(nT); std::atomic<size_t> next{0};
   unsigned nth = std::max(1u, std::thread::hardware_concurrency());

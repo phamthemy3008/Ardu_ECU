@@ -35,9 +35,18 @@
 //     signal gap, noise) gives such a train at the true speed; it is not believed until the reference expires
 //     (RELOCK_MS after it was last set). The reading stays non-VALID meanwhile (E07 when qualified; qualification is
 //     delayed); E06 uses the higher candidate, on a clean train the true speed. Likewise, while a pair is established
-//     a measurement 1.6..2.5 x the kept reference is an occurrence also when it is a real rise; with random pulse loss
-//     after an established pair (20 % of the pulses) the E06 value can then be 0 for about 1 s while the true speed is
-//     above the limit (longer with more loss, which also defeats the acquisition).
+//     a measurement 1.6..2.5 x the kept reference is an occurrence also when it is a real rise. After a pair that
+//     lasted PAIR_FACT_MS or longer the single train that follows reads as a lost every-2nd pulse of the pair value
+//     (step check below): not VALID, E06 value 2 x, and every such evaluation renews the reference at 2 x. This lasts
+//     as long as the train continues and each value is 0.8..1.25 x the one before: at constant speed without end; a
+//     rise at 50k RPM/s from 20,000 RPM or more stays in it (E06 at about half the limit); a faster rise ends it
+//     (VALID again at the latest above 2.5 x the kept reference). Random pulse loss in this state leaves evaluations
+//     without a candidate (E06 value 0) and can let the reference expire; re-acquisition needs 8 loss-free periods:
+//     E06 up to about 2 s late or absent. Measured (a 1 s pair at 0.20 / 0.25 x the limit, 1 s later +50k RPM/s to
+//     1.1 x the limit, 32 runs per loss level): 20 % loss - E06 up to 1.3 s late, none within 2 s in 1 run; 30 % -
+//     up to 2.0 s, none in 8; 40 % - none in 23; without loss 38..40 ms. Extra pulses at random phases that ended
+//     before the loss set in (no established pair) give about the latencies of pulse loss alone (at most 0.7 s at
+//     40 % loss; with the rise within 0.1 s of the end of the noise and 40 % loss, 1.5 s once and none in 2 of 192).
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
@@ -65,6 +74,14 @@
 //   > 1500 ms; or qualified, last VALID >= 85 % of the limit and not VALID on 2 consecutive evaluations while edges
 //   continue. Trips latch until clearTrips() or reset().
 //   A non-VALID evaluation while edges continue keeps the E06 window count and the qualification run (<= 500 ms).
+//   Limit: an evaluation without a measurement, without a self-consistent train (neither train has its newest 8
+//   intervals single periods within +-15 %) and without a pair candidate has the E06 value 0 (below); neither E06
+//   path can then trip, however fast the shaft turns. Sporadic noise does this: at ppr 1 one extra pulse at a random
+//   phase in about a third or more of the periods (measured from 0.20 / 0.25 x the limit, +50k RPM/s to 1.1 x, not
+//   qualified, 32 runs per share: 20 % of the periods - E06 up to 1.3 s late; 30 % - none within 2 s in 21 runs;
+//   50 % - none in 32; 100 % - none in 20, a false E06 before the crossing in 5). Over-speed protection is then E07,
+//   which needs a qualified engine (measured, qualified at 31k..45k: fuel cut by E07 or E06 at most about 1.5 s after
+//   the true speed crossed the limit); not qualified, only W07 (fuel on without a trusted VALID, every 5 s).
 // ppr: ppr 1 errs on over-read (two pulses per revolution read 2x -> false E06 = fail-safe), ppr 2 errs on
 //   under-read (an evenly spaced single train can be half the true speed; the pair value is then the true speed, which
 //   is why at ppr 2 it counts for E06 from its first occurrence; for the same reason a doubling there is judged as a
