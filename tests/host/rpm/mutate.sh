@@ -22,6 +22,11 @@ import os, shutil, subprocess, sys, concurrent.futures as cf
 HERE, HEADER, TMP, CXX = os.environ["HERE"], os.environ["HEADER"], os.environ["TMP"], os.environ["CXX"]
 CONTRA = "!plausibleStep(v, refV_, (k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age);"
 BAND = "return k >= 1.6f && k <= 4.0f && "
+DBL1 = "    if (ppr_ == 1u && k >= 1.8f && k <= 2.2f) return true;\n"
+OCC2 = "      e.ok = false; ambig = true; pairOccMs_ = nowMs;            // ~2 x the kept reference: another occurrence\n"
+KEEP1 = "      keepRef = true;                                            // ppr 1: a doubled train extends no VALID reference\n"
+OCCV = "    if (occV >= 0.85f * maxRpm_ && occV > e06v_) { e06v_ = occV; fastOnA_ = true; fastMul_ = 1.0f; fastPair_ = true; }\n"
+PAIRV = "        if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; if (ppr_ == 2u) pairV = ep.v; }\n"
 RESET_OFF = "lostFast_ = 0; osWin_ = 0; osFast_ = 0; osPair_ = false; fuel3s_ = false; }"
 # id, description, [(old, new), ...]   (every old text must occur exactly once)
 M = [
@@ -210,6 +215,24 @@ M = [
   ("K23", "pair memory kept when fuel goes off", [(RESET_OFF, "lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }")]),
   ("K24", "pair memory not gated by fuelOn", [("if (fuelOn && pairV > maxRpm_) {", "if (pairV > maxRpm_) {"), (RESET_OFF, "lostFast_ = 0; osWin_ = 0; osFast_ = 0; fuel3s_ = false; }")]),
   ("K25", "pair memory kept by clearTrips()", [("osFast_ = 0; osPair_ = false; lostRun_ = false;", "osFast_ = 0; lostRun_ = false;")]),
+  # occurrences while a pair is established, the ppr-1 doubled train, first-occurrence E06 value
+  ("B01", "established pair: an occurrence at ~2 x the kept reference does not renew the hold", [(OCC2, "      e.ok = false; ambig = true;\n")]),
+  ("B02", "ppr-1 doubled train: no E06 value while it contradicts the reference", [(KEEP1, "      keepRef = true; cand = 0.0f;\n")]),
+  ("B03", "established pair: an occurrence at ~2 x the kept reference is not ambiguous", [(OCC2, "      e.ok = false; pairOccMs_ = nowMs;\n")]),
+  ("B04", "established pair: an occurrence at ~2 x the kept reference restarts the span", [(OCC2, "      e.ok = false; ambig = true; pairOccMs_ = nowMs; pairSinceMs_ = nowMs;\n")]),
+  ("B05", "established pair: an occurrence at ~2 x the kept reference makes it a fact", [(OCC2, "      e.ok = false; ambig = true; pairOccMs_ = nowMs; pairSinceMs_ = nowMs - PAIR_FACT_MS;\n")]),
+  ("B06", "ppr-1 doubled train refreshes the reference time", [(KEEP1, "      keepRef = true; refMs_ = nowMs;\n")]),
+  ("B07", "ppr-1 doubled train counts as a pair occurrence", [(KEEP1, "      keepRef = true; if (pairHyp_ == 0u) { pairHyp_ = 1; pairSinceMs_ = nowMs; keptV_ = refV_; keptMs_ = refMs_; } pairOccMs_ = nowMs;\n")]),
+  ("B08", "ppr 2: first-occurrence fast path keeps the previous multiplier", [(OCCV, OCCV.replace(" fastMul_ = 1.0f;", ""))]),
+  ("B09", "ppr 2: pair memory also when a single train is higher", [(PAIRV, "        if (pair && ppr_ == 2u) pairV = ep.v;\n        if (pair && ep.v > cand) { cand = ep.v; candOnA = true; candPair = true; }\n")]),
+  # ppr 1: a doubling of a reference set by VALID evaluations contradicts it whatever its age
+  ("J01", "ppr-1 doubling judged as a step (capped age)", [(DBL1, "")]),
+  ("J02", "ppr-1 doubling band from 1.7 x", [(DBL1, DBL1.replace("k >= 1.8f", "k >= 1.7f"))]),
+  ("J03", "ppr-1 doubling band from 1.9 x", [(DBL1, DBL1.replace("k >= 1.8f", "k >= 1.9f"))]),
+  ("J04", "ppr-1 doubling band up to 2.1 x", [(DBL1, DBL1.replace("k <= 2.2f", "k <= 2.1f"))]),
+  ("J05", "ppr-1 doubling band up to 2.3 x", [(DBL1, DBL1.replace("k <= 2.2f", "k <= 2.3f"))]),
+  ("J06", "doubling contradicts whatever the age also at ppr 2", [(DBL1, DBL1.replace("ppr_ == 1u && ", ""))]),
+  ("J07", "doubling contradicts whatever the age at ppr 2 instead of ppr 1", [(DBL1, DBL1.replace("ppr_ == 1u", "ppr_ == 2u"))]),
 ]
 
 # Survivors accepted after analysis (no policy requirement distinguishes them; reason printed with the result).
@@ -241,6 +264,15 @@ ACCEPTED = {
          "evaluation, which sets refMs_ = now anyway",
   "K25": "the sketch calls clearTrips() only with fuel off ('ack' is refused while fuel is on), and every update() with "
          "fuel off clears the pair memory already",
+  "B06": "differs only after a ppr-1 doubled train longer than RELOCK_MS: the original lets the reference die, takes the "
+         "doubled value as the new reference and reads the returning single train as a halving (not VALID, x 2 for E06, "
+         "E07 when qualified), the mutant keeps the old reference alive and reads it VALID again; no E06 is lost and no "
+         "wrong VALID was found (doubled trains of 1.5..3.5 s, also while the speed changes at 10k..20k RPM/s)",
+  "B08": "the multiplier differs from 1 only when the single train of the same evaluation is a halving (x 2); the mutant "
+         "then doubles the fast-path value of the pair sums: an earlier E06, never a later one",
+  "B09": "the pair value is also kept when a single train is higher; it only trips when it is above the limit, and then the "
+         "higher single train, which is the E06 value of that evaluation, is above the limit as well: an earlier E06, "
+         "never a later one",
   "H19": "while a pair is established the reference is the pair value: a VALID evaluation needs a single train outside "
          "0.4..0.625 x of it and of the kept reference that did not release the pair; the next pair would then establish "
          "at once instead of after a second occurrence (no case in the burst, pair or random-signal tests reaches it)",

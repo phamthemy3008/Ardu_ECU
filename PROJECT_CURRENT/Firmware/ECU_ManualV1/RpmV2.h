@@ -20,14 +20,17 @@
 //     pulses per period at unequal spacing (shape PAIR unless AMBIG). Reported like AMBIG, never VALID. Its value (2
 //     pulses per sum: the true speed at ppr 2, 2 x at ppr 1; at ppr 2 a bounce beyond the chatter window also reads
 //     2 x) is the E06 candidate (window and fast path) and extends the step reference. Against a live reference set by
-//     VALID evaluations, a pair 1.6..4 x it and not reachable at 150,000 RPM/s (for 1.8..2.2 x: not reachable within at
-//     most PAIR_AGE_MS = 250 ms, however old the reference) is an occurrence: the first is ambiguous with the reference
-//     kept (ppr 1: E06 on the higher single train; ppr 2: E06 also on the pair value, below); a second within
-//     PAIR_HOLD_MS (700 ms) establishes it (the roles above) while occurrences recur within 700 ms; while established a
-//     measurement 1.6..2.5 x the kept reference is another occurrence (never VALID). Released (reference = the
-//     measurement again) when none occurred for 700 ms, the occurrences spanned < PAIR_FACT_MS (800 ms) and a single
-//     train agrees with the kept reference (0.625..1.6 x, plausible step). At ppr 1 an ambiguous self-consistent train
-//     that contradicts the reference the same way (an extra pulse near mid-period) is not taken as the new reference.
+//     VALID evaluations, a pair 1.6..4 x it and not reachable at 150,000 RPM/s (for 1.8..2.2 x: at ppr 1 always, at
+//     ppr 2 not reachable within at most PAIR_AGE_MS = 250 ms, however old the reference) is an occurrence: the first
+//     is ambiguous with the reference kept (ppr 1: E06 on the higher single train; ppr 2: E06 also on the pair value,
+//     below); a second within PAIR_HOLD_MS (700 ms) establishes it (the roles above) while occurrences recur within
+//     700 ms; while established a measurement 1.6..2.5 x the kept reference is another occurrence (never VALID; a pair
+//     followed by an evenly spaced 2 x train that does not end stays non-VALID: E07 when qualified). Released
+//     (reference = the measurement again) when none occurred for 700 ms, the occurrences spanned < PAIR_FACT_MS
+//     (800 ms) and a single train agrees with the kept reference (0.625..1.6 x, plausible step); also when the kept
+//     reference is a ppr-2 half-speed reading (second pulse not seen): a second pulse seen for < 800 ms in total
+//     returns the reading to half speed. At ppr 1 an ambiguous self-consistent train that contradicts the reference
+//     the same way (an extra pulse near mid-period) is not taken as the new reference.
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
@@ -48,16 +51,18 @@
 //   on 3 consecutive 10 ms checks). Evaluated on the measured value; while AMBIG / not VALID on the HIGHER
 //   self-consistent or pair candidate (2 x the value after a halving). Consequence: at ppr 1 an ambiguous 2-pulse
 //   train trips E06 at about HALF the limit. ppr 2: the pair value of every pair candidate counts for E06 (a first
-//   occurrence too: window path above the limit, fast path armed at >= 85 %), and a pair value above the limit within
-//   LOSS_MS of an earlier one trips E06 even when the two are not consecutive evaluations; so a structured burst
-//   (one extra pulse per period) on an evenly spaced train above half the limit can trip E06. E07: qualified (trusted
-//   VALID >= 30000 for 2 s) and LOST/NONE > 1500 ms; or qualified, last VALID >= 85 % of the limit and not VALID on
-//   2 consecutive evaluations while edges continue. Trips latch until clearTrips() or reset().
+//   occurrence too: window path above the limit, fast path armed at >= 85 %, which under dense burst noise below half
+//   the limit can rarely over-read), and a pair value above the limit within LOSS_MS of an earlier one trips E06 even
+//   when the two are not consecutive evaluations; so a structured burst (one extra pulse per period) on an evenly
+//   spaced train above half the limit can trip E06. E07: qualified (trusted VALID >= 30000 for 2 s) and LOST/NONE
+//   > 1500 ms; or qualified, last VALID >= 85 % of the limit and not VALID on 2 consecutive evaluations while edges
+//   continue. Trips latch until clearTrips() or reset().
 //   A non-VALID evaluation while edges continue keeps the E06 window count and the qualification run (<= 500 ms).
 // ppr: ppr 1 errs on over-read (two pulses per revolution read 2x -> false E06 = fail-safe), ppr 2 errs on
 //   under-read (an evenly spaced single train can be half the true speed; the pair value is then the true speed, which
-//   is why at ppr 2 it counts for E06 from its first occurrence). Choose ppr 2 only when a scope shows two near-equal
-//   pulses per revolution at several speeds.
+//   is why at ppr 2 it counts for E06 from its first occurrence; for the same reason a doubling there is judged as a
+//   possible step: a random-phase noise lead-in at about 0.20..0.25 x the limit, typical idle, can lock the reading and
+//   end in E07). Choose ppr 2 only when a scope shows two near-equal pulses per revolution at several speeds.
 // Storm guard: > 60,000 edges/s within an evaluation window -> RPMV2_IRQ_DISABLE() until the next window, LOST_NOISY.
 // Config: configure(ppr 1|2, minPulseUs 20..250, maxRpm 5000..250000, risingEdge). minPulseUs is clamped to
 //   0.30*60e6/(maxRpm*1.15*ppr). A ppr/edge change resets the measurement; the rest does not.
@@ -638,12 +643,14 @@ private:
 
   void tripOverspeed(float v) { if (!overspeed_) { overspeed_ = true; tripRpm_ = v; } }
   // v is 1.6..4 x a live reference set by VALID evaluations (one to three extra pulses per period) and not physically
-  // reachable since; for a doubling (1.8..2.2 x) the time since the reference counts at most PAIR_AGE_MS, so a reference
-  // that aged while nothing could be measured does not make a doubling plausible.
+  // reachable since. A doubling (1.8..2.2 x) contradicts at ppr 1 always (there the pair value is the over-read); at
+  // ppr 2 the time since the reference counts at most PAIR_AGE_MS for it, so a reference that aged while nothing could
+  // be measured does not make a doubling plausible.
   bool contradicts(float v, bool refLive, uint32_t nowMs) const {
     if (!(refLive && refValid_)) return false;
     const float k = v / refV_;
     const uint32_t age = nowMs - refMs_;
+    if (ppr_ == 1u && k >= 1.8f && k <= 2.2f) return true;
     return k >= 1.6f && k <= 4.0f && !plausibleStep(v, refV_, (k >= 1.8f && k <= 2.2f && age > PAIR_AGE_MS) ? PAIR_AGE_MS : age);
   }
 
