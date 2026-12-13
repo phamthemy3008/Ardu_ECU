@@ -1,0 +1,102 @@
+{
+ "status": "done",
+ "summary": "Round 3 of the RPM module (SPEC A17) is done. The only files changed are RpmV2.h, tests/host/rpm/policy_tests.cpp and tests/host/rpm/mutate.sh. The other modified files in the tree (index.html, review-handoff/web/harness/*) belong to someone else and were not touched.\n\nHeader changes (+47/-20 code lines vs b0bfdd4; the public interface is unchanged):\n- R3-1, doubling check: implemented with the \"capped age\" alternative from the order. A pair 1.8..2.2 x the VALID reference is judged with an age of at most PAIR_AGE_MS = 250 ms. The contradiction band now goes up to 4 x (it was 2.5 x).\n- R3-1, ppr 1 only: an ambiguous self-consistent doubled train that contradicts the reference no longer becomes the reference.\n- R3-2, ppr 2 only: the pair value of a first occurrence now counts for E06. The window path uses it when it is above the limit, and it arms the fast path at >= 0.85 L. A new memory trips E06 on a second over-limit pair value within LOSS_MS (1500 ms). The memory is cleared when fuel goes off and in clearTrips(), and its timer is wrap-safe.\n- R3-3: while a pair is established, a measurement 1.6..2.5 x the kept reference counts as another occurrence and is never VALID.\n- The header comment paragraphs (pair candidate, protection, ppr) were rewritten to describe what the code does.\n\nTests:\n- P18b and P18j were adapted for ppr 2 above L/2 (details under items).\n- 14 new checks, P18m..P18z. All pass on the header. On b0bfdd4, P18m/n/o/p/r/s/t/u fail. On the p2 prototype band, P18q and P18u fail. The other new checks pin mutants.\n- mutate.sh: 171 mutants (the 25 verifier mutants M01-M25 adapted, plus 25 new K01-K25). Result: 160 killed, 11 accepted, 0 survived.\n\nFinal runs: the CI compile passes in both builds (the bench build is 1,282,194 B, within the 1,290,000 B limit), and tests/host/run.sh passes completely (sim 118/118 in both builds).",
+ "items": [
+  {
+   "id": "R3-1",
+   "action": "fixed_differently",
+   "what": "The lead's alternative criterion was used: contradicts() judges a pair 1.8..2.2 x the live VALID-derived reference with an age of at most PAIR_AGE_MS = 250 ms. The rest of the 1.6..4.0 x band keeps the plain 150,000 RPM/s plausibility check; 4.0 x replaces 2.5 x (one to three extra pulses per period). In addition, at ppr 1, while no pair is established, an ambiguous self-consistent train that contradicts the reference sets keepRef, so it does not become the reference.",
+   "proof": "Reproduced the problem on b0bfdd4: noise lead-in 1200 runs gave E06 164 and E07 466.\n\nThe p2 prototype (age-independent band) lost E06 in 5 nb cases (b1c16, b2c50, b2c145, b3c70, b5c187). The cap had to be >= 218 ms (b3c70) and < 295 ms (noise at 0.30 L), hence 250 ms.\n\nOn the new header:\n- Noise lead-in: E07 0 (p2: 7). E06 208 runs, all above L/2 (205 at ppr 2, 3 at ppr 1 at 0.66 L).\n- Short-burst grid: E07 1061 -> 20 (ppr 1 mid zone now 0).\n- nb: no case lost vs b0bfdd4.\n\nTests that fail on b0bfdd4: P18m (noise), P18s, P18t, P18u (band edges 1.55/1.65 x, 3.9/4.1 x, aged 1.75/1.85/2.1/2.15/2.25 x, dead reference, continuation 0.7/1.4 x).\nTests that fail on the p2 band: P18q (7 late-pulse cases) and P18u.\nVariant without the ppr-1 keep: P18m/s/t fail."
+  },
+  {
+   "id": "R3-2",
+   "action": "fixed",
+   "what": "ppr 2 only:\n- pairV/occV: the first-occurrence pair value raises e06v_ and arms the fast path on neighbour sums when it is >= 0.85 L.\n- The new memory osPair_/osPairMs_ trips E06 on a second pair value above the limit within LOSS_MS. It is cleared on fuel off and in clearTrips(), and uses an unsigned 32-bit timer.\n- At ppr 1 nothing changes.\n- Reference, state and E07 logic for the first occurrence are unchanged: the reference is kept, the evaluation is ambiguous, and it is never VALID.",
+   "proof": "Isolated-B (360 runs):\n- 'never' went from 360 on b0bfdd4 to 224.\n- 0 violations of 'two over-limit pair evaluations within 1.5 s -> E06 by the second'.\n- 168 runs trip on ed96678 and not here: 94 have no over-limit pair evaluation; 74 have one, with <= 29 ms of window left so the fast path cannot complete. The list is in the scratchpad: fix/work-r3-rpm/out/r3/blindc_list.txt.\n\nAcceleration (blind mode 3, 600 cases): worst trip 1.074 / 1.103 / 1.151 / 1.195 L, identical to ed96678, 0 missing. On b0bfdd4: N missing 48; W worst 1.088 / 1.134 / 1.216 / 1.298.\n\nTests:\n- P18n: evaluation-aligned windows 0.3..1.5 s apart give E06 exactly at the second window; 1.6 s apart, fuel off in between, or fuel never on gives none; also checked across a millis wrap.\n- P18o: a single 85 ms window trips through the fast path at +30 ms; 120 ms windows 0.75/0.9/1.3 s apart trip by the second.\n- P18p: acceleration at 50k/150k RPM/s, limits 1.11 / 1.20 L (1.05 L from 0.80 L).\n- P18n/o/p fail on b0bfdd4."
+  },
+  {
+   "id": "R3-3",
+   "action": "fixed",
+   "what": "New branch before the release: when pairHyp_ == 2 and the measurement is 1.6..2.5 x keptV_, it is treated as another occurrence (e.ok = false, ambiguous, pairOccMs_ refreshed).",
+   "proof": "wv grid (64 cases x 20 runs, ppr 2): 0 VALID rows >= 1.5 x; b0bfdd4 had 12,864 rows in 64/64 cases. E07 960 vs 976 on b0bfdd4. Mid-period lead-ins: 0/20 in all cases (b0bfdd4: 20/20, 9/20, 19/20). P18r (384 runs, ppr 1 and 2) fails on b0bfdd4."
+  },
+  {
+   "id": "R3-4",
+   "action": "fixed",
+   "what": "mutate.sh:\n- Mutant texts updated where the code changed: RESET_OFF (now includes osPair_), F3, W2, P12, H05/H10 (now matched twice, so made longer), H12 (new contradiction line), H20/H21.\n- M01-M25 added, adapted to the new code. M03 is now 'band up to 2.5 x', because 4 x is the real bound; K07 tests 6 x.\n- K01-K25 added for the new code: age cap 200/300/none/all ratios, doubling band 1.7..2.3 and 1.9..2.1, ppr-1 keep (off / also at ppr 2 / only with no occurrence pending), R3-3 off and narrowed, occV off / 0.97 / fast path on the single train / also at ppr 1, memory 1000 / 2000 / never expires / not wrap-safe / also at ppr 1 / kept at fuel off / not fuel-gated / kept by clearTrips.\n\nNew pins: P18u band edges and continuation (M01-M05, M21, K01-K07), P18v hold and fact edges with evaluation-aligned windows (M22, M24, M25), P18w later deceleration (M18), P18x deceleration within the hold after one occurrence (M17), P18y two bursts while accelerating (M11), P18z reference dies and the signal returns at 0.5 x / 2 x (M07).",
+   "proof": "Full mutate.sh run with MUTATE_JOBS=2 (63.6 min): 171 mutants, 160 killed, 0 survived, 11 accepted, 0 invalid, 0 inconclusive, exit 0.\n\nNewly accepted, with reasons written into mutate.sh:\n- M06: the fast-path train named at a first occurrence is never used.\n- M12: keptMs_ only feeds the release check, which comes > 700 ms after the last occurrence.\n- M14: 1.6..2.5 x never reaches the release, because R3-3 takes it first.\n- M16: the release evaluation is VALID and sets refMs_ anyway.\n- K25: the sketch calls clearTrips() only with fuel off, and update() with fuel off already clears the memory.\n\nAll other M01-M25 and K01-K25 mutants are killed."
+  },
+  {
+   "id": "a",
+   "action": "fixed",
+   "what": "Short bursts (33,600-run grid).\n\nChanged assertions (old -> new):\n- P18b, ppr 2 at 0.55/0.66/0.90 L: 'no E06' becomes 'E06 only between the burst start and 0.15 s after its end'. The share of tripping runs per burst length is capped: 10/20 ms 0 %, 30 ms <= 5 %, 50 ms <= 30 %, 80 ms <= 60 %.\n- P18j, ppr 2: 'no E06' becomes 'E06 only within 0.2 s of a burst start'.\n\nUnchanged: everything else in P18b/P18j, ppr 1 (P18a and P18j ppr 1), and P18b at 0.30 L. P18a shares code with P18b but its criteria and name are the same.",
+   "proof": "Grid, ppr 1 at every speed and ppr 2 at 0.30 L: 0 bad runs outside ph 0.46..0.54 (worst return to VALID 0.21 s).\n\nGrid, ppr 2 at 0.55/0.66/0.90 L outside the mid zone: E06 shares 10/20 ms 0 %, 30 ms 1.1-2.0 %, 50 ms 17.3-20.3 %, 80 ms 41.7-44.7 %; E07 0; wrong VALID 0.\n\nP18b measured: 0/306, 0/306, 0/306, 71/306 (23 %), 171/306 (56 %).\nP18j: 16 of 40 ppr-2 runs trip during a burst."
+  },
+  {
+   "id": "b",
+   "action": "fixed",
+   "what": "Noise lead-in: 200-500 ms of an extra pulse at random phases, then 100 ms at a stable phase.",
+   "proof": "1200 runs:\n- Below L/2: E06 0, E07 0, wrong VALID 0, VALID again within 0.79 s.\n- All speeds: E07 0.\n- At ppr 1 above L/2: no E06 from a first occurrence (at ppr 1 a first occurrence leaves an E06 value of 0). 3 runs at 0.66 L trip from a self-consistent 2 x train; b0bfdd4 had 4.\n\nP18m (1200 runs) fails on b0bfdd4. wv2 mid-period lead-ins: all 0/20."
+  },
+  {
+   "id": "c",
+   "action": "fixed",
+   "what": "Isolated ppr-2 occurrences: see R3-2.",
+   "proof": "See R3-2: blindc analysis and P18n/P18o."
+  },
+  {
+   "id": "d",
+   "action": "fixed",
+   "what": "Acceleration with a persistent real pair at ppr 2.",
+   "proof": "Narrow and wide B both give worst trips per rate of 1.074 / 1.103 / 1.151 / 1.195 L (equal to ed96678), 0 missing. P18p (50k/150k RPM/s, 300 runs) worst 1.099 / 1.194 L."
+  },
+  {
+   "id": "e",
+   "action": "fixed",
+   "what": "Neighbourhood family nb (1200 cases, ppr 2): table of E06 / E06 <= 1.05 L / VALID below 0.75 x after B / VALID below 0.75 x while the truth is > L.",
+   "proof": "| Version | E06 | E06 <= 1.05 L | VALID < 0.75 x after B | VALID < 0.75 x while truth > L |\n|---|---|---|---|---|\n| orig | 158 | 116 | 517 | 443 |\n| old (ed96678) | 722 | 485 | 231 | 188 |\n| new (b0bfdd4) | 688 | 455 | 269 | 222 |\n| r3 | 692 | 455 | 269 | 222 |\n\nNo case loses E06 against b0bfdd4. 33 cases trip on ed96678 (truth >= L) but not on r3; none of them trips on b0bfdd4 either:\n- b1: 52, 59, 95, 144, 167, 184\n- b2: 5, 65, 149, 189, 235, 237\n- b3: 22, 33, 92, 117, 130, 143, 228\n- b4: 89, 111, 126, 139, 150, 173, 182, 214, 237\n- b5: 9, 15, 42, 124, 178\n\nReason, from a hook probe: B is lost 31-59 % of the time, so a run has only 1-3 pair evaluations in 9 s.\n- In 29 cases none of them is above the limit. ed96678 tripped through a rule-1 lock-in: one pair raised the reference to 2 x.\n- In 4 cases (b2c149, b3c130, b3c143, b4c139) there is exactly one over-limit pair evaluation and no second within 1.5 s; the fast path was armed but B was lost before 3 checks.\n\nP18q pins 7 cases (E06 1.008-1.056 L)."
+  },
+  {
+   "id": "f",
+   "action": "fixed",
+   "what": "R3-3 test 'established pair, then a mid-period train within PAIR_HOLD_MS'.",
+   "proof": "wv grid: 0 VALID rows >= 1.5 x (b0bfdd4: 12,864). P18r (384 runs) fails on b0bfdd4."
+  },
+  {
+   "id": "g",
+   "action": "fixed",
+   "what": "Unchanged suites, fuzz families and grids.",
+   "proof": "- tests/host/rpm: rpm_tests 49/0/1 INFO; policy 92/0/4 INFO (P12*, P13*, P14*, P15*, P17*, P18c-l, C01, A02 all pass; P18c E06 count 174 -> 192, still passes).\n- fz10 (2400 cases) vs b0bfdd4: 0 missing where the truth reaches L. 3 later and 1 gone; all four were false ppr-1 trips on b0bfdd4 with the truth at 0.50-0.57 L, now at 1.006-1.013 L or none (the truth never reaches L). 14 earlier, all equal to ed96678. 2 new trips (truth 1.19 / 1.28 L).\n- v1/v5/v7/v9e grids: byte-identical to b0bfdd4 at both ppr settings.\n- Millis wrap around the memory: P18n case plus K21 killed."
+  },
+  {
+   "id": "h",
+   "action": "fixed",
+   "what": "mutate.sh complete.",
+   "proof": "171 mutants, 0 survivors outside ACCEPTED, exit 0."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+  "/home/user/Ardu_ECU/tests/host/rpm/policy_tests.cpp",
+  "/home/user/Ardu_ECU/tests/host/rpm/mutate.sh"
+ ],
+ "behaviour_changes": [
+  "ppr 2: E06 now trusts the pair value from its first occurrence. Above the limit it counts for the 2-evaluation window path; at >= 85 % of the limit it arms the fast path on neighbour sums. A second over-limit pair value within 1.5 s trips E06 even when the two are not consecutive evaluations. The memory is cleared when fuel goes off and by clearTrips(). A real second pulse that is visible only now and then, or that appears during a fast acceleration, now trips E06 like ed96678.",
+  "ppr 2: a structured burst (one extra pulse per period at a stable phase) on a healthy engine above half the limit can now trip E06 (accepted under priority 3; it never causes a wrong VALID or E07). In the P18b grid, bursts of 10/20/30 ms never trip, 50 ms trip in 23 % of runs and 80 ms in 56 %. In the 21-phase grid: 30 ms 1-2 %, 50 ms 17-20 %, 80 ms 42-45 %. Two 50 ms bursts at 0.66/0.90 L trip in 16 of 40 runs.",
+  "Contradiction band: a pair 1.6..4 x the VALID reference (was 1.6..2.5 x) is an occurrence when it is not physically reachable. For 1.8..2.2 x the age of the reference counts at most 250 ms (new constant PAIR_AGE_MS), so an old reference no longer makes a doubled pair plausible. Effect: a disturbance below half the limit no longer locks the reading at half speed. Noise lead-in E07 went from 466 to 0, and E06 below L/2 is 0.",
+  "ppr 1: a self-consistent doubled train (an extra pulse near mid-period) that contradicts the reference no longer becomes the reference. This removes the false E07 lock-in after mid-period bursts (short-burst grid E07 1061 -> 20; the remaining 20 are at ppr 2). 3 false ppr-1 E06 trips at 0.50-0.57 L of true speed in the random family now trip at about 1.01 L, or not at all when the truth never reaches the limit.",
+  "While a pair is established, a measurement 1.6..2.5 x the kept reference is reported LOST/AMBIG instead of VALID: no more VALID at 2 x of the true speed after a burst. E07 can follow when such a stretch and the burst together last >= 800 ms (counted as a fact), as before."
+ ],
+ "open_issues": [
+  "Docs: ppr 2 - a burst of one extra pulse per period above half the limit can trip E06 (shares as in behaviour_changes); this is the price of believing the pair value from its first occurrence.",
+  "Docs: a doubled pair is still taken as a reachable step when the reference is below about 38,700 RPM: within 250 ms, 150,000 RPM/s plus 3 % covers a doubling. At low speed a pair can still become the reference (rule 1).",
+  "Docs: ppr 2 - an over-limit second pulse that is seen at only one evaluation (window too short to give 9 alternating intervals, or less than about 30 ms left for the fast path), with no second sighting within 1.5 s, does not trip E06. This applies to 168 of 360 isolated-window runs in which ed96678 tripped through its lock-in, and to 33 nb cases with 31-59 % of B pulses lost, where the A train alone is VALID at 0.5 x above the limit; this is the same as on b0bfdd4. Use ppr 2 only with a clean, verified second pulse.",
+  "Docs: a burst followed by a mid-period train, spanning >= 800 ms in total, counts as a fact and ends in LOST / E07 (wv grid E07 960 of 1280 at ppr 2; b0bfdd4: 976).",
+  "Docs: ppr 2 - short bursts with the extra pulse at 46-54 % of the period can still give E07 (20 of 33,600 grid runs).",
+  "Docs: ppr 1 above half the limit - a random-phase extra pulse that forms a self-consistent 2 x train trips E06 at about half the limit (3 of 120 noise runs at 0.66 L; b0bfdd4: 4). This is the documented ppr-1 over-read fail-safe.",
+  "Pre-existing on b0bfdd4, unchanged and outside this order: two short bursts within 700 ms while the engine accelerates at >= 30k RPM/s. During the hold the single train reads as a lost every-2nd pulse of the pair reference (x 2), so E06 can trip at about 0.5 L of true speed: 5 of 10 runs at 30k RPM/s with the bursts 0.6 s apart; at 50k RPM/s also E07. Same numbers on b0bfdd4 (experiment acc2.cpp in the scratchpad).",
+  "No sketch or sim change needed: sim 118/118 in both builds, public interface unchanged.",
+  "mutate.sh now has 171 mutants and takes about 64 min with MUTATE_JOBS=2 (was about 45 min). policy_tests adds about 5 s of CPU time. The optional variable RPM_POLICY_ONLY=name,name runs only the named tests."
+ ],
+ "verification": "Mutation check: `MUTATE_JOBS=2 nice -n 10 tests/host/rpm/mutate.sh`, full run done once. 171 mutants: 160 killed, 0 survived, 11 accepted, exit 0, 63.6 min.\n\nCI compile of a scratch copy of the sketch with this header (`toolchain/compile.sh ... --jobs 2`), both rc 0 with no warnings:\n- default build: Sketch uses 1,228,979 B (.bin 1,229,120 B)\n- bench build (ECU_ENABLE_ARDUINO_OTA=1 and the OTA password define): Sketch uses 1,282,194 B (.bin 1,282,336 B), within the 1,290,000 B limit (+392 B vs the 1,281,802 B tip).\n- build dirs: SCR/fix/build/r3rpm-default and SCR/fix/build/r3rpm-bench\n\nComplete `tests/host/run.sh`, run once under taskset on 2 CPUs with nice 10: egt PASS, rpm PASS (rpm_tests 49/0/1 INFO, policy 92/0/4 INFO), sim 118/118 default and 118/118 bench, all 3 suites passed.\n\nEach new test was checked to fail on the variant it targets:\n- b0bfdd4: P18m, n, o, p, r, s, t, u\n- p2 band: P18q, P18u\n- without the ppr-1 keep: P18m, s, t\n- keep only with no occurrence pending: P18s\n- K09 and K15 variants: P18q and P18p\n\nAcceptance families (noise, short, long, isolated-B, accel, nb, fz10, wv, mid, v1/v5/v7/v9e grids, later) were run against the header (copy v/rep, identical to variant r3f); numbers are in the notes.\n\nLogs and notes:\n- SCR/fix/work-r3-rpm/out/mutate_full.log\n- SCR/fix/work-r3-rpm/out/hostrun.log\n- SCR/fix/notes/X-r3-fw-rpm.md\n\nNo git write commands were used, the version is unchanged, and nothing was compiled inside the repository tree."
+}

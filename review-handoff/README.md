@@ -3,7 +3,7 @@
 Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` và danh sách sửa đã chốt, để
 không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; trước khi merge vào `main` có thể xoá.
 
-## Trạng thái của nhánh (tại commit `eab9704`, 12/12/2026)
+## Trạng thái của nhánh (tại commit `d44718f`, 13/12/2026)
 
 - Các bản sửa theo vòng review cuối **đã được thực hiện** và commit theo từng phần, mỗi phần được chạy lại trong một
   bản clone sạch trước khi commit: module RPM và EGT, sketch chính (cổng serial không chặn vòng lặp, nút dừng, bảng
@@ -20,14 +20,23 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
     bản compile).
   - Module RPM (`b0bfdd4`, phiếu `order-r2-fw-rpm.md`): kiểm chứng xong (`review2/reverify-r2-fw-rpm.md`) - mục chính
     mới đạt một phần và có năm điểm mới (hai điểm mức trung bình). Quyết định xử lý: `SPEC.md` phụ lục A17, phiếu
-    `orders/order-r3-fw-rpm.md` (vòng 3) - **đang làm**; sau đó lead kiểm tra, commit, rồi kiểm chứng độc lập lại.
+    `orders/order-r3-fw-rpm.md` (vòng 3) - **đã sửa xong ở `a2e18de`**. Lead đã chạy lại trong clone sạch: bộ test
+    host (RPM 49 + 92 kiểm tra, mô phỏng 118/118 ở cả hai bản build), hai bản compile (1.228.979 / 1.282.194 byte,
+    không cảnh báo), `tests/host/rpm/mutate.sh` đầy đủ (171 bản đột biến: 160 bị bắt, 11 được chấp nhận có lý do,
+    0 sống sót). Năm bản đột biến lead tự viết thêm: **hai bản không bị bộ test bắt** và theo cách đọc của lead là
+    không tương đương (cả hai nằm trên dòng liên quan tới bảo vệ quá tốc; chi tiết trong `notes/` của vòng kiểm chứng
+    và `review2/work-experiments-rpm-r3.zip`, thư mục `lead_r3rpm/`) - cần bổ sung test ghim. Thay đổi hành vi cần
+    chủ máy biết: xem `review2/docs-carry-forward.md` mục B.4 (ở `set ppr 2`, nhiễu chèn một xung mỗi chu kỳ khi máy
+    chạy trên nửa giới hạn có thể gây E06). Kiểm chứng độc lập vòng 3: **chưa làm**.
   - Server (`71bb7e6`): kiểm chứng xong (`review2/reverify-server.md`), các mục đều đạt; sáu điểm mức thấp về câu
     chữ của prompt và về bộ kiểm tra đã được sửa ở `0776669` (`orders/order-server2-lead.md`,
     `notes/X-server2-lead.md`); phần chỉnh này chờ kiểm lại.
   - Dashboard (`8f08115`): kiểm chứng xong (`review2/reverify-web-a.md`, `reverify-web-b.md`): mọi mục của hai phiếu
     đều đạt, không có điểm mức cao hay trung bình, bộ test 899 kiểm tra / 36 kịch bản qua toàn bộ; trang thật cũng
     đã được chạy với firmware thật trong bản mô phỏng. Mười một điểm mức thấp được gom vào vòng 2
-    (`orders/order-r2-web.md`, SPEC phụ lục A19) - **chưa làm**.
+    (`orders/order-r2-web.md`, SPEC phụ lục A19) - **đã sửa xong ở `d44718f`** (11/11 mục; ghi chú
+    `notes/X-r2-web.md`); lead đã chạy lại toàn bộ bộ test dashboard trong clone sạch: 985 kiểm tra / 37 kịch bản
+    qua toàn bộ. Kiểm chứng độc lập phần thay đổi: **chưa làm**.
 - Chưa làm: tài liệu (README, CHANGELOG, checklist chạy thử — danh sách phải ghi: `review2/docs-carry-forward.md`),
   lượt chạy cuối của cả bốn bộ kiểm tra, báo cáo cuối. Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu với firmware
@@ -64,14 +73,15 @@ Ghi chú khi đọc:
 
 Đã xong: các phiếu `order-fw-rpm.md`, `order-fw-egt.md`, `order-fw-main-a.md`, `order-fw-main-b.md`, `order-web-a.md`,
 `order-web-b.md`, `order-server.md` và các vòng bổ sung `order-r2-fw-*.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
-`order-r5-fw-main.md`, `order-server2-lead.md`.
+`order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md` (hai phiếu cuối: đã sửa và
+commit, chưa kiểm chứng độc lập).
 
 Còn lại:
 
-1. Module RPM vòng 3 (`orders/order-r3-fw-rpm.md`): sửa, lead kiểm tra (clone sạch, `tests/host/run.sh`, hai bản
-   compile, `tests/host/rpm/mutate.sh`), commit, rồi kiểm chứng độc lập.
-2. Dashboard vòng 2 (`orders/order-r2-web.md`): sửa, lead chạy lại toàn bộ bộ test dashboard trong clone sạch,
-   commit, kiểm chứng phần thay đổi. Kiểm lại bản chỉnh prompt server (`0776669`).
+1. Kiểm chứng độc lập module RPM vòng 3 (`a2e18de`), rồi bổ sung test ghim cho hai bản đột biến của lead còn sống
+   sót và xử lý các điểm người kiểm chứng tìm thêm (nếu có).
+2. Kiểm chứng độc lập phần thay đổi của dashboard vòng 2 (`d44718f`) và bản chỉnh prompt server (`0776669`); prompt
+   cần được đối chiếu lại với trang và module RPM mới hơn nó.
 3. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
 4. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
 

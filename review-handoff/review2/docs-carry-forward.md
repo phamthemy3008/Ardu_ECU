@@ -42,6 +42,31 @@ history, no round or finding ids, no host names, no personal data.
    commissioning; `set ppr` must match the sensor; steady rising-edge bounce at 15-30 % of the period reads 2 x with
    ppr 2 (never VALID, W07, trip at about 0.53 x limit).
 3. Telemetry / protocol: shape PAIR, RNOISE states, EV:W07 / W08, E06 / E07 texts incl. AMBIG / UNTRUSTED.
+4. Third round of the module (header at the commit after a9ad545; numbers from the engineer's acceptance runs, to be
+   re-checked against the independent verification report reverify-r3-fw-rpm.md before they go into the docs):
+   a. `set ppr 2` (owner decision, to state prominently): the value of a pulse pair counts for over-speed from its
+      first sighting, and two sightings above the limit within 1.5 s trip E06. Benefit: a real second pulse that is
+      only seen now and then, or appears during a fast acceleration, cannot hide an over-speed. Cost: on a healthy,
+      evenly spaced signal above HALF the limit a disturbance that adds one extra pulse per period can stop the engine
+      with E06 (test grid: bursts of 10 / 20 ms never, 30 ms 1-2 %, 50 ms about 20 %, 80 ms about 45-55 % of runs; two
+      50 ms bursts 1-1.5 s apart: 16 of 40). Never a wrong VALID, never E07 from it. Below half the limit: no E06.
+      Text for the docs: "Use ppr 2 only with a clean second pulse verified on a scope at several speeds; otherwise
+      keep ppr 1." With ppr 2 an over-limit second pulse seen at ONE evaluation only and not again within 1.5 s does
+      not trip (the first train alone then reads half speed: the under-read risk of ppr 2 stays).
+   b. ppr 1: a disturbance below half the limit no longer locks the reading at half speed / ends in E07 (noise lead-in
+      E07 466 -> 0 of 1200 runs). Above half the limit a random-phase extra pulse that forms a regular 2 x train trips
+      E06 at about half the limit (documented fail-safe of ppr 1, 3 of 120 noise runs at 0.66 x limit).
+   c. A doubled reading is taken as a real change only when the reference is recent AND low: below about 38,700 RPM a
+      doubling within 250 ms is physically reachable (150,000 RPM/s), so at low speed a pair can still become the
+      reference.
+   d. A burst followed by a mid-period extra pulse lasting >= 800 ms in total counts as a fact and ends in LOST / E07
+      (fail-safe; same order of magnitude as before). ppr 2: bursts with the extra pulse at 46-54 % of the period can
+      still end in E07 (20 of 33,600 grid runs).
+   e. Known and unchanged (also in the header before this round): two short bursts within 700 ms while the engine
+      accelerates at >= 30,000 RPM/s can trip E06 at about half the limit (5 of 10 runs at 30k RPM/s). Decide after the
+      verification whether this needs an order or only a line in the docs.
+   f. tests/host/rpm/mutate.sh now takes about an hour with two jobs (171 seeded defects); RPM_POLICY_ONLY=name,name
+      runs only the named policy tests.
 
 ## C. EGT
 1. `FAULT=UNCONFIRMED` when no sample is confirmed; E03 rules (three), E03 always purges with `EV:A03|EGT=ERR`.
@@ -72,6 +97,26 @@ history, no round or finding ids, no host names, no personal data.
 2. One-time real-browser check needed for the drop guard (cannot be covered by the headless harness); harness
    scenario s36 needs the full Chromium build.
 3. Log analysis masks network names, addresses and URLs before sending.
+
+- Second round of the dashboard (commit d44718f; to be re-checked against reverify-r2-web.md before it goes into the docs):
+  a. After connecting, while the ECU prints its start-up lines and before the first telemetry, the page shows
+     "ECU ĐANG KHỞI ĐỘNG (khoảng 5 s)" for at most 7 s instead of the link-lost banner; STOP keys work throughout;
+     a kept running / hot state is named in the banner; afterwards the usual rules apply.
+  b. Advanced command line: `ota confirm force` and `loadcfg` need a second submit within 5 s (same warning texts as the
+     buttons); `ota confirm` too while the hot-engine warning is on. Stop words are sent at once as before.
+  c. Assistant export / "copy for the assistant": Wi-Fi name and password are masked as a whole (also names with | = or
+     spaces); `set wifi off` stays readable.
+  d. Wi-Fi time-out chip is cleared by `WIFI: Disconnected` and by an ECU start. A two-step starter / pump action that
+     meets a busy ECU ends with the "ECU bận" message (check the telemetry, press again).
+  e. "Dùng máy chủ này" on a page opened from localhost / 127.x / ::1 shows a warning: the ECU cannot reach the
+     operator's loopback address (the URL is still sent).
+  f. Restart banner: after a USB flash / erase from the page or a confirmed OTA update, the matching restart within
+     3 min is named as "khởi động lại theo yêu cầu"; any other restart keeps the cause list and the power / noise advice.
+  g. Help text and tooltip for RNOISE=AMBIG (E06 uses the pair value: at 2 pulses/rev from the first occurrence, at
+     1 pulse/rev when double pulses persist).
+  h. Harness: 37 scenarios / 985 checks; the fake ECU follows the firmware for stops (purge above 80 C), heartbeat with
+     link time-out 0 (LINK=OFF), CONFIG_DATA format, VER 8.0. Known remaining differences of the fake: no EV:A03/A04
+     line on a trip, PEGT=ERR not simulated, the update window never expires.
 
 ## G. Server
 1. Admin token for upload and analysis, upload checks, rate limits; over-size uploads are answered 413 and the
