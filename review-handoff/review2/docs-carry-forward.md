@@ -203,3 +203,59 @@ K.3 Server (commit `9764ee5`, notes `X-server3-lead.md`): ten sentences of the a
    the current RPM module and dashboard; the server check now has 461 checks (1 more is skipped on a machine
    without IPv6). The docs writer does not edit `server.js`; the docs checker re-reads those sentences against the
    code and reports mismatches.
+
+## L. State after the last commits of 13/12 (newest: wins over K where they differ)
+
+L.1 RPM module, independent verification of `85a7fe9` (`reverify-r4-fw-rpm.md`; decision SPEC A22):
+   - `set ppr 2`: results identical in 40,000 differential runs against the previous header.
+   - `set ppr 1`, 60,000 differential runs: no real E06 lost; false E06 3718 -> 3546; E07 with the signal present:
+     163 removed, 36 new (31 of them in runs where the previous header never qualified because its reading was
+     locked at 2 x). E06 latency over 12,064 limit crossings: later in 61 (2 of them by more than 100 ms), earlier in
+     6, missing 0. Targeted family (a pair at idle, then an acceleration with pulse loss; 5760 runs): later 18 (10 by
+     more than 100 ms; worst 35 ms -> 1044 ms), earlier 8.
+   - The idle-noise numbers of K.1 were reproduced. The explanation given in K.1 for the 7 additional E07 runs of
+     the "doubling inside a noise burst" experiment was wrong: the first candidate after the gap is the real
+     accelerated train, which the ppr-1 rule refuses until the reference expires (2 s).
+   - Decision A22: the rule stays; its cost is documented (README, ppr-1 paragraph; header comment of `RpmV2.h`).
+L.2 RPM module, round 5 (commit `bcb1068`, notes `X-r5-fw-rpm.md`, decision SPEC A23): tests and comments only; the
+   header without comments is identical to `85a7fe9`, both firmware images keep their size. New pin P18ah (the
+   mutant "ppr-1 doubled train refreshes the reference time" is caught and no longer accepted); information rows
+   for known limits at ppr 1, measured on the previous header (`a2e18de`) and on the current code:
+   - P18ai: an evenly spaced 2 x train right after noise that outlasted the reference is read as VALID at twice the
+     true speed and the reading stays locked - 3 of 96 runs on both (over-read: E06 at about half the limit, E07
+     when qualified).
+   - P18aj: a pair for 1 s at idle, 1 s later +50k RPM/s to 1.1 x the limit, 10..30 % random pulse loss, 48 runs:
+     E06 more than 100 ms late 19 -> 21, more than 1 s late 6 -> 7 (worst 2045 ms on both), no E06 within about 2 s
+     3 -> 3. Without loss: 35..38 ms.
+   - P18ak: noise during an acceleration to 2.1 x, 180 runs: E07 114 -> 122; the E06 value of the rows that are not
+     VALID after the noise is never 0 and never below 0.919 x the true speed.
+   Lead measurement that separates the causes (current code, 32 runs per cell, `work-experiments-rpm-r5.zip`,
+   `lead_r5rpm/est_pair_vs_loss.txt`): pulse loss alone - E06 at most 63 / 126 / 126 / 409 ms late at 10 / 20 / 30 /
+   40 % loss, none missing; with the pair before - no E06 in 0 / 1 / 8 / 23 of 32 runs. The weak spot is a reading
+   that is not VALID when the loss sets in (re-acquisition needs 8 loss-free periods in a row). Operator rule in the
+   README: with fuel on and `SIG` other than `OK`, overspeed protection is not guaranteed.
+   Test numbers: rpm_tests 49 PASS / 0 FAIL / 1 INFO; policy_tests 101 PASS / 0 FAIL / 10 INFO. `mutate.sh` at
+   `85a7fe9` (lead, clean clone): 187 mutants, 173 killed, 14 accepted with a reason, 0 survived; since `bcb1068`
+   the mutant B06 is no longer on the accepted list (caught by P18ah). Complete run at the final code: in progress
+   when this section was written - see `README.md` of this directory for the result.
+L.3 Documentation (commits `54583d1`, `1ef4325`, `cb51cf5`): writer's notes `notes/D2.md`, checker's report
+   `review2/docs-check.md` (28 corrections in the documents). Code-side mismatches the checker reported, all low:
+   (1) assistant prompt, AMBIG sentence and (2) product name in comments / `.env.example` - fixed in `918bbd8`;
+   left as they are: (3) the firmware help text does not list some aliases (`cfg`, `set rpmcal`, `scan wifi`,
+   `check ota`, `set ota check|confirm|cancel|host`, `esccal off`, `set wifi disconnect`) and omits two thermal
+   conditions of the purge decision; (4) the loopback warning text of the dashboard does not name 0.0.0.0;
+   (5) the `VER=8.0` literal in the documents; (6) the Issues link of the root README.
+   Lead's own changes after the check: two step numbers in the checklist (P5, P11 point to step 11); the measured
+   ppr-1 limits and the operator rule in the README (not independently checked).
+L.4 Server (commit `918bbd8`, notes `X-server4-lead.md`): the AMBIG sentence of the assistant prompt follows the
+   code (a drop to 0.4..0.625 x is ambiguous at any rate; a rise to 1.6..2.5 x only above about 20,000 RPM/s), one
+   sentence for the ppr-1 limit; server check 463 checks.
+L.5 Final run of the check suites in a clean clone of `1ef4325` (the later commits change README text and hand-off
+   notes only): dashboard harness 1008 checks / 0 failed in 37 scenarios; server check 463 passed / 0 failed
+   (1 skipped: no IPv6 on the test machine); `tests/host/run.sh` 3 suites passed (EGT 30 tests; RPM 49 / 0 / 1 INFO
+   and 101 / 0 / 10 INFO; simulation 118/118 in both builds); firmware compile 1,229,200 bytes, bench build
+   1,282,416 bytes, 0 warnings in both. Logs: `work-experiments-rpm-r5.zip`, `lead_final/`.
+L.6 Open decisions for the owner (final report): keep or remove the ppr-1 rule (A22 a); a remedy for the late E06
+   with a reading that is not VALID plus pulse loss (A23 b); refusing energising commands while the stop-button pin
+   is LOW; the update path behind an authenticating proxy; version bump and merge; where the dashboard harness and
+   the server check should live if `review-handoff/` is removed.
