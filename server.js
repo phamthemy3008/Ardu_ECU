@@ -66,7 +66,7 @@ const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 's
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 'loopback'); // chỉ proxy trên cùng máy (cloudflared) được tin
+app.set('trust proxy', 'loopback'); // chỉ reverse proxy / tunnel chạy trên cùng máy được tin
 
 function sendError(res, status, error, extra) {
   res.status(status).json(extra ? { error, ...extra } : { error });
@@ -147,7 +147,7 @@ function isLoopback(addr) {
   return addr === '::1' || /^(::ffff:)?127\./.test(addr);
 }
 
-// Địa chỉ khách: CF-Connecting-IP chỉ được tin khi kết nối TCP đến từ loopback (cloudflared cùng máy).
+// Địa chỉ khách: CF-Connecting-IP chỉ được tin khi kết nối TCP đến từ loopback (reverse proxy / tunnel cùng máy).
 function clientAddr(req) {
   const peer = req.socket.remoteAddress || '';
   if (isLoopback(peer)) {
@@ -606,7 +606,7 @@ Sự kiện khác:
 Telemetry (dòng WEB_DATA):
 - RPM = giá trị đo đã qua kiểm tra tín hiệu. SIG = OK (hợp lệ) / STALE (giữ giá trị cũ tối đa 300 ms) / LOST (nhiễu hoặc mập mờ, không tin được) / NONE (không có tín hiệu). Khi SIG là LOST hoặc NONE, RPM=0 nghĩa là "không đo được", KHÔNG có nghĩa là trục đứng yên. RPM chỉ là bằng chứng trục quay khi SIG=OK và RNOISE khác UNTRUSTED.
 - FRPM = RPM hợp lệ đã làm mượt. RRPM = ước lượng thô từ tần số cạnh xung (chưa kiểm chứng, chỉ để chẩn đoán). REDGE = số cạnh thô mỗi giây. RQ = chất lượng tín hiệu 0..100.
-- RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL / AMBIG / UNTRUSTED. AMBIG = chuỗi xung mập mờ (vd. thêm một xung mỗi chu kỳ, hai xung không cách đều mỗi vòng, hoặc giá trị nhảy xuống khoảng một nửa / nhảy lên khoảng gấp đôi nhanh hơn mức trục tăng tốc được): báo SIG=LOST, RPM=0, không bao giờ thành hợp lệ khi còn mập mờ, nhưng E06 vẫn tính trên giá trị ứng viên (ppr 2: giá trị cặp xung ngay từ lần xuất hiện đầu). Khi xung đôi đã được xác lập, số đo khoảng gấp đôi giá trị hợp lệ trước đó cũng không được coi là hợp lệ. Mập mờ kéo dài > 1,5 s lúc đang cấp nhiên liệu (động cơ đã đạt chuẩn) thành E07. UNTRUSTED = SIG=OK, có giá trị nhưng chưa đáng tin: không tính là trục quay, không làm động cơ đạt chuẩn cho E07, nhưng E06 vẫn tính.
+- RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL / AMBIG / UNTRUSTED. AMBIG = chuỗi xung mập mờ (vd. thêm một xung mỗi chu kỳ, hai xung không cách đều mỗi vòng, giá trị nhảy xuống còn khoảng 0,4..0,625 lần giá trị hợp lệ gần nhất (bất kể nhanh hay chậm), hoặc nhảy lên 1,6..2,5 lần nhanh hơn khoảng 20 000 RPM/s): báo SIG=LOST, RPM=0, không bao giờ thành hợp lệ khi còn mập mờ, nhưng E06 vẫn tính trên giá trị ứng viên (ppr 2: giá trị cặp xung ngay từ lần xuất hiện đầu). Khi xung đôi đã được xác lập, số đo khoảng gấp đôi giá trị hợp lệ trước đó cũng không được coi là hợp lệ. Với ppr 1, giá trị ứng viên khoảng gấp đôi (1,8..2,2 lần) giá trị hợp lệ gần nhất luôn bị coi là xung thừa chứ không phải tăng tốc: ngay sau một đợt nhiễu hoặc mất xung, một lần tăng tốc thật cỡ đó chỉ được tin khi giá trị tham chiếu cũ hết hạn (khoảng 2 s) — trong lúc đó số đo không hợp lệ (có thể dẫn tới E07), và nếu còn mất xung ngẫu nhiên thì E06 có thể trễ tới khoảng 1 s. Mập mờ kéo dài > 1,5 s lúc đang cấp nhiên liệu (động cơ đã đạt chuẩn) thành E07. UNTRUSTED = SIG=OK, có giá trị nhưng chưa đáng tin: không tính là trục quay, không làm động cơ đạt chuẩn cho E07, nhưng E06 vẫn tính.
 - Firmware chỉ báo RPM đo được: không thay bằng mô hình theo PWM bơm, không có bảng học PWM→RPM (ALEARN=0/0 chỉ để tương thích), không kẹp RPM vào một trần.
 - EGT = nhiệt độ khí xả; mỗi khung MAX31855 được kiểm tra (bit lỗi, bit dự trữ, dải hợp lý) và lọc trung vị 3 mẫu để loại gai đơn lẻ; sau khoảng mất dữ liệu > 600 ms, 2 khung khớp nhau cho giá trị tạm thời, khung thứ 3 xác nhận. EGT=ERR(..) nghĩa là không hợp lệ.
 - dEGT = độ dốc bình phương tối thiểu trên tối đa 5 mẫu đã xác nhận trong 1 s (0.0 khi chưa tính được). PEGT = EGT + 3 × dEGT khi có độ dốc, bằng EGT khi chưa tính được độ dốc (PEGT=- khi EGT không hợp lệ).
