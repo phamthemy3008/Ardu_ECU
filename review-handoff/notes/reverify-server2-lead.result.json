@@ -1,0 +1,78 @@
+{
+ "summary": "I checked SV-1 to SV-6 against the code at d44718f, and all six are fixed. None of the added or changed prompt sentences is wrong. Two can be misread: \"từ lúc bật nguồn\" should cover any boot, and the ACK wording at l.14 should mention LIVE=0. On a clean export of d44718f, `check.sh --slow` gave 446 passed, 0 failed. Mutation checks:\n- All 12 new prompt assertions fail when the old prompt text is put back.\n- The HTTP/1.1 assertion fails when the file is streamed without Content-Length (`got [ [chunked]]`).\n- The second memory measurement catches a real leak: the first growth was 111 MB, which ran the branch, and the second was 107 MB, so the check failed. On the clean server the forced branch passes (1.6 MB).\nThe newer RPM round (a2e18de) and dashboard round (d44718f) have left parts of the prompt incomplete. The corrected sentences are in the report:\n- E06 at ppr 2: two over-limit pair values within 1.5 s trip it, and an extra-pulse burst above half the limit can trip it.\n- The AMBIG step cases are not described.\n- E07 can come from an ambiguous signal while pulses still arrive.\n- The prompt does not say why ppr 2 is the unsafe direction.\n- Typed `ota confirm force` and `loadcfg` need a second submit, and the update confirm button needs one while the hot warning is on.\n- RST=SW and EXT, the restart banner naming a requested restart, and the 7 s 'ECU ĐANG KHỞI ĐỘNG' banner are missing.\nOne old test hole is now also on R3: if the flood server dies, its RSS reads empty, the growth becomes negative, and the memory check passes. Report: SCR/fix/review2/reverify-server2-lead.md",
+ "items": [
+  {
+   "id": "SV-1",
+   "verdict": "FIXED",
+   "reasoning": "Firmware: supBtnLow starts at -1 and only counts after one HIGH sample (supervisorTick l.1890). initButtonState() at the end of setup sets btnStable from the pin with btnHoldDone=true. So a button that is LOW from boot gives no cut, no report and no 3 s hold until released, as the new sentence says. The 'held LOW after a press keeps cutting, one report per cut' sentence matches buttonSupervisorCut(). Both new has-assertions FAIL against the old prompt (run2). Nit: it applies from any boot, not only power-on."
+  },
+  {
+   "id": "SV-2",
+   "verdict": "FIXED",
+   "reasoning": "The fuel-advice rule now names SIG≠OK and SIG=OK with RNOISE=UNTRUSTED. This matches the prompt's own definition of proof of rotation and RpmV2's trust rules. The assertion fails when the rule is reverted."
+  },
+  {
+   "id": "SV-3",
+   "verdict": "FIXED",
+   "reasoning": "emergencyStop: purge = thermal || (running && cause not CMD/BUTTON). After a cool operator stop, startTargetUs is kept, so LIVE=1 (engineLive includes the starter) and PURGE=0. The 'Tắt Đề' button exists (index.html l.1062, sends 'starter off', which latch and hold never refuse). The ACK button is disabled unless !tele.live (updateTripBanner/sendAck). All three assertions fail when reverted."
+  },
+  {
+   "id": "SV-4",
+   "verdict": "FIXED",
+   "reasoning": "Stop list = STOP_CMDS (l.412). E05 only when fuelOn()||ignCmd (supervisorTick). ADV_BLOCKED regex blocks pump/valve/ign/starter (except 'off') and coolstop, and lets esccal start pass. Firmware esccal start: refuseEnergise+refuseLive, both ESCs 2000 µs for 5 s, valves closed. NO_URL comes from otaPrecheck and the confirm branch before NO_WIFI. The automatic check prints only 'HTTP OTA: no OTA URL set - automatic check skipped.'. Tokens: HTTP_%d, HTTP_404/403, HTTP_CODE. Each assertion fails when its statement is reverted."
+  },
+  {
+   "id": "SV-5",
+   "verdict": "FIXED",
+   "reasoning": "Mutant server.js streams the firmware (res.write+end, no Content-Length). The new assertion fails: 'got [ [chunked]] want [1207952 []]'. The HTTP/1.1 -> 200 assertion still passes, so only the framing is judged. The removed HTTP/1.0 'no chunked' assertion could not fail. Content-Length over HTTP/1.0 is still asserted."
+  },
+  {
+   "id": "SV-6",
+   "verdict": "FIXED",
+   "reasoning": "The second measurement re-measures the next 30,900 keys with the same 40 MB bound. Real growth is linear in keys, so it cannot be hidden. Forced with a leaking mutant (2 KB per key, no bound, no sweep): first 111,368 kB, branch ran, second 107,568 kB -> FAIL. Forced on the clean server (copy of the script with the first threshold disabled): second 1,616 kB -> PASS. The branch runs correctly and gives no false failure. Remaining old hole: a dead server reads as an empty RSS (new defect N9)."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "AI_SYSTEM_PROMPT l.20 (ERR:E06 paragraph)",
+   "title": "E06 description is incomplete after the third RPM round (ppr 2 pair rules)",
+   "evidence": "RpmV2.h at a2e18de: at ppr 2 the pair value counts from its first occurrence (occV = cand; window path and fast path from 85 %). Two over-limit pair values within LOSS_MS = 1.5 s trip E06 even when not consecutive (osPair_ block). The header says a burst of one extra pulse per period above half the limit can trip E06 at ppr 2. The prompt says only '2 lần đánh giá 100 ms liên tiếp' and '(nhất là với ppr 1)', so the assistant may call a valid ppr-2 E06 impossible or spurious.",
+   "suggested_fix": "Replace with: '... giá trị > maxrpm trên 2 lần đánh giá 100 ms liên tiếp, hoặc đường cắt nhanh khi đã ≥ 85 % giới hạn; với ppr 2, giá trị cặp xung (RNOISE=AMBIG) được tính ngay từ lần xuất hiện đầu, và hai giá trị cặp xung vượt giới hạn trong vòng 1,5 s (không cần liên tiếp) cũng gây E06. ... có thể cắt khi tốc độ thật chỉ khoảng một nửa giới hạn: với ppr 1 khi có hai xung mỗi vòng / xung đôi kéo dài, với ppr 2 khi một đợt nhiễu thêm một xung mỗi chu kỳ (dài hơn khoảng 20 ms) lúc tốc độ trên nửa giới hạn.'"
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "AI_SYSTEM_PROMPT l.21 (E07), l.41 (AMBIG), l.56 (set ppr)",
+   "title": "AMBIG/E07/ppr text misses the step cases, the 'pair established -> ~2x never VALID' rule and the ppr-2 under-read",
+   "evidence": "RpmV2.h: 0.4..0.625x and fast 1.6..2.5x steps are AMBIG (SH_STEP). While a pair is established, a reading 1.6..2.5x the kept reference is not VALID. LOST_NOISY (including AMBIG) counts toward E07 loss while pulses continue. The header says ppr 2 under-reads (an evenly spaced single train reads half the true speed). The prompt lists only the extra-pulse and uneven-pair examples. It does not say that E07 with continuing pulses can come from an ambiguous signal, or why ppr 2 is the unsafe direction.",
+   "suggested_fix": "l.41: 'AMBIG = ... (vd. thêm một xung mỗi chu kỳ, hai xung không cách đều mỗi vòng, hoặc giá trị nhảy khoảng ×2 / ×½ so với giá trị vừa đo nhanh hơn mức trục làm được) ... E06 vẫn tính trên giá trị ứng viên (ppr 2: giá trị cặp xung ngay từ lần đầu)'. l.21 add: 'E07 khi xung vẫn còn (RNOISE=AMBIG / NOISY): có thể do tín hiệu RPM mập mờ chứ không chắc là tắt máy - vẫn coi là dừng thật, kiểm tra mạch RPM, không khuyên đổi ppr để tránh E07.' l.56: 'ppr 2 khi thực tế chỉ có một xung mỗi vòng đọc một nửa tốc độ thật, E06 chỉ cắt ở khoảng gấp đôi giới hạn'."
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "AI_SYSTEM_PROMPT l.33, l.48, l.54, l.55",
+   "title": "Prompt does not describe the second dashboard round: second submit for typed update/config commands, the confirm button, RST=SW / requested-restart banner, 'ECU đang khởi động' banner",
+   "evidence": "index.html at d44718f, submitAdvCmd: 'ota confirm force' and 'loadcfg' need a second submit within 5 s, and 'ota confirm' does too while hotWarnOn. confirmOtaCmd (button '✅ Cập Nhật Firmware Ngay') needs a second click while hot. The page offers 'ota confirm force' after an EGT_INVALID refusal. handleBoot/showAbnormalBoot name a requested restart (usb: POWERON/EXT, ota: SW) as the cause, and that text is logged to the console that is sent to the assistant. showBooting shows 'ECU ĐANG KHỞI ĐỘNG' for up to 7 s. The prompt explains no RST=SW/EXT and none of these steps.",
+   "suggested_fix": "l.48 add: 'Xác nhận bằng nút \"✅ Cập Nhật Firmware Ngay\" (khi cảnh báo máy còn nóng đang hiện, trang yêu cầu bấm lần hai); ECU tắt mọi đầu ra, tải, kiểm tra rồi khởi động lại (EV:BOOT|RST=SW).' l.54 add: 'ota confirm force và loadcfg gõ ở ô này phải gửi lại lần hai trong 5 s (ota confirm cũng vậy khi cảnh báo máy còn nóng đang hiện).' l.33 add: 'RST=SW sau khi cập nhật OTA được xác nhận, hoặc RST=POWERON / EXT ngay sau khi nạp / xóa flash qua USB, là khởi động lại theo yêu cầu; băng khởi động lại của dashboard ghi \"Nguyên nhân: khởi động lại theo yêu cầu (...)\". Sau khi kết nối dashboard có thể hiện \"ECU ĐANG KHỞI ĐỘNG\" tới 7 s (nút DỪNG vẫn gửi lệnh).'"
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/server/check.sh",
+   "lines": "493-502",
+   "title": "Memory-bound assertion passes when the flood server has died (empty RSS -> negative growth); now also for R3",
+   "evidence": "rss() prints nothing for a dead PID. $((R2 - R1)) and the new $((R3 - R2)) then evaluate to -R1 / -R2 (shell: R3=\"\"; R2=150000; echo $((R3-R2)) -> -150000), and 'memory bounded' PASSes. Server N is not probed again after the measurement, so a crash or an out-of-memory kill during the floods goes unnoticed. This existed for R2 before this round; the new branch adds it for R3.",
+   "suggested_fix": "After R2/R3 are read, assert they are non-empty (e.g. `[ -n \"$R2\" ] || bad \"server N gone\"`, same for R3), or add `eq \"after the floods: server N still answers\" \"$(probe $PN 198.51.100.81 /api/health)\" 200`."
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "AI_SYSTEM_PROMPT l.14 and l.29",
+   "title": "Two wordings that can mislead: button 'LOW from power-on' (any boot applies) and ACK 'lúc nhiên liệu đã tắt' (the button needs LIVE=0)",
+   "evidence": "supBtnLow = -1 static init and initButtonState() run at every boot, including reset by EN/DTR, RST=SW after an update, and WDT. The firmware refuses `ack` only while fuelOn, but the dashboard ACK button is disabled while LIVE=1 (for example while the starter keeps running after a cool operator stop). l.52 says this, l.14 does not.",
+   "suggested_fix": "l.29: 'nút đã ở mức LOW ngay từ lúc ECU khởi động (bật nguồn hoặc khởi động lại) thì KHÔNG được coi là nhấn ...'. l.14: '... gửi \"ack\" (nút ✅ ACK, chỉ bấm được khi LIVE=0; firmware từ chối ack khi nhiên liệu còn bật).'"
+  }
+ ],
+ "suites": "Server check `review-handoff/server/check.sh --slow` on a clean export of d44718f (run alone, nice 10): 446 passed, 0 failed (1 SKIP: IPv6 dual-stack), 65 s; this is run1-clean-slow.log. Targeted runs without --slow: the mutant tree run (old prompt, streamed firmware, leaking limiter) gave 425 passed / 20 failed, and every failure was expected from my mutations. The forced second-measurement run on the clean tree (copy of the script) gave 445 passed / 0 failed. Logs are in SCR/fix/review2/work/reverify-server2-lead/. Firmware compile, tests/host/run.sh and the dashboard harness were NOT run: the lead ordered a text-only verification, and this change touches no code outside the prompt text and the check script."
+}

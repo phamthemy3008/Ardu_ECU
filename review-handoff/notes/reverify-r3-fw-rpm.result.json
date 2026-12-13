@@ -1,0 +1,108 @@
+{
+ "summary": "I verified a2e18de independently in exports only. The repository was not touched: no git writes, no version bump.\n\n**Suites**\n- The full host suite passes 3/3.\n- Both CI compiles succeed with 0 warnings.\n- The engineer's claims check out exactly: the grids are byte-identical, fz10 and the nb table match, and the 33 old-only nb cases match.\n\n**Lead's surviving mutants**\n- L3 and L13 are both NOT equivalent; I proved each with a concrete signal.\n  - L3: after a pair-then-even episode the reading drops to VALID at 0.48 x truth and E06 never trips (truth reaches 1.32 L). r3 trips at 1.011 L.\n  - L13: at ppr 1 the doubled-train fail-safe E06 is lost; r3 trips at +0.04 s.\n- Both are killed by new pins I wrote, PIN3 and PIN13. Both pins pass on r3, b0bfdd4 and ed96678.\n\n**R3-1**\n- It works above about 38.7k RPM.\n- At idle (0.20..0.25 L) the order's own noise lead-in pattern still locks the reading and gives E07 in 420/480 runs at ppr 1 and 422/480 at ppr 2. This is pre-existing and equal on b0bfdd4, but p2 has only 1/960 here, and acceptance (b) is not met at these speeds.\n- At ppr 1 the cap is not needed. A ppr-1-only age-independent band (N16) clears the idle band with no measured E06 cost; only P18u (which pins the cap) fails.\n\n**R3-2**\n- Correct.\n- I measured the accepted false-E06 exposure: about 1-3 trips per minute at ppr 2 above L/2, for one 10-80 ms stable-phase burst every 5 s. b0bfdd4 gives 0.2-1.25 and ed96678 2.4-5.8.\n- Random EMI glitch groups cause 0 trips in every version.\n- The occV arming adds a rare false E06 below L/2 under dense burst noise (+4 runs in 480).\n\n**R3-3**\n- It removes VALID at 2 x, as ordered.\n- New outcome D-1: E06 is lost where b0bfdd4 tripped (0/50 vs 50/50). This is the rule-4 release class, newly reachable.\n- New outcome D-3: a permanent LOST / E07 on a pair followed by an evenly spaced train (120/120 vs 0/120).\n- Both need a second pulse whose phase moves, so realism is low.\n- My candidate fix N5 removes D-1 but fails acceptance (b): E07 in 474/480 short noise episodes. That makes it a lead decision.\n\n**Tests**\n- Repository tests do not pin L3, L13, N1, N3, N5, or the idle speeds of P18m.\n- The accepted mutants M06, M12, M14, M16 and K25 are correctly reasoned, and the P18b/P18j changes are exactly as stated.\n\n**Files**\n- Report: SCR/fix/review2/reverify-r3-fw-rpm.md\n- Notes: SCR/fix/notes/reverify-r3-fw-rpm.notes.md\n- Experiments: SCR/fix/review2/work/reverify-r3-fw-rpm/",
+ "items": [
+  {
+   "id": "R3-1",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "What works:\n- The capped age (PAIR_AGE_MS 250 ms for 1.8..2.2 x), the band widened to 4 x and the ppr-1 keep branch work above about 38.7k RPM.\n- Noise lead-in at 0.30..0.66 L gives E07 0 in 1200 runs.\n- The ppr-1 mid-zone E07 drops from 1653 to 0 on my grid.\n\nWhat does not:\n- Below 37.5k (150k RPM/s x 0.25 s) a doubling is still a reachable step. That is the idle band.\n- With the order's own pattern (P18m style: 200/300/500 ms random phase, then 100 ms at 35 %, 40 offsets) at 0.20..0.25 L:\n  - r3: E07 in 420/480 runs at ppr 1 and 422/480 at ppr 2\n  - b0bfdd4: 424 and 423\n  - ed96678: 439 and 465\n  - p2: 0 and 1\n- Trace (ppr 1, 0.23 L): the reference ages during the noise. The 2 x pair is then judged reachable under the 250 ms cap and extends the reference to 2 x. The clean train afterwards reads as STEP x 2, which extends the reference again, a lock-in that ends only with E07 1.5 s later.\n\nAgainst the order:\n- R3-1 allowed a better criterion only if it beats p2. It does not at idle.\n- The engineer's docs line mentions the 38.7k limit but not that the result is E07.\n- The cap was justified by the ppr-2 nb cases. At ppr 1, the age-independent band (N16) gives:\n  - idle E07 0/840\n  - fz10, v1/v5/v7/v9e and the official noise grid byte-identical to r3\n  - only P18u failing, because it pins the cap\n  - E07 499 vs 492 of 720 runs with a real acceleration across a noise gap\n\nCost of the cap as implemented: about 88 % false E07 after a short noise lead-in at idle, at both ppr settings."
+  },
+  {
+   "id": "R3-2",
+   "verdict": "FIXED",
+   "reasoning": "What is checked:\n- a-d are implemented as ordered.\n- The ppr-1 path is unchanged (grids byte-identical, ppr-1 E06 never higher on any grid).\n- The memory osPair_ uses unsigned age arithmetic, so it is wrap-safe. It is cleared on fuel off, by clearTrips() and by reset().\n- K25: 'ack' is refused while fuel is on.\n- L12 and L15 are killed (P18e, P18p); N9, N11 and N12 are killed.\n- N10 and N13 survive, but only in the fail-safe direction (they can only add E06).\n\nAccepted consequence, measured with my generator (stable-phase bursts 10-80 ms, Poisson rate lambda, 60 s runs). At ppr 2 above L/2:\n- lambda 0.2/s: r3 0.94-3.3 E06/min; b0bfdd4 0.2-1.25; ed96678 2.4-5.8\n- lambda 1/s: r3 9.5-28; b0bfdd4 3.7-6.0; ed96678 20-39\n- It never exceeds ed96678.\n- EMI glitch groups (1/3/5 pulses of 30 us, lambda 3 and 10 per s): 0 trips on all versions.\n\nOne side effect (D-4, LOW): the occV fast-path arming adds a rare false E06 below L/2 under dense burst noise (+4 of 480 runs; reproducible case in the defect list)."
+  },
+  {
+   "id": "R3-3",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The ordered effect holds: the wv grid has 0 VALID >= 1.5 x rows (b0bfdd4: 12,864), with E06 320 and E07 960 (b0bfdd4: 320 / 976).\n\nNew outcome D-1:\n- Pair 0.2-0.3 s, then evenly spaced real B, with the occurrence span < 800 ms; B then vanishes and the engine accelerates over L.\n- r3: E06 in 0/50 runs, and VALID at 0.5 x while the truth reaches 1.32 L.\n- b0bfdd4 and ed96678: E06 in 50/50 runs at about 1.011 L.\n- Cause: R3-3 keeps the A-only under-read as keptV_, so rule 4 releases to it. b0bfdd4 re-anchored on the even train instead.\n- This is formally the accepted rule-4 release class, newly reachable.\n\nNew outcome D-3:\n- A pair, then an evenly spaced train for ever: E07 120/120 on r3 vs 0/120 on b0bfdd4.\n- The reading stays LOST for ever because each R3-3 evaluation refreshes both the hold and the reference.\n\nBoth outcomes need the second pulse's phase to move, so realism is low.\n\nMy candidate N5 (an R3-3 occurrence makes the episode a fact):\n- Fixes D-1: l3 grid E06 160/160 and wrong VALID 0. wv, mid, noise and nb are identical to r3.\n- Breaks acceptance (b): a short pair plus mid-period train at 45-70k gives E07 474/480 (r3 0/480).\n- So it is a lead decision.\n\nMutant N1 (R3-3 without ambig) survives the repository suite and is non-equivalent: VALID >= 1.5 x after a 3 s train. Only E07 at 1.5 s limits it to display."
+  },
+  {
+   "id": "R3-4",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "What is correct:\n- The accepted reasons for M06, M12, M14, M16 and K25 hold. I checked each against the code (and the sketch's 'ack' refusal for K25).\n- The P18b/P18j changes are exactly as stated (E06 only, ppr 2 only, above 0.5 L only, within the burst window; share caps 0/0/5/30/60 %). Nothing else was loosened.\n\nWhat is missing:\n- The lead's L3 and L13 survive the repository suite, and both are non-equivalent with proven protection loss.\n- My N3 is killed only by my PIN3. N1 and N5 survive and are non-equivalent.\n- P18m does not cover the idle speeds 0.20..0.25 L, where r3 fails at about 88 %.\n\nPins I wrote:\n- PIN3: FAIL on L3 and N3, PASS on r3, b0bfdd4 and ed96678.\n- PIN13: FAIL on L13, PASS on r3, b0bfdd4 and ed96678."
+  },
+  {
+   "id": "a",
+   "verdict": "FIXED",
+   "reasoning": "My own structured-burst grid (10-80 ms, 34 offsets, 49,300 runs per header in total) supports the claim:\n- Outside phases 0.46..0.54, at ppr 1 (all speeds) and at ppr 2 below L/2: 0 E06, 0 E07, 0 wrong VALID.\n- ppr 2 above L/2 outside the mid zone: E06 768 (accepted), E07 0, wrong VALID 0.\n- E06 shares per burst length match the engineer's table: 10/20 ms 0 %, 30 ms 2 %, 50 ms 18 %, 80 ms 40 %; always at or below ed96678.\n- In the mid zone at ppr 2 there are 27 + 19 E07, the same as b0bfdd4 and documented.\n- ppr-1 mid-zone E07 drops from 1653 to 0."
+  },
+  {
+   "id": "b",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "Met where the engineer tested: 0.30/0.40/0.49/0.55/0.66 L, 1200 runs, E07 0.\n\nNot met at 0.20..0.25 L (30.4k-38k RPM), which is below L/2 and therefore inside the order's domain, and is the typical idle:\n- r3: E07 842/960 (ppr 1 and 2)\n- p2: 1/960\n- b0bfdd4: 847/960\n\nThe cause is the 250 ms age cap (see R3-1). At ppr 1 it is fixable without a measured E06 cost (N16). At ppr 2 the cap conflicts with (e): p2 loses 5 nb cases. The lead needs these numbers to decide."
+  },
+  {
+   "id": "c",
+   "verdict": "FIXED",
+   "reasoning": "I take the lead's harness numbers as given.\n\nCode check of the memory:\n- A second over-limit pair value within LOSS_MS trips E06 even across a hypothesis expiry.\n- It is wrap-safe (unsigned subtraction).\n- It is cleared by fuel off, clearTrips() and reset().\n- L14 and N14 are equivalent because the trip latches.\n- N9 (first occurrence not fed to the memory) is killed by P18n and P18o."
+  },
+  {
+   "id": "d",
+   "verdict": "FIXED",
+   "reasoning": "- I take the lead's numbers for blind mode 3 as given.\n- acc2 (pre-existing) is reproduced: r3 equals b0bfdd4 in all 12 configurations (30k RPM/s: E06 5/10; 50k: E06 5, E07 5/2).\n- ed96678 is worse, with E06 6/10 and E07 6/10 at every rate, 20k included.\n- This is a realistic acceleration, so a docs line (already in open_issues) is the right response."
+  },
+  {
+   "id": "e",
+   "verdict": "FIXED",
+   "reasoning": "I reproduced the nb table (E06 / at <= 1.05 L / VALID < 0.75 x after B / VALID < 0.75 x with truth > L):\n- r3: 692 / 455 / 269 / 222\n- b0bfdd4: 688 / 455 / 269 / 222\n- ed96678: 722 / 485 / 231 / 188\n\nAgainst b0bfdd4: 0 cases lose E06 and 0 trip later. The 33 cases that trip on ed96678 and never on r3 (none of them trip on b0bfdd4 either) match the engineer's list exactly."
+  },
+  {
+   "id": "f",
+   "verdict": "FIXED",
+   "reasoning": "- wv grid (64 cases x 20 runs): 0 VALID >= 1.5 x rows.\n- b0bfdd4 has 12,864 such rows across all 64 cases.\n- E06 320 and E07 960 on r3, vs 320 and 976 on b0bfdd4."
+  },
+  {
+   "id": "g",
+   "verdict": "FIXED",
+   "reasoning": "- v1/v5/v7/v9e are byte-identical to b0bfdd4.\n- fz10 r3 vs b0bfdd4 matches the engineer exactly:\n  - 0 missing where the truth reaches L\n  - 3 later: (2,167), (4,10), (7,201), all false ppr-1 trips on b0bfdd4 that now trip at about 1.01 L\n  - 2 new trips at 1.185 L and 1.280 L\n- fz10 vs ed96678: 0 missing where the truth reaches L.\n- Host run.sh: rpm 49/0/1, policy 92/0/4, plus my 2 pins, which pass."
+  },
+  {
+   "id": "h",
+   "verdict": "FIXED",
+   "reasoning": "- I took mutate.sh as given from the lead's run (fact a) and did not rerun it, as instructed.\n- My own mutants found survivors outside the ACCEPTED list: the lead's L3 and L13, and my N1, N3 and N5. They are reported under R3-4 and in the test-gap defect."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "106, 640-648 (contradicts, PAIR_AGE_MS); tests/host/rpm/policy_tests.cpp 1722 (P18m speeds)",
+   "title": "Idle noise lead-in still locks the reading and trips E07 below about 0.26 L (R3-1 cap; acceptance (b) not met)",
+   "evidence": "Pattern: rb NOISEMS 200/300/500 + 100 ms regular extra pulse at 35 %, 40 offsets, at 0.20..0.25 L (30.4k-38k RPM).\n\nE07 runs (ppr 1 / ppr 2, out of 480 each):\n- r3: 420 / 422\n- b0bfdd4: 424 / 423\n- ed96678: 439 / 465\n- p2: 0 / 1\n- From 0.26 L up, r3 is clean.\n\nTrace (r3, ppr 1, 0.23 L):\n- The reference ages to 400 ms during the noise.\n- The 2 x pair is judged reachable under the 250 ms cap (allowed rise 37.5k) and extends the reference to 2 x.\n- The clean train then reads as STEP x 2 and extends it again: permanent lock-in, E07 at +1.5 s.\n\nThe same happens with an evenly spaced doubling at 50 % phase: r3 403/480.\n\nPre-existing, but the order required beating p2. P18m only tests 0.30..0.66 L.\n\nCandidate N16 (age-independent 1.8..2.2 x band at ppr 1 only):\n- idle E07 0/840\n- fz10, v-grids and the official noise grid byte-identical to r3\n- only P18u fails",
+   "suggested_fix": "At ppr 1, make 1.8..2.2 x a contradiction regardless of age:\n`return k >= 1.6f && k <= 4.0f && ((ppr_ == 1u && k >= 1.8f && k <= 2.2f) || !plausibleStep(...capped age...));`\n\nThen update P18u ('aged 40k 1.85 x' becomes an occurrence) and add 0.20 / 0.23 / 0.25 L to P18m.\n\nAt ppr 2, give the lead the trade-off: p2 loses 5 nb E06 cases, while the cap gives idle E07 in 422/480. Alternatively, find a criterion that separates an A-only under-read reference from a VALID reference before deciding."
+  },
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "757-763 (R3-3 branch and rule-4 release)",
+   "title": "R3-3 plus rule-4 release: E06 lost after a pair-then-even episode shorter than PAIR_FACT_MS where b0bfdd4 trips",
+   "evidence": "Signal: exp/l3.cpp, ppr 2, WA=WB=0.20, FROM_END=1. A alone (VALID at 0.5 x); B at 40 % for D1 0.2-0.3 s, then at 50 % for D2 0.4-0.6 s (span < 800 ms), then gone. The truth climbs at +50k RPM/s to 1.32 L. S1 0.6 / 0.8 L, 10 offsets.\n\nResults:\n- r3: E06 0/50, and VALID <= 0.75 x in 50/50 runs while the truth is above L.\n- b0bfdd4 and ed96678: E06 50/50 at about 1.011 L.\n\nCause: R3-3 turns the even train into occurrences and keeps keptV_, the A-only under-read. When B vanishes, STEP x 2 holds 700 ms, then the release gives VALID 0.5 x. b0bfdd4 had re-anchored on the even train.\n\nThis is formally the rule-4 release class the lead accepted, newly reachable through R3-3. Realism is low: it needs one magnet invisible (E06 is blind in that state in every version) and a second pulse whose phase moves.\n\nCandidate N5 (R3-3 makes the episode a fact):\n- fixes it: E06 160/160, wrong VALID 0\n- wv, mid, noise and nb identical to r3\n- but a short pair plus mid-period train at 45-70k ppr 2 then gives E07 in 474/480 runs (r3 0/480), which violates acceptance (b)",
+   "suggested_fix": "This is a lead decision with numbers.\n- Either accept it and document it under the ppr-2 one-magnet limitation, or adopt N5 (`pairSinceMs_ = nowMs - PAIR_FACT_MS` in the R3-3 branch) and accept its (b) cost.\n- In both cases add the pin: PIN3 with the even phase 0.4 s, which fails on r3 and passes on b0bfdd4 and ed96678."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "757-758 (R3-3 branch)",
+   "title": "Pair followed by an evenly spaced train gives permanent LOST and a false E07 on a healthy engine",
+   "evidence": "Signal: l3 S1 5.0 0.40|0.44 0.2|0.4 -1 99 0 S1 10 (ppr 2, B real, pair for 200/400 ms then evenly spaced for ever), at S1 0.45 / 0.6 / 0.8 L.\n\nResults:\n- r3: E07 120/120\n- N5: E07 120/120\n- b0bfdd4: 0/120 (VALID at the truth)\n\nCause: pairHyp_ stays at 2. Each R3-3 evaluation refreshes pairOccMs_ and extends the reference, so neither the hypothesis nor the reference ever ends. E06 still works, because the ambiguous value equals the truth.\n\nRealism is low: it needs B's apparent phase to move from 40 % to 50 %.",
+   "suggested_fix": "Document it, or bound R3-3. For example, after continuous R3-3 occurrences longer than about 1 s with no pair candidate, drop the hypothesis and re-acquire. The bound costs against (f), so it is a lead decision."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "751, 824 (occV fast-path arming)",
+   "title": "First-occurrence fast-path arming adds a rare false E06 below L/2 under dense burst noise",
+   "evidence": "Signal: ex2 B 2 0.45 0 0 10 1 1 30 60 60 10 80, run k 6, a healthy engine at 68.4k (0.45 L).\n- r3: E06 at 37.85 s, 225,564 RPM (3.3 x truth).\n- r3 without the occV line: no trip.\n- b0bfdd4: no trip.\n\nCause: a noise occurrence with a pair value >= 0.85 L at a truth of 0.45 L arms the fast path, and the neighbour sums over-read.\n\nRate over 0.35..0.49 L, model B, 40 runs x 60 s per cell:\n- r3: 114 runs with E06 (0.28 per minute)\n- without the occV line: 110\n- b0bfdd4: 110\n\nSo +4 runs, about +0.01 per minute. Priority 2 is violated only under dense noise.",
+   "suggested_fix": "Arm from occV only while the fast-path neighbour sum stays within about 1.3 x of occV, or document the rate."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/policy_tests.cpp",
+   "lines": "1722 (P18m), 1852 (P18r), 1929 (P18u); new pins",
+   "title": "Mutants with proven behaviour differences survive the repository suite",
+   "evidence": "Survivors and what they do:\n- L3: E06 lost after pair-then-even; VALID 0.48 x.\n- L13: ppr-1 doubled-train E06 lost.\n- N1: VALID >= 1.5 x after a 3 s mid-period train.\n- N3: R3-3 restarts the fact span.\n- N5: E07 474/480 in short noise.\n- Idle speeds are missing from P18m.\n\nPins I wrote in the verifier work dir (pin/pins.inc):\n- PIN3: FAIL on L3 and N3, PASS on r3, b0bfdd4 and ed96678.\n- PIN13: FAIL on L13, PASS on r3, b0bfdd4 and ed96678.",
+   "suggested_fix": "Add to the repository suite:\n- PIN3 (ppr 2, pair 0.2 s at 40 %, even 0.8 s, then gone, +50k RPM/s; assert E06 at 0.99..1.05 L and no VALID <= 0.75 x)\n- PIN13 (ppr 1, 0.6 L, mid-period 16 % extra pulse for 1 s; assert E06 within 0.2 s)\n- P18r variant with D2 = 3 s\n- a short pair plus mid-period test below L/2 asserting no E07 (kills N5)\n- 0.20 / 0.23 / 0.25 L in P18m, which fails on r3 until the idle E07 defect is fixed"
+  }
+ ],
+ "suites": "Host suite, full export of a2e18de (tests/host/run.sh, nice, 2 CPUs): 3/3 suites, 82 s.\n- egt replay: PASS\n- rpm_tests: 49 PASS / 0 FAIL / 1 INFO\n- policy: 92 / 0 / 4 INFO\n- sim: 118/118 default and 118/118 bench\n- A partial export without LogFileFromSD fails the egt replay; this is an export artefact.\n\nCI-toolchain compile of the sketch, full export:\n- default: rc 0, 1,228,979 B\n- bench (OTA flags): rc 0, 1,282,194 B (limit 1,290,000)\n- 0 warnings in both\n\nPinned policy suite (repository policy_tests + PIN3 + PIN13) and rpm_tests per variant:\n- r3, b0bfdd4, ed96678: all pass.\n- Lead's mutants: L3 and L13 survive the repository suite and are killed by the pins. L12 and L15 are killed. L14 is equivalent.\n- Own mutants:\n  - killed: N2, N8, N9, N11, N12\n  - killed only by a pin: N3\n  - survive: N1, N5 (both non-equivalent), N4 (equivalent), N6, N7, N10, N13 (fail-safe direction)\n  - equivalent: N14\n\nExperiments (own generators: ex2, l3, l13, gap, plus the engineer's rb, wv2, nb76, fuzz, v-grids):\n- grid2: 49,300 runs per header for r3, b0bfdd4 and ed96678\n- noise model B and G: 660 run-minutes per version\n- idle noise lead-in: 2,880 runs per version at phase 0.35 and phase 0.5\n- l3 grids: 160 runs x 3 variants\n- wv and wv-short: 1,280 + 480 runs per variant\n- fz10 2400, nb 1200 and v1/v5/v7/v9e for r3, b0bfdd4, ed96678 and N16\n- gap: 720 runs x 3\n\nNot run: mutate.sh (taken from the lead's fact a), the dashboard harness and the server check (excluded)."
+}

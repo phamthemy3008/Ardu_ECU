@@ -134,3 +134,31 @@ history, no round or finding ids, no host names, no personal data.
    1 min 45 s on 4 CPUs); `SIM_UART_ALL=1` shows three known refusal failures by design (name them).
 2. `tests/host/rpm/mutate.sh` (about 45 min, MUTATE_JOBS=2): 121 mutants, 7 accepted with reasons.
 3. Dashboard harness: 36 scenarios; server check: `review-handoff/server/check.sh --slow`.
+
+## J. Results of the verifications of 13/12 and the lead decisions A20 / A21 (newer than B.4 and F above)
+
+J.1 RPM module (report `reverify-r3-fw-rpm.md`; the suites, both compiles and every number of round 3 were reproduced):
+ - `set ppr 2`, false over-speed exposure as a rate (report 4.1): one structured disturbance (one extra pulse per
+   period at a stable phase for 10..80 ms) every 5 s while running above half the limit gives about 1-3 false E06 per
+   minute; one per second gives 10-28 per minute; below half the limit 0; isolated glitch groups (1 / 3 / 5 pulses of
+   30 us, 3-10 per second) give 0 trips at both ppr settings. The docs carry the per-minute figure.
+ - ACCEPTED limits (SPEC A20 b), all at `set ppr 2`, all to be written as known limitations:
+   (1) half-speed reading (second pulse not seen), the second pulse shows for less than 0.8 s and vanishes: the reading
+       returns to half speed, no E06 from that episode (at half-speed reading E06 is blind in every version);
+   (2) a pair followed by an evenly spaced train for ever: never VALID, E07 after 1.5 s, E06 keeps working;
+   (3) a rare over-read under dense burst noise below half the limit (about +0.01 per minute);
+   (4) noise lead-in at 0.20..0.25 x limit (idle) can end in E07 (about 88 % of such lead-ins).
+ - Both ppr settings (existed before): two short bursts within 700 ms while the engine accelerates at 30,000 RPM/s or
+   more can trip E06 at about half the limit (5 of 10 runs at 30k RPM/s).
+ - `set ppr 1`: the idle noise lead-in (4) is being removed by round 4 (SPEC A20 a) - write it from
+   `notes/X-r4-fw-rpm.md` once that round is committed; until then b0bfdd4 / a2e18de behave like (4) at ppr 1 too.
+ - Recommendation for the owner stays: ppr 1 unless two evenly spaced pulses per revolution are certain; ppr 2 errs
+   on under-read (half speed, E06 blind) when one of the two pulses is not seen.
+J.2 Dashboard (report `reverify-r2-web.md`): for the operator-visible changes of round 2 use the verifier's corrected
+   list in that report (section "Behaviour changes an operator can see", 11 lines) INSTEAD of the engineer's list
+   under F. Round 3 (SPEC A21) repairs the console masking of `set wifi "<name>"<password>` (no blank after the
+   quote) - do not describe the round-2 state of that as a feature. Accepted: the start-up state can delay the
+   link-lost banner up to 7 s when start-up lines were seen and telemetry never comes.
+J.3 Server (report `reverify-server2-lead.md`): the assistant prompt is corrected by the lead in a commit of its own
+   (E06 / E07 / AMBIG / `set ppr` sentences, second step on the command line, start-up banner, restart causes); the
+   docs engineer does not edit `server.js`.

@@ -527,3 +527,31 @@ acceptance: `fix/orders/order-r2-web.md`):
     operator stop while cranking cold, `hb` with link time-out 0, CONFIG_DATA format and EV:BOOT VER.
  g. Nits: loopback origin is not offered as update server; hot hint points to the cooling button only when it is
     shown; the abnormal-boot banner names a reboot the operator asked for; AMBIG text per A15 a / A17.
+
+A20 (firmware, RPM module; lead decisions of ROUND 4 after the independent re-verification of the A17 work; details
+and acceptance: `fix/orders/order-r4-fw-rpm.md`):
+ a. ppr 1 only: a candidate 1.8..2.2 x a live reference set by VALID evaluations contradicts it whatever the age of
+    the reference (the 250 ms age cap of A17 stays for ppr 2 only). Purpose: a noise lead-in at idle speed no longer
+    locks the reading.
+ b. ACCEPTED, no code change, documented: (1) ppr 2, half-speed reading (second pulse invisible), the second pulse
+    shows for less than 800 ms in total (pair, then evenly spaced) and vanishes: the reading returns to half speed, no
+    E06 from that episode; (2) ppr 2, pair followed by an evenly spaced train for ever: never VALID, E07 after 1.5 s,
+    E06 keeps working; (3) ppr 2, first-occurrence arming of the fast path: a rare over-read under dense burst noise
+    below half the limit; (4) ppr 2 keeps the age cap: a noise lead-in at 0.20..0.25 x limit can end in E07
+    (over-speed protection has priority over this false trip).
+ c. Test pins for the rules of A17 that had none (episode span carried by every occurrence, E06 value of a doubled
+    train at ppr 1, ambiguity of an occurrence while a pair is established, short pair plus mid-period train without
+    E07, idle speeds of the noise lead-in test).
+
+A21 (dashboard; lead decisions of ROUND 3 after the independent re-verification of the A19 work; details and
+acceptance: `fix/orders/order-r3-web.md`):
+ a. Console, console copy and download: a `set wifi` line never shows a character of the password, parsed as the
+    firmware parses it (also without a blank after a quoted name). `set wifi off` / `disconnect` and a name without
+    password stay readable.
+ b. Both-controls step, starter-only branch: no "starter raised" toast when the command fell into an open BUSY
+    episode.
+ c. Test pins for the start-up state (grace counted from the first line, link-lost banner hidden, runtime NVS line),
+    the BUSY episode over a reconnect, and the sub-rules of the round-2 nits; loopback check also for `localhost.`
+    and `0.0.0.0`.
+ d. ACCEPTED: the start-up state can delay the link-lost banner up to 7 s when start-up lines were seen and
+    telemetry never comes (A19 e).

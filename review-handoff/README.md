@@ -27,16 +27,23 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
     không tương đương (cả hai nằm trên dòng liên quan tới bảo vệ quá tốc; chi tiết trong `notes/` của vòng kiểm chứng
     và `review2/work-experiments-rpm-r3.zip`, thư mục `lead_r3rpm/`) - cần bổ sung test ghim. Thay đổi hành vi cần
     chủ máy biết: xem `review2/docs-carry-forward.md` mục B.4 (ở `set ppr 2`, nhiễu chèn một xung mỗi chu kỳ khi máy
-    chạy trên nửa giới hạn có thể gây E06). Kiểm chứng độc lập vòng 3: **chưa làm**.
+    chạy trên nửa giới hạn có thể gây E06). Kiểm chứng độc lập vòng 3 **đã xong**
+    (`review2/reverify-r3-fw-rpm.md`): các bộ test, hai bản compile và mọi con số của vòng 3 được tái lập; còn hai
+    điểm mức trung bình và ba điểm mức thấp - xem mục "Còn lại" 1.
   - Server (`71bb7e6`): kiểm chứng xong (`review2/reverify-server.md`), các mục đều đạt; sáu điểm mức thấp về câu
     chữ của prompt và về bộ kiểm tra đã được sửa ở `0776669` (`orders/order-server2-lead.md`,
-    `notes/X-server2-lead.md`); phần chỉnh này chờ kiểm lại.
+    `notes/X-server2-lead.md`); phần chỉnh này đã được kiểm lại (`review2/reverify-server2-lead.md`): 6/6 mục đạt,
+    bộ kiểm tra 446 qua / 0 lỗi; năm điểm mức thấp mới (câu chữ của prompt chưa theo kịp module RPM vòng 3 và
+    dashboard vòng 2; một phép kiểm bộ nhớ trong `check.sh` vẫn qua khi server thử nghiệm đã chết) - lead sửa trực
+    tiếp, chưa commit.
   - Dashboard (`8f08115`): kiểm chứng xong (`review2/reverify-web-a.md`, `reverify-web-b.md`): mọi mục của hai phiếu
     đều đạt, không có điểm mức cao hay trung bình, bộ test 899 kiểm tra / 36 kịch bản qua toàn bộ; trang thật cũng
     đã được chạy với firmware thật trong bản mô phỏng. Mười một điểm mức thấp được gom vào vòng 2
     (`orders/order-r2-web.md`, SPEC phụ lục A19) - **đã sửa xong ở `d44718f`** (11/11 mục; ghi chú
     `notes/X-r2-web.md`); lead đã chạy lại toàn bộ bộ test dashboard trong clone sạch: 985 kiểm tra / 37 kịch bản
-    qua toàn bộ. Kiểm chứng độc lập phần thay đổi: **chưa làm**.
+    qua toàn bộ. Kiểm chứng độc lập phần thay đổi **đã xong** (`review2/reverify-r2-web.md`): 10/11 mục đạt; một mục
+    gây lỗi mới mức thấp ở phần che mật khẩu Wi-Fi trên console và còn thiếu một số test ghim - sửa trong vòng 3
+    (`orders/order-r3-web.md`, SPEC phụ lục A21), **đang làm**.
 - Chưa làm: tài liệu (README, CHANGELOG, checklist chạy thử — danh sách phải ghi: `review2/docs-carry-forward.md`),
   lượt chạy cuối của cả bốn bộ kiểm tra, báo cáo cuối. Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu với firmware
@@ -78,10 +85,12 @@ commit, chưa kiểm chứng độc lập).
 
 Còn lại:
 
-1. Kiểm chứng độc lập module RPM vòng 3 (`a2e18de`), rồi bổ sung test ghim cho hai bản đột biến của lead còn sống
-   sót và xử lý các điểm người kiểm chứng tìm thêm (nếu có).
-2. Kiểm chứng độc lập phần thay đổi của dashboard vòng 2 (`d44718f`) và bản chỉnh prompt server (`0776669`); prompt
-   cần được đối chiếu lại với trang và module RPM mới hơn nó.
+1. Module RPM vòng 4 (`orders/order-r4-fw-rpm.md`, SPEC phụ lục A20) - **đang làm**: ở `set ppr 1` nhiễu lúc máy
+   chạy không tải không còn khóa số đọc; bổ sung test ghim cho các bản đột biến còn sống sót; các giới hạn được chấp
+   nhận ở `set ppr 2` chỉ ghi vào tài liệu (`review2/docs-carry-forward.md` mục J). Sau đó lead kiểm tra, commit và
+   cho kiểm chứng phần thay đổi.
+2. Dashboard vòng 3 (`orders/order-r3-web.md`, SPEC phụ lục A21) - **đang làm**; prompt của server: lead chỉnh theo
+   `review2/reverify-server2-lead.md`.
 3. Tài liệu (`review2/curated-final-docs.md`, `curated-docs.md`, `review2/docs-carry-forward.md`).
 4. Chạy lại toàn bộ bốn bộ kiểm tra, viết báo cáo cuối, rồi mới xét tăng version và merge.
 

@@ -55,10 +55,13 @@ Mỗi bước là một lần chạy script điều phối với tham số lấy
 
 **Tình trạng tại `d44718f` (13/12/2026):** bước 1-5 đã xong và đã commit, kèm các vòng sửa bổ sung cho firmware và
 server (phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
-`order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`; các vòng này không có khóa trong `args.json` — tham số khởi chạy có dạng
+`order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`, `order-r4-fw-rpm.md`,
+`order-r3-web.md`; các vòng này không có khóa trong `args.json` — tham số khởi chạy có dạng
 như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương ứng). Bước 6: EGT, sketch chính, server và dashboard
-đã kiểm chứng; còn mở: kiểm chứng độc lập module RPM vòng 3 (`a2e18de`), phần thay đổi của dashboard vòng 2
-(`d44718f`) và bản chỉnh prompt server (`0776669`); bổ sung test ghim cho module RPM. Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
+đã kiểm chứng, kể cả module RPM vòng 3, dashboard vòng 2 và bản chỉnh prompt server (báo cáo
+`review2/reverify-r3-fw-rpm.md`, `reverify-r2-web.md`, `reverify-server2-lead.md`); còn mở: vòng 4 của module RPM
+(`orders/order-r4-fw-rpm.md`), vòng 3 của dashboard (`orders/order-r3-web.md`) - cả hai đang làm - và chỉnh prompt
+server theo báo cáo kiểm chứng. Bước 7-8 chưa làm. Chi tiết: `README.md` cùng thư mục.
 
 Sau MỖI lần chạy script:
 

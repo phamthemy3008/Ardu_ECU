@@ -1,0 +1,103 @@
+{
+ "summary": "I checked the dashboard round 2 change (d44718f, 13 files) on an export of the repository; the repository itself was not touched. All 11 items hold against the lead's decisions. No stop path, heartbeat or energising path was edited, and nothing shows a hot or running engine as safe. While the new \"ECU đang khởi động\" banner shows, a click on the E-STOP button writes estop after 0.3-0.5 ms and Space writes it at once; the stop buttons are not covered at 390x844 or 1366x768.\n\nI found two new low defects:\n- **N1 (introduced by this round):** the console no longer masks a Wi-Fi password typed as `set wifi \"Name\"password` (no blank after the closing quote). The firmware accepts that spelling as name plus password. The new page shows `TX -> set wifi \"Net\"pw9secretA` on the console; the old page masked it. The text sent to the assistant is still masked.\n- **N2 (existed before, left over from W2-4):** in the start sequence the both-controls step still shows \"chỉ tăng Đề (1010µs)\" when the ECU's serial port is busy and the starter command was dropped.\n\nTest gaps: 14 of my 29 mutants survive. For W2-5 three survive:\n- V5: the 7 s limit counted from the last start-up line instead of the first. With it, an ECU that keeps rebooting shows the start-up banner for ever. My probe q2 catches this; the committed tests do not.\n- V6: the link-lost banner not hidden during the start-up state.\n- V11: any `NVS:` line, including the runtime `NVS: Saved ...`, starting the state.\n\nThe rest are V20 (W2-4, harmless effect) and the untested sub-rules of W2-3, W2-9 and W2-10, all low.\n\nFirmware facts confirmed against the committed sketch:\n- Start-up lines only come from the ROM or setup(); `SD:` / `SD LOG:` are rightly left out, and no other runtime print matches.\n- RST=SW only follows a successful OTA, so the \"asked by the operator\" cause can never be shown for a brown-out, panic, watchdog or power reset.\n- The firmware always sends `EV:RX_BUSY` once there is room again.\n- The firmware compares commands exactly, so no spelling it accepts skips the second step on the command line.\n\nThe fuzz test over every firmware line format and adversarial Wi-Fi names found 0 leaks in the assistant text (the old page leaked in 146 cases). One residual of the 7 s design: start-up lines left over in the USB adapter, plus a running ECU whose telemetry is stalled, delay the link-lost banner to about 7.6 s (q3).\n\nThe engineer's list of operator-visible changes has inaccuracies; my report gives a corrected 11-line list. Full report: SCR/fix/review2/reverify-r2-web.md",
+ "items": [
+  {
+   "id": "W2-1",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The assistant text is fixed. Probe p1 gives 4/0 on the new page and 3/1 on the old one. My fuzz script node/redact_fuzz.js combines the firmware's own masking (rxEcho, cfgFieldCopy) with every line format that carries the Wi-Fi name: the TX line, TX with [LỖI GHI], the [RX OK] and [RX STALE DROPPED] echoes, 'WIFI: Connecting to', the showcfg 'wifi ssid=' line and CONFIG_DATA 'WIFI_SSID='. It tries 14 adversarial names (with '|', ' | ota url=', ' | OTA_URL=', 'OTA_URL=', off, disconnect, quotes, 'wifi X'), 9 passwords (63 characters, '|', '=', '[..]') and 3 spellings: 0 leaks on the new page, 146 on the old. `set wifi off`, `set wifi DISCONNECT` and the refusal lines stay readable. But the rewritten maskSecrets now requires a blank after the name. The firmware's parser takes `set wifi \"Net\"pw9secretA` as name Net and password pw9secretA. Probe q1: the console line reads `TX -> set wifi \"Net\"pw9secretA` (old page: `\"Net\" ****`). The password also ends up in the console copy and download. Only the advanced command line can produce this spelling. This is defect N1."
+  },
+  {
+   "id": "W2-2",
+   "verdict": "FIXED",
+   "reasoning": "Probe p3 gives 2/0 new and 1/1 old; the s35 second-step block passes. The firmware's handleCommand only trims and lowercases, then compares exactly against 'ota confirm', 'set ota confirm', 'ota confirm force', 'set ota confirm force' and 'loadcfg'. The page's lc collapses blanks and lowercases, so every spelling the firmware executes gets the second step. Tabs and non-ASCII characters are refused before sending, and trailing text makes the line unknown to the firmware. The key 'adv:'+lc means a changed line arms the step again (my mutant V40 is killed). The 5 s window and the hot-engine text are the same as the buttons. Stop words never reach these checks, and the text stays in the field. V41 (missing 'set ' prefix) is killed too."
+  },
+  {
+   "id": "W2-3",
+   "verdict": "FIXED",
+   "reasoning": "Probe p4 gives 3/0 new and 1/2 old. The firmware prints 'WIFI: Disconnected & saved.' after `set wifi off`, and handleBoot also clears the time-out state. The engineer's mutants W3a and W3b were killed. My broad variant V63 (any WIFI: line except the time-out clears it) survives: a harmless test gap."
+  },
+  {
+   "id": "W2-4",
+   "verdict": "FIXED",
+   "reasoning": "Probe xb gives 3/0 new and 2/1 old, and s31 (1b) parts A, B and the EV:BOOT part pass. In the firmware, processSerialRx prints EV:RX_BUSY whenever an episode is open and there is room again, and the UART drains even with no host. So a busy episode always closes unless that line is lost. A lost line only leaves busyOpen set, which makes later steps say 'có thể CHƯA được thực hiện' (may not have been executed): conservative, never a false success. EV:BOOT and connect also clear it. My mutants V21 and V22 are killed; V20 (busyOpen kept over a reconnect) survives with a conservative effect. Residual, existed before (N2): the starter-only branch still says 'chỉ tăng Đề (N µs)' when the starter command is dropped."
+  },
+  {
+   "id": "W2-5",
+   "verdict": "FIXED",
+   "reasoning": "s37 gives 22/0 on the new page and 15/7 on the old page (both re-run by me). Every print in the sketch was checked against BOOT_LINE_RE:\n- 'ets ' and 'rst:0x' come only from the ROM.\n- The two NVS lines come only from loadConfigFromNvs(), which only setup() calls (l.2612); the runtime 'NVS: Saved ...' does not match.\n- 'ECU Manual V1 booted' and 'Boot EGT=' are printed only in setup().\n- All echoes carry the '-> [RX ..]: ' prefix, and SD:/SD LOG: are correctly left out.\n- connectWifi() is non-blocking.\nProbe q2: during the banner an E-STOP click writes estop after 0.3-0.5 ms, and the stop buttons are not covered at 390x844 or 1366x768. With an ECU that keeps rebooting, the link-lost banner appears 7.4 s after the first line. The text never claims safe, and the kept running/hot state is named. Residual of the design (q3): stale start-up lines plus stalled telemetry delay the link-lost banner to about 7.6 s. Test gaps: V5, V6 and V11 survive s37; V5 is killed only by my probe q2."
+  },
+  {
+   "id": "W2-6",
+   "verdict": "FIXED",
+   "reasoning": "The fake ECU's stop logic in lib.js matches the firmware's emergencyStop() (via thermalReason, thermalHistory and tripFuelOn) and allOffReport(). Its hb handling matches linkHeartbeat (no arming when the link time-out is 0, LINK=OFF), its CONFIG_DATA matches sendWebConfig() (' | ' separators, %.1f/%.0f, RPM_FILTER=40), and VER is 8.0. The changed assertions are not weaker:\n- s02 and s08: 8.1 -> 8.0, same strength.\n- s32 1b: the pre-import frame is pinned to ARMED, plus a new LINK=OFF check.\n- s34: the AMBIG title must now match the exact text.\n- s36: a height check is added.\n- s33: WIFI=OFF is now sent together with the time-out line, as the firmware does.\nThe three differences the engineer left (trip() without A03/A04, PEGT=ERR instead of '-', an OTA window that never expires) do not decide any check I found."
+  },
+  {
+   "id": "W2-7",
+   "verdict": "FIXED",
+   "reasoning": "I read the three new checks:\n- s34: a partial CONFIG_DATA line with PROTO=2 and a missing RPM_EDGE is not taken (kills M10).\n- s33: useThisServerOta() called directly while LIVE=1 sends nothing (kills M16).\n- s36: each chip must be one line and less than 1.5 x the height of a one-line clone.\nAll pass in my complete run. I did not repeat the engineer's M10, M16 and S36 mutant runs."
+  },
+  {
+   "id": "W2-8",
+   "verdict": "FIXED",
+   "reasoning": "The s33 loopback table, the warning box and the toast pass. My mutant V60 (isLoopbackHost always false) is killed. The URL is still sent, so no command is refused. Nits: 'localhost.' with a trailing dot and '0.0.0.0' are not recognised."
+  },
+  {
+   "id": "W2-9",
+   "verdict": "FIXED",
+   "reasoning": "s31 checks the EV:A01 toast at 380 C: with the starter off it points to the cooling button and the warning is shown; with the starter running it gives the short note and no warning. hotWarnAfterFuelOff() (start <= 1000, no igniter, no purge) is consistent with the conditions of updateHotWarning. My V61 (purge ignored) and V62 (A05 with the short hint) survive: nit-level test gaps."
+  },
+  {
+   "id": "W2-10",
+   "verdict": "FIXED",
+   "reasoning": "In the sketch, ESP.restart() is called only after 'HTTP OTA: SUCCESS' (l.1238). So an OTA marker, which matches only RST=SW, can never name a brown-out, panic, watchdog or power reset. A USB marker is consumed or dropped by the first EV:BOOT (any reset reason) and dropped when the operator connects. The page pulses EN after every flash attempt, so the boot after the flash uses the marker up. Demo mode never consumes a marker. Banner, beep and cooling button are unchanged. The s33 and s19 checks pass. Inherent residual: POWERON cannot be told apart from a supply drop during the boot after a flash. Many sub-rules are untested (my V30-V35 and V37 survive), which is low for a nit item; V36 is killed."
+  },
+  {
+   "id": "W2-11",
+   "verdict": "FIXED",
+   "reasoning": "The help entry and chip title are the order's text word for word. Checked against RpmV2.h at a2e18de:\n- AMBIG and pair candidates are never VALID, so 'số RPM không hợp lệ' (RPM not valid) is true.\n- At ppr 2 the pair value counts for E06 from the first occurrence (l.732).\n- At ppr 1 the first occurrence keeps the reference, and the pair takes every role once it is established (a second occurrence within 700 ms), which matches 'khi xung đôi kéo dài' (when the doubled pulses persist).\nThe text can only understate the protection, never overstate it."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "1353-1356 (maskSecrets)",
+   "title": "Console shows the Wi-Fi password for `set wifi \"<name>\"<password>` (no blank after the closing quote); regression of this round",
+   "evidence": "The new regex is `/^(set wifi (\"[^\"]*\"|\\S+)) +\\S.*$/i` and needs a blank after the name. The firmware's handleCommand (l.2333-2341) takes `set wifi \"Net\"pw9secretA` as name Net and password pw9secretA, and its own echo masks it ('-> [RX OK]: set wifi \"Net\" ****'). Probe work/reverify-r2-web/probes/q1_mask_quote.js (output out/q1.new.txt): d44718f console shows 'TX -> set wifi \"Net\"pw9secretA'; a2e18de showed 'TX -> set wifi \"Net\" ****'. The password also goes into the console copy and download. Side effect: `\"My Net\"pw` is shown as '\"My ****'. The assistant text stays masked because aiRedact masks to the end of the line.",
+   "suggested_fix": "Mirror the firmware's rxEcho: the name is a closed quoted run, else a lone quote (unterminated), else the first run without blanks. Mask when anything non-blank follows it or the quote is unterminated: `const m = /^(set wifi +)(\"[^\"]*\"|\"|[^\\s\"]\\S*)([\\s\\S]*)$/i.exec(c); if (!m) return c; return (/\\S/.test(m[3]) || m[2] === '\"') ? m[1] + m[2] + ' ****' : c;` (checked in node: node/mask_fix_sketch.js). Add the q1 case to s35 or s33."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "adjustDual, starterOnly branch (about l.3150-3153)",
+   "title": "Start-sequence step still says 'chỉ tăng Đề (N µs)' when the starter command was dropped in a BUSY episode (left over from W2-4, existed before)",
+   "evidence": "Probe probes/q4_dual_starter_only_busy.js (out/q4.new.txt): IGN on, starter and pump at 1000, a BUSY episode open (busyOpen=true). Pressing ']' leaves the ECU's starter at 1000 (2 lines dropped), but the toast says '⚡ ĐỒNG BỘ: chỉ tăng Đề (1010µs). Bơm chưa tăng...'. This branch returns before the new busy check. Not energising: the starter raise was dropped, and telemetry shows START unchanged.",
+   "suggested_fix": "In the starterOnly branch, when link.busyOpen is set, show 'ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề có thể CHƯA được thực hiện' instead of 'chỉ tăng Đề'. Or route this branch through the same delayed check (DUAL_CONFIRM_MS with refusedSince / busyOpenedAt)."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/web/harness/s37_ecu_boot_grace.js",
+   "lines": "whole scenario (parts 3-6)",
+   "title": "Test gaps for the start-up state (W2-5): the first-line rule, hiding the link-lost banner, and the runtime NVS line are not pinned",
+   "evidence": "My mutants (tools/vmut.py, outputs mutout/) survive s37 at 22/0:\n- V5: bootLineAt set by every start-up line instead of the first. An ECU that keeps rebooting then keeps 'ECU ĐANG KHỞI ĐỘNG' for ever and never shows the link-lost banner. Probe q2 kills it ({\"lostAt\":null}, out/q2.V5.txt).\n- V6: no hideLinkLost() during the start-up state.\n- V11: 'NVS: ' matched broadly, including the runtime 'NVS: Saved safety & setup config to ESP32 Flash NVS.'.\nAcceptance b of the order asks for one killed mutant per changed condition of W2-1..W2-5. Also in W2-4: V20 (busyOpen not reset by connect) survives s31.",
+   "suggested_fix": "Extend s37:\n- part 4 also emits 'NVS: Saved safety & setup config to ESP32 Flash NVS.' during the silence;\n- a boot-loop part (ROM lines every 1.5 s, no EV:BOOT): link-lost banner about 7 s after the FIRST line;\n- a part where the link-lost banner is up (silence > 2 s) when start-up lines arrive: link-lost hidden, start-up banner shown.\nOptionally add a reconnect part to s31 for busyOpen."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/web/harness/s33_ota_wifi_texts.js / s31_busy_hot_engine.js",
+   "lines": "W2-10 and W2-9 parts",
+   "title": "Untested sub-rules of W2-10 and W2-9",
+   "evidence": "These mutants survive at 63/0 (s33) and 47/0 (s31):\n- W2-10: V30 (no 3-minute expiry), V31, V32, V33, V37 (marker not dropped on ERR:REFUSED, EV:OTA_ERR, EV:OTA_CANCELED, EV:OTA_NO_NEW_VER), V34 (no marker from the 'xác nhận cập nhật OTA' button), V35 (cause missing in the 'EGT after boot > 100' branch).\n- W2-9: V61 (purge ignored), V62 (A05 with the short hint).\nBoth items are nits, so the impact is low. Because RST=SW only follows an operator-confirmed OTA, the drop rules affect only the wording.",
+   "suggested_fix": "Add short checks:\n- button confirm, then 'HTTP OTA: SUCCESS' and EV:BOOT RST=SW gives the cause text;\n- EV:OTA_ERR or a refusal, then RST=SW gives the general list;\n- a marker older than 3 min (performance.now offset or a fake clock) gives the general list;\n- the A05 toast at 380 C points to the cooling button."
+  },
+  {
+   "severity": "low",
+   "file": "fix/notes/fix-r2-web.result.json (behaviour_changes)",
+   "lines": "behaviour_changes, items W2-2 / W2-4 / W2-8",
+   "title": "Engineer's list of operator-visible changes is inaccurate (input for docs and the assistant prompt)",
+   "evidence": "Inaccuracies in the list:\n- W2-4: the old behaviour was the success toast 'Đã TĂNG/GIẢM', not a 'not confirmed' toast (probe xb on the old page).\n- W2-2: the typed 'ota confirm' / 'set ota confirm' while the hot warning shows, and 'set ota confirm force', are missing.\n- The console change is missing: 'TX -> set wifi off' and open-network names are no longer masked.\n- The start-up banner hides the reconnect button and turns orange when a running/hot state was kept; this is not mentioned.\n- The button label is 'Dùng máy chủ này', not 'Dùng server này'.",
+   "suggested_fix": "Use the corrected 11-line list in fix/review2/reverify-r2-web.md ('Behaviour changes an operator can see') for the docs and the server's assistant prompt."
+  }
+ ],
+ "suites": "- **Dashboard harness, complete run:** run alone (pgrep empty) on an export of d44718f, `ECU_BOOT_APP0=<core 3.3.11 boot_app0.bin> nice -n -5 node run_all.js`, 01:12:31-01:24:50 UTC, 1-minute load 0.40-2.09. Result: TOTAL 985 pass, 0 fail in 37 scenarios, ALL PASS, exit 0 (work/reverify-r2-web/full.txt). This matches the lead's 985 / 37.\n- **Single scenarios:**\n  - s37: 22/0 on d44718f, 15/7 on the page of a2e18de.\n  - Verifier probes, new / old page: p1 4/0 vs 3/1, p3 2/0 vs 1/1, p4 3/0 vs 1/2, xb 3/0 vs 2/1.\n  - My probes: q1 4/1 (N1), q2 5/0 (STOP latency 0.3-0.5 ms, boot loop OK), q3 observation, q4 0/1 (N2).\n- **Mutants:** 29 of mine: 13 killed, 2 equivalent, 14 survived; V5 is killed by q2. The engineer's 33 were not repeated.\n- **Host tests** (`tests/host/run.sh` on the export): 3 suites passed (egt, rpm, sim; sim 118/118), 71 s.\n- **Server check** (`review-handoff/server/check.sh`, localhost only, own CHECK_WORK): 445 passed, 0 failed.\n- **Firmware compile:** not run. `git diff a2e18de d44718f -- PROJECT_CURRENT/Firmware` is empty, so the firmware at d44718f is that of a2e18de, which the RPM verifier compiles."
+}
