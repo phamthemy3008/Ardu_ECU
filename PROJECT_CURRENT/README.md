@@ -396,7 +396,8 @@ Dòng khởi động (khoảng 4,4 s: 400 ms + 4000 ms cho ESC arm): `ECU Manual
   `LINK=OFF|IDLE|ARMED`, `PURGE=0|1`, `LIVE=0|1`, `RQ=<%>` (chất lượng chuỗi xung RPM), `REDGE=<cạnh/s>`,
   `LOOP=<ms>` (chu kỳ vòng lặp dài nhất từ khung trước).
 - `RRPM` = ước lượng thô từ tốc độ cạnh, chưa kiểm tra (chẩn đoán). `RNOISE`: `CLEAN` = sạch; `WARN` = hợp lệ nhưng có
-  xung lạ / chất lượng < 95 %; `NOISY` = `LOST`; `NO_SIGNAL` = `NONE`; `AMBIG` = chuỗi xung mập mờ (thêm một xung mỗi chu
+  xung lạ / chất lượng < 95 %; `NOISY` = `LOST` (có cạnh xung nhưng không thành chuỗi nhất quán: `RPM=0`, và có thể không
+  có giá trị nào để xét E06 — xem mục `ppr 1` bên dưới); `NO_SIGNAL` = `NONE`; `AMBIG` = chuỗi xung mập mờ (thêm một xung mỗi chu
   kỳ, hai xung không cách đều mỗi vòng, giá trị nhảy về ~1/2 hoặc lên ~2 lần không hợp lý) — báo `SIG=LOST`, `RPM=0`
   nhưng E06 vẫn tính trên giá trị ứng viên; `UNTRUSTED` = `SIG=OK` nhưng chưa đáng tin (không là bằng chứng trục quay,
   không làm động cơ "đạt chuẩn" cho E07, E06 vẫn tính).
@@ -418,26 +419,48 @@ Dòng khởi động (khoảng 4,4 s: 400 ms + 4000 ms cho ESC arm): `ECU Manual
 E06 sớm = an toàn); `ppr 2` sai về phía đọc thấp (khi không thấy một trong hai xung, đọc một nửa tốc độ thật và E06
 chỉ cắt ở khoảng gấp đôi giới hạn).
 
-- **`ppr 1`**: nhiễu ở tốc độ không tải (0,20..0,28 × giới hạn) kết thúc bằng một xung thừa đều đặn ở 35 % hoặc 50 % chu
-  kỳ: E07 trong 0 / 960 lần chạy mỗi loại (trước đây 627 và 601 / 960), không E06, không đọc sai thành hợp lệ, hợp lệ
-  trở lại trong 0,8 s. Cái giá: tăng tốc thật gấp đôi nằm trọn trong một đợt nhiễu kết thúc bằng E07 thường hơn chút
-  (499 thay vì 492 / 720): một bước tăng tốc thật 1,8..2,2 lần ngay sau một khoảng mất xung / đợt nhiễu, hoặc sau một
-  cặp xung đã xác lập, không được tin ngay — số đọc không hợp lệ tới khi tham chiếu cũ hết hạn (2 s), E07 khi đã đạt
-  chuẩn; sau một cặp xung đã xác lập mà có mất xung ngẫu nhiên, giá trị dùng cho E06 có thể bằng 0 tới khoảng 1 s nên
-  E06 trễ tới khoảng 1 s (thí nghiệm mô phỏng riêng: 18 / 5760 lần chạy trễ hơn bản trước, 10 lần trễ hơn 100 ms; trên
-  12 064 lần vượt giới hạn: 61 lần trễ hơn, 6 lần sớm hơn, không mất lần E06 nào). Con số tuyệt đối của trường hợp đó
-  (một cặp xung 1 s ở tốc độ không tải, 1 s sau tăng tốc 50k RPM/s lên 1,1 × giới hạn, mất ngẫu nhiên 10..30 % số xung;
-  48 lần chạy): E06 trễ hơn 100 ms ở 21 lần, hơn 1 s ở 7 lần (tệ nhất khoảng 2 s), không có E06 trong khoảng 2 s sau khi
-  vượt ở 3 lần (không có quy tắc gần gấp đôi của `ppr 1`: 19 / 6 / 3); không mất xung thì E06 sau 35–38 ms. Chỉ mất
-  xung, không có cặp xung trước đó (32 lần chạy mỗi mức): E06 trễ nhiều nhất 63 / 126 / 126 / 409 ms ở mức mất 10 / 20 /
-  30 / 40 %. Điểm yếu vì vậy là lúc số đọc đang **không hợp lệ** (sau một đợt cặp xung hay nhiễu) mà tín hiệu lại mất
-  xung: bắt lại tín hiệu cần 8 chu kỳ liền nhau không mất xung, trong lúc đó thường không có chuỗi xung nhất quán nào để
-  xét E06 (giá trị xét E06 bằng 0), và E07 chưa hoạt động khi động cơ chưa đạt chuẩn. **Quy tắc vận hành: đang có nhiên
-  liệu mà `SIG` khác `OK` (hoặc có `EV:W07`) thì bảo vệ quá tốc không còn được bảo đảm — không tăng ga, dừng nếu kéo
-  dài.** Hiếm (3 / 96 lần chạy, có hay không có quy tắc đó): một bước tăng tốc thật khoảng 2,1 lần dưới nhiễu hẹp kéo
-  dài hơn 2 s, rồi ngay sau đó một xung thừa cách đều ở giữa chu kỳ — chuỗi 2× đó được đọc là hợp lệ ở gấp đôi tốc độ
-  thật và số đọc giữ như vậy (E06 ở khoảng nửa giới hạn, E07 khi đã đạt chuẩn: dừng nhầm, không che quá tốc). Trên nửa
-  giới hạn, một xung thừa pha ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa giới hạn (an toàn, có chủ ý).
+- **`ppr 1`**:
+  - *Nhiễu ở tốc độ không tải* (0,20..0,28 × giới hạn) kết thúc bằng một xung thừa đều đặn ở 35 % hoặc 50 % chu kỳ: E07
+    trong 0 / 960 lần chạy mỗi loại (trước đây 627 và 601 / 960), không E06, không đọc sai thành hợp lệ, hợp lệ trở lại
+    trong 0,8 s. Cái giá của quy tắc đó ("giá trị gần gấp đôi số đọc hợp lệ gần nhất là xung thừa"): một bước tăng tốc
+    thật 1,8..2,2 lần ngay sau một khoảng mất xung / đợt nhiễu, hoặc sau một cặp xung đã xác lập, không được tin ngay —
+    số đọc không hợp lệ tới khi tham chiếu cũ hết hạn (2 s), E07 khi đã đạt chuẩn (tăng tốc thật gấp đôi nằm trọn trong
+    một đợt nhiễu: E07 ở 499 thay vì 492 / 720 lần chạy; thí nghiệm khác: 122 thay vì 114 / 180). So với bản không có
+    quy tắc đó, E06 đến trễ hơn ở 18 / 5760 lần chạy của một thí nghiệm (10 lần trễ hơn 100 ms) và ở 61 trên 12 064 lần
+    vượt giới hạn của một thí nghiệm khác (6 lần sớm hơn); không mất lần E06 nào.
+  - *Sau một cặp xung đã xác lập* (một xung thừa đều đặn ở giữa chu kỳ kéo dài từ 0,8 s): chuỗi xung đơn còn lại vẫn bị
+    coi là mập mờ — `SIG=LOST`, `RPM=0`, `RNOISE=AMBIG`, E06 xét trên giá trị gấp đôi tốc độ thật — chừng nào mỗi giá trị
+    đo còn nằm trong 0,8..1,25 lần giá trị trước: ở tốc độ không đổi thì **không có điểm dừng**; tăng tốc 50k RPM/s từ
+    khoảng 20 000 RPM trở lên vẫn ở trong trạng thái đó, nên E06 cắt ở khoảng nửa giới hạn (dừng nhầm, an toàn); chỉ một
+    lần tăng tốc nhanh hơn thế so với tốc độ hiện tại mới kết thúc nó (ví dụ 50k RPM/s từ 12 000–15 000 RPM). Động cơ đã
+    đạt chuẩn: E07 sau 1,5 s không có số đọc hợp lệ (tính từ lúc cặp xung bắt đầu). **Nếu trong trạng thái đó tín hiệu
+    còn mất xung ngẫu nhiên thì E06 có thể trễ tới khoảng 2 s hoặc không đến** (lần xét nào không có ứng viên thì giá
+    trị xét E06 bằng 0, và bắt lại tín hiệu cần 8 chu kỳ liền nhau không mất xung). Đo với một cặp xung 1 s ở 0,20 /
+    0,25 × giới hạn, 1 s sau tăng tốc 50k RPM/s lên 1,1 × giới hạn, 32 lần chạy mỗi mức: mất 10 % số xung — E06 trễ
+    nhiều nhất 0,27 s; 20 % — tới 1,3 s, không có E06 trong 2 s ở 1 lần; 30 % — tới 2,0 s, không có ở 8 lần; 40 % —
+    không có ở 23 lần; không mất xung — 38..40 ms. (Hàng test cùng kịch bản, 48 lần chạy ở 10..30 %: trễ hơn 100 ms ở
+    21 lần, hơn 1 s ở 7 lần, không có E06 ở 3 lần; không có quy tắc gần gấp đôi: 19 / 6 / 3.)
+  - *Chỉ mất xung ngẫu nhiên* (không có cặp xung xác lập; 96 lần chạy mỗi mức): E06 trễ nhiều nhất 0,04 / 0,10 / 0,18 /
+    0,69 s ở mức mất 10 / 20 / 30 / 40 %; không mất lần E06 nào. Xung thừa ở pha ngẫu nhiên kéo dài 1 s rồi **kết thúc**
+    trước khi mất xung thì cũng gần như vậy (tới 0,37 s ở mức mất 30 %, 0,69 s ở 40 %), trừ khi tăng tốc ngay trong
+    0,1 s sau đợt nhiễu với mức mất 40 %: một lần trễ 1,5 s và không có E06 ở 2 / 192 lần chạy.
+  - ***Nhiễu kéo dài khi động cơ chưa đạt chuẩn: E06 mù.*** Một xung thừa ở pha ngẫu nhiên trong một phần số chu kỳ, kéo
+    dài suốt lúc tăng tốc (từ 0,20 / 0,25 × giới hạn, +50k RPM/s lên 1,1 × giới hạn, không mất xung, 32 lần chạy mỗi
+    mức): xung thừa ở 10 % số chu kỳ — E06 trễ nhiều nhất 0,4 s; 20 % — tới 1,3 s; **30 % — không có E06 trong 2 s ở 21
+    lần; 50 % — ở cả 32 lần; 100 % — ở 20 lần** (5 lần khác có E06 sai trước khi vượt). Khi đó `SIG=LOST`, `RPM=0`
+    (`RNOISE=NOISY`): không có chuỗi xung nhất quán và không có ứng viên cặp xung nên giá trị xét E06 bằng 0, còn E07 chỉ
+    hoạt động khi động cơ đã đạt chuẩn — chỉ còn cảnh báo `EV:W07`. Động cơ **đã đạt chuẩn**, cùng loại nhiễu (giới hạn
+    80k / 100k, đang chạy 31 000–45 000 RPM, tăng tốc 50k và 150k RPM/s, 256 lần chạy mỗi mức): nhiên liệu bị cắt bởi
+    E07 hoặc E06 ở mọi lần chạy, muộn nhất khoảng 1,5 s sau khi tốc độ thật vượt giới hạn (trễ hơn 1 s ở 16 / 1280 lần);
+    với xung thừa ở từ 30 % số chu kỳ trở lên thì đa số lần E07 cắt **trước** khi vượt (181 / 250 / 256 trên 256 lần ở
+    30 / 50 / 100 %) — tức là dừng nhầm do nhiễu.
+  - **Quy tắc vận hành: đang có nhiên liệu mà `SIG` khác `OK` hoặc có `EV:W07` thì bảo vệ quá tốc không được bảo đảm —
+    không tăng ga; kéo dài quá 1–2 s thì dừng** (`estop`) và kiểm tra mạch RPM trước khi chạy lại.
+  - Hiếm (3 / 96 lần chạy, có hay không có quy tắc gần gấp đôi): một bước tăng tốc thật khoảng 2,1 lần dưới nhiễu hẹp
+    kéo dài hơn 2 s, rồi ngay sau đó một xung thừa cách đều ở giữa chu kỳ — chuỗi 2× đó được đọc là hợp lệ ở gấp đôi tốc
+    độ thật và số đọc giữ như vậy (E06 ở khoảng nửa giới hạn, E07 khi đã đạt chuẩn: dừng nhầm, không che quá tốc).
+  - Trên nửa giới hạn, một xung thừa pha ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa giới hạn (an toàn, có
+    chủ ý).
 - **`ppr 2`**: giá trị cặp xung được tính cho E06 ngay từ lần xuất hiện đầu; hai giá trị cặp xung vượt giới hạn trong
   1,5 s cũng cắt E06. Lợi: xung thứ hai lúc thấy lúc không không che được quá tốc thật. Giá: trên tín hiệu sạch, đều, ở
   trên nửa giới hạn, một đợt nhiễu chèn thêm một xung mỗi chu kỳ (dài hơn khoảng 20 ms) có thể dừng máy bằng E06 —
@@ -477,7 +500,9 @@ trên):
 - **Chưa chạy trên phần cứng thật.** Thời gian ISR / vòng lặp chỉ được đo trong mô phỏng.
 - **RPM**: tín hiệu `AMBIG` hai xung với `ppr 1` cắt E06 ở khoảng nửa giới hạn; sau khi ECU khởi động lại lúc đang quay
   nhanh, đoạn đó không bao giờ đáng tin (E07 không được kích hoạt) — nếu xung cũng mất gần giới hạn thì chuỗi RPM không tự
-  cắt nhiên liệu; tiếng nhiễu lấn át tín hiệu cảm biến có thể gây E06 hoặc che quá tốc thật (cần sửa mạch RPM: [RPM_FRONTEND_REWORK.md](Docs/RPM_FRONTEND_REWORK.md));
+  cắt nhiên liệu; nhiễu kéo dài có thể gây E06 hoặc **che quá tốc thật** — không cần lấn át tín hiệu: một xung thừa ở pha ngẫu nhiên trong
+  khoảng 30 % số chu kỳ trở lên, khi động cơ chưa đạt chuẩn, làm E06 không có giá trị để xét (mục `ppr 1` ở trên; cần sửa
+  mạch RPM: [RPM_FRONTEND_REWORK.md](Docs/RPM_FRONTEND_REWORK.md));
   xung mất ngay dưới 0,85 × giới hạn chỉ được cắt bởi quy tắc E07 chậm (khoảng 2,0 s sau xung cuối); chuỗi mất 2 trong
   3 xung đọc 1/3 tốc độ; rotor quay theo gió trở thành không đáng tin; một đoạn mất xung ngắn rồi tốc độ thấp hơn nhiều
   không được bắt lại cho tới khi tín hiệu sạch trở lại.
@@ -487,7 +512,9 @@ trên):
 - **Nút dừng cứng**: nhiễu giữ đầu vào ở LOW lâu hơn ~0,2 ms tại hai mẫu liên tiếp sẽ dừng máy (một lần báo E-STOP, không
   ALL-OFF) — nên có lọc RC ở đầu vào nút và dây nút ngắn, xoắn hoặc có vỏ chống nhiễu; nút đã LOW từ lúc khởi động bị bỏ
   qua hoàn toàn cho tới khi thấy HIGH một lần; nút kẹt LOW sau đó thì mọi lần cấp điện lại đều bị cắt và báo E-STOP; xung
-  HIGH nhiễu lúc đang giữ nút được tính là nhả (có thể thêm một lần báo và ALL-OFF muộn); chống rung của vòng lặp (30 ms,
+  HIGH nhiễu lúc đang giữ nút được tính là nhả (có thể thêm một lần báo và ALL-OFF muộn); tiếp điểm rung lúc nhả, sau một
+  lần nhấn được báo trong lúc vòng lặp treo, có thể cho thêm một lần báo E-STOP cho cùng lần nhấn đó (không đầu ra nào
+  được cấp điện lại); chống rung của vòng lặp (30 ms,
   một lần đọc mỗi vòng) có thể trùng nhịp với nhiễu tuần hoàn khi vòng lặp chậm; nhả nút trong lúc vòng lặp treo lâu có
   thể không cho ALL-OFF, nhả rồi nhấn lại trong một lần treo trông như một lần nhấn; một lần cắt khi đang giữ nút có thể
   không được báo nếu lệnh tắt của chính người vận hành được xử lý cùng vòng; khi lệnh ghi đầu ra của vòng lặp và lần cắt
@@ -519,14 +546,14 @@ Xem [tests/host/README.md](../tests/host/README.md). Kết quả ở commit hi�
 |---|---|
 | `bash tests/host/run.sh` | 3 bộ (egt, rpm, sim) đạt |
 | `rpm_tests` | 49 PASS / 0 FAIL / 1 INFO |
-| `policy_tests` | 101 PASS / 0 FAIL / 10 INFO |
+| `policy_tests` | 102 PASS / 0 FAIL / 13 INFO |
 | Mô phỏng firmware (`tests/host/sim`) | 118/118 kịch bản ở cả hai bản build (mặc định, bench ArduinoOTA) |
 | Kích thước firmware, bản mặc định | 1,229,200 B |
 | Kích thước firmware, bản bench có ArduinoOTA | 1,282,416 B |
 | Giới hạn phân vùng app | 1,310,720 B |
 | Cảnh báo trình biên dịch (core 3.3.11, `--warnings all`) | 0 |
 | Harness dashboard (trình duyệt headless) | 1008 kiểm tra / 0 lỗi trong 37 kịch bản |
-| Kiểm tra server | 463 đạt / 0 lỗi (1 bỏ qua khi máy không có IPv6) |
+| Kiểm tra server | 467 đạt / 0 lỗi (1 bỏ qua khi máy không có IPv6) |
 | `tests/host/rpm/mutate.sh` | 187 mutant |
 
 ---
