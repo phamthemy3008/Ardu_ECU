@@ -423,10 +423,17 @@ chỉ cắt ở khoảng gấp đôi giới hạn).
   trở lại trong 0,8 s. Cái giá: tăng tốc thật gấp đôi nằm trọn trong một đợt nhiễu kết thúc bằng E07 thường hơn chút
   (499 thay vì 492 / 720): một bước tăng tốc thật 1,8..2,2 lần ngay sau một khoảng mất xung / đợt nhiễu, hoặc sau một
   cặp xung đã xác lập, không được tin ngay — số đọc không hợp lệ tới khi tham chiếu cũ hết hạn (2 s), E07 khi đã đạt
-  chuẩn; sau một cặp xung đã xác lập mà có mất xung ngẫu nhiên, giá trị dùng cho E06 có thể bằng 0 tới khoảng 1 s nên E06
-  trễ tới khoảng 1 s (thí nghiệm mô phỏng riêng: 18 / 5760 lần chạy trễ hơn bản trước, 10 lần trễ hơn 100 ms; trên
-  12 064 lần vượt giới hạn: 61 lần trễ hơn, 6 lần sớm hơn, không mất lần E06 nào). Trên nửa giới hạn, một xung thừa pha
-  ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa giới hạn (an toàn, có chủ ý).
+  chuẩn; sau một cặp xung đã xác lập mà có mất xung ngẫu nhiên, giá trị dùng cho E06 có thể bằng 0 tới khoảng 1 s nên
+  E06 trễ tới khoảng 1 s (thí nghiệm mô phỏng riêng: 18 / 5760 lần chạy trễ hơn bản trước, 10 lần trễ hơn 100 ms; trên
+  12 064 lần vượt giới hạn: 61 lần trễ hơn, 6 lần sớm hơn, không mất lần E06 nào). Con số tuyệt đối của trường hợp đó
+  (một cặp xung 1 s ở tốc độ không tải, 1 s sau tăng tốc 50k RPM/s lên 1,1 × giới hạn, mất ngẫu nhiên 10..30 % số xung;
+  48 lần chạy): E06 trễ hơn 100 ms ở 21 lần, hơn 1 s ở 7 lần (tệ nhất khoảng 2 s), không có E06 trong khoảng 2 s sau khi
+  vượt ở 3 lần (không có quy tắc gần gấp đôi của `ppr 1`: 19 / 6 / 3); không mất xung thì E06 sau 35–38 ms. **Bảo vệ quá
+  tốc cần tín hiệu RPM không mất xung.** Hiếm (3 / 96 lần chạy, có hay không có quy tắc đó): một bước tăng tốc thật
+  khoảng 2,1 lần dưới nhiễu hẹp kéo dài hơn 2 s, rồi ngay sau đó một xung thừa cách đều ở giữa chu kỳ — chuỗi 2× đó được
+  đọc là hợp lệ ở gấp đôi tốc độ thật và số đọc giữ như vậy (E06 ở khoảng nửa giới hạn, E07 khi đã đạt chuẩn: dừng nhầm,
+  không che quá tốc). Trên nửa giới hạn, một xung thừa pha ngẫu nhiên tạo thành chuỗi 2× đều sẽ cắt E06 ở khoảng nửa
+  giới hạn (an toàn, có chủ ý).
 - **`ppr 2`**: giá trị cặp xung được tính cho E06 ngay từ lần xuất hiện đầu; hai giá trị cặp xung vượt giới hạn trong
   1,5 s cũng cắt E06. Lợi: xung thứ hai lúc thấy lúc không không che được quá tốc thật. Giá: trên tín hiệu sạch, đều, ở
   trên nửa giới hạn, một đợt nhiễu chèn thêm một xung mỗi chu kỳ (dài hơn khoảng 20 ms) có thể dừng máy bằng E06 —
@@ -508,14 +515,14 @@ Xem [tests/host/README.md](../tests/host/README.md). Kết quả ở commit hi�
 |---|---|
 | `bash tests/host/run.sh` | 3 bộ (egt, rpm, sim) đạt |
 | `rpm_tests` | 49 PASS / 0 FAIL / 1 INFO |
-| `policy_tests` | 100 PASS / 0 FAIL / 7 INFO |
+| `policy_tests` | 101 PASS / 0 FAIL / 10 INFO |
 | Mô phỏng firmware (`tests/host/sim`) | 118/118 kịch bản ở cả hai bản build (mặc định, bench ArduinoOTA) |
 | Kích thước firmware, bản mặc định | 1,229,200 B |
 | Kích thước firmware, bản bench có ArduinoOTA | 1,282,416 B |
 | Giới hạn phân vùng app | 1,310,720 B |
 | Cảnh báo trình biên dịch (core 3.3.11, `--warnings all`) | 0 |
 | Harness dashboard (trình duyệt headless) | 1008 kiểm tra / 0 lỗi trong 37 kịch bản |
-| Kiểm tra server | 461 đạt / 0 lỗi (1 bỏ qua khi máy không có IPv6) |
+| Kiểm tra server | 463 đạt / 0 lỗi (1 bỏ qua khi máy không có IPv6) |
 | `tests/host/rpm/mutate.sh` | 187 mutant |
 
 ---
