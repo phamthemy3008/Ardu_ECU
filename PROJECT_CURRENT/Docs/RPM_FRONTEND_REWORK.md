@@ -10,8 +10,8 @@ Quy ước trong tài liệu:
 - **[CHƯA BIẾT]** — chưa có số đo; phải đo ở bước M0 trước khi sửa.
 - Số liệu datasheet LM358 / LMV393 / ESP32 ghi "(datasheet)" — đối chiếu lại datasheet của đúng linh kiện đang lắp.
 
-An toàn cho MỌI bước đo trong tài liệu này: không nhiên liệu (tháo ống dầu khỏi động cơ hoặc rút nguồn van), rút pin
-glow plug, nút E-stop trong tầm tay. Khi quay có starter, che chắn cánh nén.
+An toàn cho MỌI bước đo trong tài liệu này: không nhiên liệu (rút dây motor bơm khỏi ESC bơm, hoặc nhấc ống hút ra khỏi
+bình và dẫn ống ra vào bình hứng; không tháo ống dầu ở phía động cơ), rút pin glow plug, nút E-stop trong tầm tay. Khi quay có starter, che chắn cánh nén.
 - Trước khi rút/cắm KMZ10A hoặc cầu giả, cắt dây và hàn (M0.5, M1–M4, W1, W2): **tắt nguồn ECU và rút pin ESC**.
 - Quay bằng khí nén: mỗi lần ngắn nhất có thể (đủ để đọc số — ổ bi không được bôi trơn khi không chạy nhiên liệu), rút pin
   ESC starter, dọn vật lạ quanh cửa hút trước khi thổi.
@@ -92,8 +92,8 @@ Telemetry `WEB_DATA` (mỗi 500 ms):
 | `RPM=` | RPM đã kiểm tra. Bằng 0 khi `SIG=LOST`/`NONE`. Khi `STALE`: = min(giá trị cũ, 60 000 000 / (thời gian từ xung cuối [µs] × ppr)) → ngay lập tức ≤ 1/3 giá trị cũ và giảm tiếp (ví dụ 3000 → 504 / 274 / 188), không phải giá trị cũ được giữ nguyên |
 | `FRPM=` | RPM đã kiểm tra, làm mượt |
 | `RRPM=` | ước lượng thô từ tốc độ cạnh (= `REDGE` × 30 / ppr), CHƯA kiểm tra — chỉ để chẩn đoán |
-| `SIG=` | `OK` = đo hợp lệ; `STALE` = đang `OK` thì mất xung lâu hơn 3 chu kỳ — kéo dài ~0,3 s (3 lần đánh giá 100 ms) rồi `NONE`/`LOST`; `LOST` = ≥ 40 cạnh/s nhưng không thành chuỗi xung nhất quán (nhiễu, **và** cả tín hiệu sạch ngay dưới ngưỡng bắt ~900–1 150 RPM với ppr 1, xem dưới); `NONE` = ít hơn 40 cạnh/s và không có chuỗi xung hợp lệ |
-| `RNOISE=` | `CLEAN` / `WARN` / `NOISY` / `NO_SIGNAL` |
+| `SIG=` | `OK` = đo hợp lệ; `STALE` = đang `OK` thì mất xung lâu hơn 3 chu kỳ — kéo dài ~0,3 s (3 lần đánh giá 100 ms) rồi `NONE`/`LOST`; `LOST` = ≥ 40 cạnh/s nhưng không thành chuỗi xung nhất quán (nhiễu, **và** cả tín hiệu sạch ngay dưới ngưỡng bắt ~900–1 000 RPM với ppr 1, xem dưới); `NONE` = ít hơn 40 cạnh/s và không có chuỗi xung hợp lệ |
+| `RNOISE=` | `CLEAN` / `WARN` / `NOISY` / `NO_SIGNAL` / `AMBIG` (chuỗi xung mập mờ, ví dụ thêm một xung giữa chu kỳ hoặc hai xung không cách đều mỗi vòng: báo `SIG=LOST`, `RPM=0`, E06 vẫn xét trên giá trị ứng viên) / `UNTRUSTED` (`SIG=OK` nhưng chưa đáng tin: bắt được ở > 25 000 RPM hoặc không giảm khi đề và nhiên liệu đều tắt — không là bằng chứng trục quay) |
 | `RQ=` | chất lượng 0–100: % khoảng cách giữa các xung khớp với chu kỳ đo được |
 | `REDGE=` | số cạnh thô mỗi giây mà ngắt nhận được (đếm cả cạnh lên và cạnh xuống), trước khi lọc |
 
@@ -125,10 +125,10 @@ Với tín hiệu sạch mỗi xung có đúng một cạnh lên và một cạn
 giây được tính trên cửa sổ 100 ms nên dao động mạnh ở tốc độ thấp — so sánh bằng tổng đếm, không bằng giá trị /s.
 
 Dải đo của firmware [TÍNH theo `RpmV2.h` + mô phỏng với chính file đó]: để vào `SIG=OK` cần 8 chu kỳ mới nhất lệch nhau
-≤ 15 % và cả 8 đều kết thúc trong 400 ms gần nhất; một xung chỉ được ghi khi nửa chu kỳ tích cực của nó kết thúc, nên cần
-khoảng (7,5 chu kỳ + độ trễ đánh giá) ≤ 400 ms → bắt được từ **~1 150 RPM** (ppr 1; ~575 RPM với ppr 2; ~1 100–1 160 RPM tùy
-độ rộng xung). Ngay dưới ngưỡng này (~900–1 150 RPM với ppr 1, ~450–575 RPM với ppr 2) tín hiệu sạch vẫn cho `NONE` và ở
-một số khung `LOST` (khi một cửa sổ 100 ms có ≥ 4 cạnh) — không phải nhiễu. Từ ngưỡng tới ~1 250 RPM có thể thỉnh thoảng
+≤ 15 % và cả 8 đều kết thúc trong 500 ms gần nhất; một xung chỉ được ghi khi nửa chu kỳ tích cực của nó kết thúc →
+bắt được từ **~900–1 000 RPM** (ppr 1, tùy độ rộng xung: ~880 RPM ở 10 %, ~900 RPM ở 50 %, ~1 000 RPM ở 90 % chu kỳ;
+~450–500 RPM với ppr 2) [TÍNH: mô phỏng xung sạch với chính `RpmV2.h`]. Ngay dưới ngưỡng này tín hiệu sạch vẫn cho `NONE`
+và ở một số khung `LOST` (khi một cửa sổ 100 ms có ≥ 4 cạnh) — không phải nhiễu. Từ ngưỡng tới ~1 250 RPM có thể thỉnh thoảng
 rơi khỏi `OK`; mọi phép kiểm firmware bằng khí nén làm ở tốc độ ổn định **≥ ~1 400 RPM**. Đã `OK` thì bám tiếp khi giảm tốc
 tới khoảng **350–500 RPM** (ppr 1), rồi chuyển thẳng `OK` → `NONE` (khi trôi dừng đều không có `STALE`: `STALE` chỉ xuất hiện
 khi xung mất đột ngột). Quay tay chậm (vài vòng/s) cho `SIG=NONE` là đúng — kiểm dạng sóng bằng DSO, kiểm firmware bằng khí
@@ -162,7 +162,10 @@ Kỳ vọng: U16 4,94–5,12 V [ĐO trước đây]; U14 2,47–2,53 V [ĐO]; U2
 Kỳ vọng: 1 chu kỳ/vòng; biên độ gần như không đổi khi đổi tốc độ quay (KMZ10A đo từ trường, không đo tốc độ biến thiên;
 giữa nam châm và cảm biến không có vách kim loại). Mức DC tại U3 khi đứng yên: VREF ± ~0,15 V do offset cầu (±7,5 mV × 19,3) [TÍNH], cộng phần do từ trường tĩnh (Trái
 Đất, rotor starter đứng yên — xem M0.4b).
-Số chu kỳ/vòng là giá trị `ppr` (1 hoặc 2). Nếu 2: cảm biến có thể đang gần bão hòa — vẫn đặt `ppr 2` và ghi chú.
+Số chu kỳ/vòng là giá trị `ppr` (1 hoặc 2). Nếu 2: cảm biến có thể đang gần bão hòa — ghi chú, và chỉ đặt `ppr 2` khi
+dao động ký cho thấy hai xung gần bằng nhau, cách đều (±15 %) mỗi vòng ở nhiều tốc độ; không chắc thì giữ `ppr 1`
+(đọc cao gấp đôi = E06 sớm, an toàn; `ppr 2` khi mất một trong hai xung đọc nửa tốc độ và E06 chỉ cắt ở khoảng gấp đôi
+giới hạn — xem mục "Cảm biến RPM: chọn `ppr`" trong `PROJECT_CURRENT/README.md`).
 
 **M0.4 Từ trường của starter.**
 (a) Starter không cấp điện và tách khỏi trục (nếu cơ cấu cho phép), giữ đúng vị trí lắp: quay riêng rotor starter bằng
@@ -357,7 +360,8 @@ Chỉ khi A1–A4 đạt mới dùng RPM để ra quyết định khi chạy có
 
 ## 9. Cài đặt firmware sau khi sửa
 
-- `set ppr <n>`: số chu kỳ mỗi vòng đo ở M0.3 (dự kiến 1), xác nhận lại ở A4.
+- `set ppr <n>`: số chu kỳ mỗi vòng đo ở M0.3 (dự kiến 1), xác nhận lại ở A4. **Khuyến nghị `set ppr 1`**, trừ khi dao
+  động ký cho thấy hai xung gần bằng nhau, cách đều (±15 %) mỗi vòng ở nhiều tốc độ (xem M0.3).
 - `set rpmedge falling`.
 - `set maxrpm <giới hạn>` trước, rồi `set rpmfilter <µs>`. `rpmfilter` = độ rộng xung tối thiểu: đoạn cao/thấp ngắn hơn
   bị bỏ qua (chống rung cạnh). Firmware nhận 20–250 µs nhưng tự kẹp về **0,30 × 60 000 000 / (maxrpm × 1,15 × ppr)** và

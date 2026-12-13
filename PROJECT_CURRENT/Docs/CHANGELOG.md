@@ -1,5 +1,43 @@
 # Ardu ECU Manual V1 - Changelog & Version History
 
+## [Unreleased]
+> Chưa có thay đổi nào dưới đây được chạy trên động cơ thật hoặc board ECU thật (chỉ mô phỏng trên máy tính). Trước lần
+> chạy có nhiên liệu đầu tiên: `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`. Chi tiết: `PROJECT_CURRENT/README.md`.
+
+### Firmware
+- Lỗi tự động `E02`..`E07` được chốt (`TRIP=`), lệnh thêm nhiên liệu / đánh lửa bị từ chối (`TRIP_LATCHED`) cho tới lệnh `ack` (`EV:ACK|E0n`, chỉ khi nhiên liệu tắt); lỗi thứ hai khi đang chốt báo `EV:TRIP2|E0n`.
+- Giữ 1,5 s sau mỗi lần dừng (`ESTOP_HOLD`); dừng khẩn cấp in đúng một dòng `EV:A03|...` / `EV:A04` theo bảng quyết định thổi làm mát; thổi fail-closed khi EGT không hợp lệ (quyết theo lịch sử) và tự kết thúc (`EV:A06|COOL_DONE|EGT=..` / `EV:A06|COOL_TIMEOUT`); ALL-OFF cảnh báo khi máy có thể còn nóng.
+- Giám sát liên kết: lệnh `hb` của dashboard, `set linktimeout <0|1000..10000>` (mặc định 3000 ms), `ERR:E04|LINK_LOST|MS=..`, `EV:LINK|ARMED` / `EV:LINK|DISARMED`.
+- Bộ giám sát `esp_timer` (50 ms): cắt nhiên liệu / bugi khi vòng lặp treo > 800 ms (`ERR:E05`), tự đọc nút dừng cứng (một lần báo mỗi lần nhấn; nút LOW từ lúc khởi động không được coi là nhấn); task WDT 8 s; bộ phát hiện sụt áp bật mặc định.
+- Module RPM mới `RpmV2.h` thay bộ lọc cũ và bảng học PWM: chỉ giá trị đo, `SIG=OK|STALE|LOST|NONE`, `RNOISE` (thêm `AMBIG`, `UNTRUSTED`), `E06` (2 lần đánh giá hoặc đường nhanh ≥ 85 %), `E07` mất RPM, `EV:W07` / `EV:W08`, nhận dạng cặp xung không cách đều; `set ppr 1|2`, `set rpmedge`, `set rpmfilter <20..250>` (kẹp theo `maxrpm` / `ppr`); bỏ `rpmlearn`, `set rpmcal` thành no-op.
+- Module EGT mới `EgtGuard.h`: đọc MAX31855 bit-bang, kiểm tra khung, lọc trung vị 3, `E02` theo 2 trong 3 mẫu, `E03` theo 3 quy tắc (`FAULT=UNCONFIRMED` khi không có mẫu được xác nhận); lệnh thêm nhiên liệu bị từ chối khi EGT không hợp lệ (`EGT_INVALID`).
+- Khóa liên động khởi động: `ign on` khi nhiên liệu đang chảy / bật bơm khi bugi bật cần bằng chứng trục quay (`NO_ROTATION`).
+- Giao thức serial: CRC-8 tùy chọn, lệnh dừng luôn chạy trước, dòng cũ / nhiễu bị bỏ, TX không chặn (`ERR:REFUSED|BUSY|..`, `EV:RX_BUSY|DROPPED=..`, `txmin` / `rxdrop` trong `status`), mọi lệnh bị từ chối trả `ERR:REFUSED|<lý do>|<lệnh>`; telemetry thêm `PROTO`, `TRIP`, `LINK`, `PURGE`, `LIVE`, `RQ`, `REDGE`, `LOOP`; `EV:BOOT|RST=..|VER=..|PROTO=2|BUILD=..`; `CONFIG_DATA` thêm `PPR`, `RPM_FILTER`, `RPM_EDGE`, `LINK_TO`, `PROTO`, `BUILD`.
+- Cấu hình: lúc khởi động chỉ đọc NVS; `savecfg` xuất `/ECUCFG.TXT` không kèm mật khẩu Wi-Fi; `loadcfg` nhập vào RAM + NVS, bỏ qua khóa đầu ra; ghi NVS được hoãn khi động cơ hoạt động; giá trị lưu ngoài khoảng được sửa (về mặc định hoặc kẹp) kèm thông báo `CFG(..)`.
+- HTTP OTA: URL mặc định để trống, kiểm tra MD5 (`x-MD5`), xác nhận trong 30 s, chỉ khi động cơ dừng và EGT hợp lệ ≤ 100 °C (`ENGINE_HOT`, `force` bỏ qua kiểm tra EGT); mã lỗi `EV:OTA_ERR|..` cụ thể; ArduinoOTA chỉ có trong bản bench (`ECU_ENABLE_ARDUINO_OTA=1` + mật khẩu).
+- Wi-Fi: `set wifi "<ssid có dấu cách>" <mật khẩu>`, hết thời gian kết nối 20 s, kết quả quét mã hóa `%XX`; mật khẩu được che trong echo.
+- Log SD: cột mới `sig`, `trip`; tự mount lại thẻ mỗi 10 s khi ghi lỗi; dòng phân cách khi đã dùng hết 1000 tên file; `set sdlog on` khởi động logger khi thẻ được cắm sau khi bật nguồn.
+
+### Dashboard
+- Không tự gửi cấu hình khi kết nối (chỉ đọc `getcfg`); ngưỡng chỉ gửi khi bấm "📤 Gửi ECU".
+- Thanh an toàn cố định (DỪNG KHẨN CẤP [Space], TẮT TOÀN BỘ [Shift+Space]), lệnh dừng gửi lại tới khi ECU xác nhận và báo động khi không có xác nhận; heartbeat `hb` chạy trong Web Worker; chặn tải lại trang khi động cơ hoạt động.
+- Băng lỗi chốt với nút "✅ ACK (xóa chốt lỗi)", cảnh báo máy còn nóng với nút "🌀 Thổi làm mát (coolstop)", băng "⏳ ECU ĐANG KHỞI ĐỘNG", băng khởi động lại có nguyên nhân, kiểm tra `BUILD` sau khi nạp USB.
+- Kết nối lại cần bấm lần hai khi trạng thái cuối chưa "đã dừng và nguội"; ô "⌨️ Lệnh nâng cao" chặn lệnh bật đầu ra và cần gửi lại cho `loadcfg` / `ota confirm force`.
+- Console che mật khẩu Wi-Fi trong `set wifi ...`; dữ liệu gửi cho trợ lý AI che thêm tên Wi-Fi, địa chỉ IP, URL; token
+  quản trị chỉ giữ trong phiên của tab (`sessionStorage`).
+
+### Server
+- Upload firmware và phân tích log yêu cầu token quản trị (`ADMIN_TOKEN`, header `Authorization: Bearer`); kiểm tra ảnh firmware khi upload; giới hạn tần suất yêu cầu.
+- File phục vụ được giới hạn trong các thư mục dự định; firmware upload lưu ở `UPLOAD_DIR` (ngoài `PROJECT_CURRENT`); thêm header bảo mật.
+- `/firmware.bin` gửi `x-MD5` và trả 304 khi ECU đã chạy đúng bản đó; prompt trợ lý AI theo đúng firmware và dashboard hiện tại; `.env.example` mô tả mọi thiết lập.
+
+### CI
+- Chạy kiểm thử trên máy tính (`tests/host/run.sh`) trước khi biên dịch; ghim `arduino-cli` 1.6.0 và core `esp32:esp32@3.3.11`; biên dịch với `--warnings all`; kiểm tra ảnh firmware (định dạng, kích thước phân vùng) trước khi commit; không push khi nhánh đã thay đổi.
+- Triển khai chỉ chạy trong repository này, sau khi biên dịch thành công trên nhánh mặc định.
+
+### Docs
+- README: tham chiếu lệnh / mã lỗi / telemetry, thay đổi hành vi, giới hạn đã biết, khuyến nghị `ppr`; checklist chạy thử trên bàn `BENCH_DRY_RUN_CHECKLIST.md`; README cho kiểm thử trên máy tính; tài liệu sửa mạch RPM và nối đất EGT / glow plug.
+
 ## [v8.0] - 2026-08-24
 - **CI/CD Auto Release**: Automatically incremented version to v8.0.
 - Synchronized Web UI v8.0 and Firmware ECU_ManualV1.ino (VER=8.0).

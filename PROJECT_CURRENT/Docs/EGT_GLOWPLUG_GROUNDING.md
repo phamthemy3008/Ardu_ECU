@@ -21,15 +21,21 @@ Quy ước: **[ĐO]** số đo/log thực tế, **[TÍNH]** tính toán, **[CHƯ
 - MAX31855 tự nối chân T− vào GND bên trong chip khi đo; datasheet ghi "T−: không nối GND". Với đầu dò grounded junction,
   mối nối nóng = vỏ đầu dò = **thân động cơ**, nên thân động cơ đã nối về GND của ECU qua dây T−.
 - Nếu thân động cơ có **thêm một đường DC nữa** về GND ECU/ESC (ví dụ âm pin glow chung với âm pin ESC/ECU, giá đỡ kim loại
-  nối âm pin, dây shield nối vào vỏ đầu dò, que mát máy hiện sóng kẹp vào thân máy):
+  nối âm pin, dây shield nối vào vỏ đầu dò, que mát máy hiện sóng kẹp vào thân máy, board cảm biến RPM bắt vào thân máy
+  bằng vít/giá kim loại (GND board = GND ECU qua cáp)):
   - MAX31855 báo lỗi `SHORT_GND` liên tục → EGT không hợp lệ; hoặc
   - dòng chạy qua chân T− tạo sai số: 1 mV ≈ 24 °C với cặp nhiệt K [TÍNH]. Dòng glow vài ampe qua thân máy đủ gây sai
     số hàng trăm độ hoặc tràn thang.
-- Log SD hiện có: EGT hợp lệ ≈ 99,9 % số dòng; 0 dòng lỗi khi bơm chạy; 44/46 dòng lỗi thuộc **một** đợt duy nhất (ECU222,
-  ~21 s, starter quay đều khi máy đang nguội, bơm tắt) [ĐO]. Tương quan "starter gây lỗi EGT" không có ý nghĩa thống kê;
-  nguyên nhân đợt đó **[CHƯA BIẾT]** (log cũ không ghi loại lỗi).
-- Tỉ lệ hợp lệ cao như vậy cho thấy hiện tại một trong hai điều đúng: mối nối thực ra cách điện, hoặc nguồn glow đang thả
-  nổi so với GND ECU. Phải xác nhận điều nào (T1, T2) trước khi tin vào bảo vệ EGT trong lúc đánh lửa.
+- Log SD hiện có [ĐO]: 71 log của firmware mới hơn — 45 395 dòng DATA, 50 dòng EGT không hợp lệ (≈ 99,9 % hợp lệ), 0 dòng
+  lỗi khi bơm chạy; phần lớn số dòng lỗi (44 dòng EGT trống) thuộc **một** đợt duy nhất (ECU222): một lần quay nguội
+  chỉ có starter (starter 1260 µs, glow TẮT, bơm tắt, van đóng), kéo dài ~28 s với tổng thời gian lỗi ~21 s. 200 log cũ
+  hơn có 66 dòng lỗi, trong đó 4 dòng lẻ khi bơm đang chạy (ECU045, ECU046 × 2, ECU048). Tương quan "starter gây lỗi EGT"
+  không có ý nghĩa thống kê; nguyên nhân đợt ECU222 **[CHƯA BIẾT]** (firmware cũ không ghi các bit lỗi của MAX31855).
+  Glow TẮT suốt đợt đó, nên dòng về của glow plug **không** giải thích được đợt lỗi này.
+- Tỉ lệ hợp lệ cao như vậy cho thấy hiện tại một trong ba điều đúng: mối nối thực ra cách điện; nguồn glow đang thả nổi so
+  với GND ECU; hoặc đầu dò nối vỏ nhưng vỏ đầu dò không tiếp xúc DC với thân động cơ (ống ép / gioăng cách điện, băng
+  PTFE, lớp oxit ở ren). Phải xác nhận điều nào (T1, T1b, T2) trước khi tin vào bảo vệ EGT trong lúc đánh lửa. Trường hợp
+  thứ ba có thể tự thay đổi khi tháo lắp lại đầu dò (ví dụ thay ống ép) — T1 và T2 không phát hiện được, chỉ T1b.
 - MAX31856 không gỡ được ràng buộc này (dải đồng pha đầu vào hẹp); chỉ đầu dò cách điện hoặc mạch đo cách ly mới gỡ được.
 
 ## 3. Quy tắc nối dây
@@ -88,10 +94,17 @@ lớp oxit chỗ chạm que). Đo thêm T+ tới T− để tham chiếu.
 - Vài Ω trở xuống (cùng cỡ điện trở vòng T+–T−) → **mối nối nối vỏ**: áp dụng quy tắc 1–4 ở mục 3.
 - Hở mạch (OL) → **mối nối cách điện**.
 
+**T1b — Vỏ đầu dò có tiếp xúc DC với thân động cơ không.** Đầu dò đã lắp vào động cơ như khi chạy, rút khỏi module. Đo Ω
+từ vỏ đầu dò tới thân động cơ (cạo sạch chỗ chạm que). Ghi lại kết quả: vài Ω trở xuống = vỏ nối thân máy; hở mạch = vỏ
+không tiếp xúc DC với thân máy (trường hợp thứ ba ở mục 2: khi đó T1 / T2 không phát hiện được đường DC qua thân máy).
+Đo lại T1b sau **mỗi** lần tháo lắp đầu dò.
+
 **T2 — Thân động cơ có cách ly với GND ECU không.** Mọi nguồn TẮT (relay/công tắc mở) nhưng mọi pin và dây cắm đúng như khi
-chạy. Rút đầu dò khỏi module. Đo Ω giữa thân động cơ và GND ECU (ví dụ chân 2 của RPM_PIN_IN1, hoặc cực GND của U10).
+chạy. Rút đầu dò khỏi module. Giữa thân động cơ và GND ECU (ví dụ chân 2 của RPM_PIN_IN1, hoặc cực GND của U10): **đo V DC
+trước (phải ≈ 0 V) rồi mới đo Ω** — đo Ω trên mạch còn điện áp cho số sai.
 - Đạt: hở mạch, > 1 MΩ. (Ví dụ: chênh 12 V qua 1 MΩ = 12 µA; qua ~3 Ω dây T− chỉ gây ~0,9 °C [TÍNH].)
-- ~0 Ω: có đường DC thứ hai (thường gặp nhất: âm pin glow chung với âm pin ESC/ECU) → sửa trước khi chạy với đầu dò nối vỏ.
+- ~0 Ω: có đường DC thứ hai (thường gặp nhất: âm pin glow chung với âm pin ESC/ECU; hoặc board cảm biến RPM bắt vào thân
+  máy bằng vít/giá kim loại — GND board = GND ECU qua cáp) → sửa trước khi chạy với đầu dò nối vỏ.
 
 **T3 — Kiểm tra với glow thật** (động cơ nguội, không nhiên liệu, đầu dò cắm lại). Bật glow 3 s rồi tắt, theo dõi `EGT=`
 trên dashboard: EGT phải luôn hợp lệ và không có bước nhảy tức thời đúng lúc bật/tắt (nhiệt thật thay đổi chậm). Có bước
@@ -108,12 +121,17 @@ nhảy hoặc `ERR(SHORT_GND)` → dòng glow đang đi qua dây T−: quay lạ
 - EGT hợp lệ = có giá trị đã lọc mới hơn 600 ms. Khi không hợp lệ, telemetry hiện `EGT=ERR(<loại lỗi>)`, log SD để trống
   cột nhiệt độ.
 - Khi EGT không hợp lệ: lệnh `pump <us>` > 1000, `valve1 on`, `valve2 on` bị từ chối (`ERR:REFUSED|EGT_INVALID|<lệnh>`).
-- Đang có nhiên liệu mà EGT không hợp lệ liên tục ≥ 1 s: `ERR:E03|EGT_INVALID|FAULT=<loại lỗi>` → dừng khẩn cấp (bơm và
-  glow tắt ngay, đóng van), lỗi được chốt cho tới khi gửi `ack` (chỉ nhận khi nhiên liệu đã tắt).
-- Thổi làm mát sau dừng khẩn cấp chạy khi EGT không hợp lệ hoặc > 80 °C (an toàn theo hướng thổi); tự dừng khi EGT hợp lệ
-  < 80 °C liên tục 5 s, giới hạn 120 s (60 s nếu EGT không hợp lệ suốt thời gian thổi).
-- Quá nhiệt (E02): khi có nhiên liệu, EGT > `egtmax`, hoặc EGT > 100 °C và dự báo 3 s > `pegtmax`, ở 2 mẫu liên tiếp;
-  mẫu đầu tiên sau khi mất tín hiệu cũng được xét.
+- Đang có nhiên liệu mà EGT không hợp lệ liên tục ≥ 1 s, hoặc hơn nửa số lần đọc (≥ 13 / 24, khoảng 2,9 s) kể từ khi có
+  nhiên liệu là khung lỗi / bị loại, hoặc ≥ 1,8 s kể từ khi có nhiên liệu chưa có mẫu nào được xác nhận:
+  `ERR:E03|EGT_INVALID|FAULT=<loại lỗi>` (`FAULT=UNCONFIRMED` cho quy tắc cuối) → dừng khẩn cấp (bơm và glow tắt ngay,
+  đóng van), lỗi được chốt cho tới khi gửi `ack` (chỉ nhận khi nhiên liệu đã tắt).
+- Thổi làm mát sau dừng khẩn cấp chạy khi EGT hợp lệ > 80 °C, hoặc khi EGT không hợp lệ mà không loại trừ được máy nóng
+  (từ lúc khởi động đã cấp nhiên liệu / bật glow, đã thấy EGT ≥ 80 °C, hoặc lần khởi động không phải bật nguồn) — an toàn
+  theo hướng thổi; với E03 luôn quyết theo lịch sử đó. Tự dừng khi EGT hợp lệ < 80 °C liên tục 5 s, giới hạn 120 s (60 s
+  nếu EGT không hợp lệ suốt thời gian thổi).
+- Quá nhiệt (E02): khi có nhiên liệu, mẫu hiện tại vượt và ít nhất 2 trong 3 mẫu gần nhất vượt ("vượt" = EGT > `egtmax`,
+  hoặc EGT > 100 °C và dự báo 3 s > `pegtmax`). Mẫu tạm sau khi mất tín hiệu (2 khung tốt đầu tiên) được tính phiếu nhưng
+  không tự hoàn tất E02; mẫu được xác nhận (khung thứ 3) mới hoàn tất.
 - `ota confirm` bị từ chối khi EGT không hợp lệ hoặc > 100 °C (trừ `ota confirm force`).
 
 Đọc loại lỗi khi chẩn đoán: `SHORT_GND` lặp lại → nghi đường DC thứ hai (T2); `OPEN` → đứt dây/giắc đầu dò; khung bị loại
@@ -124,6 +142,7 @@ không có bit lỗi → cáp 6 chân, giắc, tiếp xúc CS/DO hoặc nhiễu.
 - Pin nào cấp cho glow plug và cực âm của nó có chung với ESC/ECU không.
 - Mối nối đầu dò có thật sự nối vỏ không (T1).
 - Module MAX31855 đã có tụ 10 nF giữa T+/T− chưa.
-- Nguyên nhân đợt lỗi EGT ~21 s trong ECU222 và 1,5 s đọc 0,0 °C trong ECU220 (lúc mọi ngõ ra tắt) — firmware cũ không ghi
-  loại lỗi. Firmware mới hiện loại lỗi trên telemetry (`EGT=ERR(...)`) và ghi vào dòng sự kiện khi có trip E03; khi gặp lại
+- Nguyên nhân đợt lỗi EGT trong ECU222 (một lần quay nguội chỉ có starter 1260 µs, glow TẮT, bơm tắt; ~28 s, tổng thời
+  gian lỗi ~21 s — không phải do dòng về của glow) và 1,5 s đọc 0,0 °C trong ECU220 (lúc mọi ngõ ra tắt) — firmware cũ
+  không ghi các bit lỗi của MAX31855. Firmware mới hiện loại lỗi trên telemetry (`EGT=ERR(...)`) và ghi vào dòng sự kiện khi có trip E03; khi gặp lại
   một đợt lỗi, lưu console dashboard để biết loại lỗi.

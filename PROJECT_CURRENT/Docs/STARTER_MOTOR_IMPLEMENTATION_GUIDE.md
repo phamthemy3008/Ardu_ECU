@@ -251,7 +251,7 @@ Từ lúc này, hành trình ga của ESC đã được đồng bộ chuẩn xá
 - Lệnh Serial: `esccal start` (giữ 2000µs trên cả ESC bơm và ESC starter tối đa 5 giây rồi về 1000µs, không treo vòng lặp ECU) và `esccal cancel` (hủy giữa chừng, về an toàn ngay; mọi lệnh dừng như `estop`, `alloff` cũng hủy)
 - Nút bấm trên dashboard (tab Settings), có bước xác nhận nhắc tháo bánh răng/củ đề trước
 - Bị từ chối khi động cơ đang chạy (`ERR:REFUSED|ENGINE_LIVE`), khi đang chốt lỗi hoặc ngay sau dừng khẩn cấp; trong lúc cân chỉnh van luôn đóng, glow tắt và mọi lệnh điều khiển khác bị từ chối
-- ⚠️ Chỉ bấm `esccal start` khi **pin ESC đang rút**, rồi cắm pin trong vòng 5 giây. Nếu ESC đã có điện và đã arm, 2000µs là **ga tối đa**: starter quay hết cỡ và bơm bơm hết cỡ — tháo củ đề/khớp starter và tháo ống dầu bơm khỏi động cơ trước khi cân chỉnh
+- ⚠️ Chỉ bấm `esccal start` khi **pin ESC đang rút**, rồi cắm pin trong vòng 5 giây. Nếu ESC đã có điện và đã arm, 2000µs là **ga tối đa**: starter quay hết cỡ và bơm bơm hết cỡ — luôn rút pin ESC trước khi gửi `esccal start`; nếu buộc phải cân chỉnh khi ESC đã có điện: tháo củ đề/khớp starter và rút dây motor bơm khỏi ESC bơm (hoặc nhấc ống hút ra khỏi bình và dẫn ống ra vào bình hứng) — không tháo ống dầu ở phía động cơ (van đóng trong lúc cân chỉnh: bơm sẽ phun dầu ra ngoài hoặc ép vào van đóng ở ga tối đa)
 
 ---
 
@@ -329,11 +329,12 @@ void loop() {
       Serial.print(currentPWM);
       Serial.println("us");
     } else {
-      // Đã đạt target, giữ nguyên
-      Serial.println("Target reached! Holding at ");
+      // Đã đạt target: giữ tối đa 10 s rồi về 1000µs và dừng (không giữ mãi)
+      Serial.print("Target reached, holding 10 s at ");
       Serial.println(targetPWM);
-      
-      // Giữ mãi mãi (hoặc set timeout để dừng)
+      delay(10000);
+      starterMotor.writeMicroseconds(1000);
+      Serial.println("Back to 1000us - done (reset the board to run again)");
       while (true) {
         delay(100);
       }
@@ -344,60 +345,101 @@ void loop() {
 
 #### **Phiên Bản 2: Dùng LEDC (ESP32 native, không cần Servo library)**
 
+> Điều kiện trước khi chạy sketch này: động cơ **khô** (không nhiên liệu, dây motor bơm rút khỏi ESC bơm), **pin glow
+> rút**, khu vực cửa hút trống. Sketch giữ mức đích tối đa 10 s rồi tự về 1000µs; gõ `s` + Enter trong Serial Monitor để
+> về 1000µs ngay bất cứ lúc nào. Không chạy sketch này khi ECU đang điều khiển động cơ.
+
 ```cpp
-// ESP32 LEDC PWM (Arduino core ESP32 >= 3.x: ledcAttach/ledcWrite theo CHÂN)
+// ESP32 LEDC PWM trực tiếp (không dùng thư viện Servo/ESP32Servo).
+// Core ESP32 >= 3.x: ledcAttach/ledcWrite theo CHÂN; core < 3: ledcSetup + ledcAttachPin + ledcWrite theo KÊNH.
 const int MOTOR_PIN = 25;        // ESC starter trên board ECU (U4 chân 3); ESC bơm là GPIO26
 const int LEDC_FREQ = 50;        // 50Hz cho servo/ESC
 const int LEDC_RES = 16;         // 16-bit resolution
+const int LEDC_CH = 0;           // chỉ dùng với core < 3
 const int PWM_MIN = 1000;        // µs
 const int PWM_MAX = 2000;        // µs
+const unsigned long HOLD_MS = 10000;   // giữ mức đích tối đa 10 s
 
 int currentPWM = 1000;
 int targetPWM = 1450;
 unsigned long previousMillis = 0;
+unsigned long holdStart = 0;
+bool holding = false, done = false;
 const int rampInterval = 10;     // ms
+
+// Hàm chuyển đổi µs → duty cycle LEDC
+void writePWM(int microSeconds) {
+  if (microSeconds < PWM_MIN) microSeconds = PWM_MIN;
+  if (microSeconds > PWM_MAX) microSeconds = PWM_MAX;
+  // LEDC 50Hz → 1 chu kỳ = 20ms = 20000µs
+  // duty = microSeconds / 20000 × (2^16 - 1): 1000µs → 3276 (5%), 2000µs → 6553 (10%)
+  uint32_t duty = (uint32_t)microSeconds * 65535UL / 20000UL;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(MOTOR_PIN, duty);
+#else
+  ledcWrite(LEDC_CH, duty);
+#endif
+}
+
+void stopMotor(const char* why) {
+  currentPWM = PWM_MIN;
+  writePWM(PWM_MIN);
+  done = true;
+  Serial.print("STOP (");
+  Serial.print(why);
+  Serial.println(") -> 1000us. Reset the board to run again.");
+}
 
 void setup() {
   Serial.begin(115200);
-  
+
   // Cấu hình LEDC
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcAttach(MOTOR_PIN, LEDC_FREQ, LEDC_RES);
-  
+#else
+  ledcSetup(LEDC_CH, LEDC_FREQ, LEDC_RES);
+  ledcAttachPin(MOTOR_PIN, LEDC_CH);
+#endif
+
   // Khởi tạo ESC
   writePWM(1000);
-  Serial.println("ESC initialized at 1000us");
-  
+  Serial.println("ESC initialized at 1000us. Send 's' to stop at any time.");
+
   delay(3000);
   Serial.println("Ready to ramp up...");
 }
 
 void loop() {
+  // Dừng ngay: 's' qua Serial
+  while (Serial.available()) {
+    char c = Serial.read();
+    if ((c == 's' || c == 'S') && !done) stopMotor("serial 's'");
+  }
+  if (done) return;
+
   unsigned long currentMillis = millis();
-  
+  if (holding) {
+    if (currentMillis - holdStart >= HOLD_MS) stopMotor("10 s hold over");
+    return;
+  }
   if (currentMillis - previousMillis >= rampInterval) {
     previousMillis = currentMillis;
-    
+
     if (currentPWM < targetPWM) {
       currentPWM++;
       writePWM(currentPWM);
-      
+
       Serial.print("PWM: ");
       Serial.print(currentPWM);
       Serial.println("us");
     } else {
       Serial.print("Target reached at ");
-      Serial.println(targetPWM);
-      delay(1000000);  // Dừng forever
+      Serial.print(targetPWM);
+      Serial.println("us - holding max 10 s");
+      holding = true;
+      holdStart = currentMillis;
     }
   }
-}
-
-// Hàm chuyển đổi µs → duty cycle LEDC
-void writePWM(int microSeconds) {
-  // LEDC 50Hz → 1 chu kỳ = 20ms = 20000µs
-  // duty = microSeconds / 20000 × (2^16 - 1): 1000µs → 3276 (5%), 2000µs → 6553 (10%)
-  uint32_t duty = (uint32_t)microSeconds * 65535UL / 20000UL;
-  ledcWrite(MOTOR_PIN, duty);
 }
 ```
 
@@ -409,7 +451,8 @@ void writePWM(int microSeconds) {
    - Lần 3: `targetPWM = 1400`
    - Lần 4: `targetPWM = 1450` (mục tiêu)
 
-2. **Cấp nguồn**: 
+2. **Cấp nguồn** (trước đó: động cơ khô — dây motor bơm rút khỏi ESC bơm, pin glow rút, cửa hút trống; mỗi lần chạy
+   sketch tự về 1000µs sau 10 s ở mức đích, `s` + Enter để dừng ngay):
    - Pin 3S cho ESC
    - BEC 5V cho Arduino/ESP32
    - Cắm cáp từ GPIO (Arduino pin 9 / ESP32 GPIO25 = header U4 chân 3 trên board ECU) vào chân tín hiệu ESC
