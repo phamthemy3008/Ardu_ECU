@@ -104,7 +104,8 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
   README / prompt / báo cáo cuối. Hai phiếu đã soạn sẵn, chạy được ngay bằng chế độ `verify` của `tools/wf_orders.js`:
   `orders/order-v6-measure.md` (key `r6-fw-rpm`) và `orders/order-v6-text.md` (key `v6-text`, bản đồ nguồn
   `notes/X-v6-text.md`). Tóm tắt số đo và quyết định: `review2/docs-carry-forward.md` mục M.
-- Báo cáo cuối đã gửi cho chủ repo (không nằm trong repo). Version chưa tăng.
+- Báo cáo cuối cho chủ repo: `BAO_CAO_CUOI.md` trong thư mục này (viết khi nhánh ở `7a54a8e`; commit thêm sau đó chỉ
+  đưa file báo cáo vào repo, không đổi code). Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên ECU thật hay động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu
   với firmware của nhánh này** cho tới khi làm xong checklist chạy thử trên bàn
   (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) và chủ repo trả lời các quyết định mở
