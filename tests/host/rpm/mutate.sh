@@ -264,10 +264,6 @@ ACCEPTED = {
          "evaluation, which sets refMs_ = now anyway",
   "K25": "the sketch calls clearTrips() only with fuel off ('ack' is refused while fuel is on), and every update() with "
          "fuel off clears the pair memory already",
-  "B06": "differs only after a ppr-1 doubled train longer than RELOCK_MS: the original lets the reference die, takes the "
-         "doubled value as the new reference and reads the returning single train as a halving (not VALID, x 2 for E06, "
-         "E07 when qualified), the mutant keeps the old reference alive and reads it VALID again; no E06 is lost and no "
-         "wrong VALID was found (doubled trains of 1.5..3.5 s, also while the speed changes at 10k..20k RPM/s)",
   "B08": "the multiplier differs from 1 only when the single train of the same evaluation is a halving (x 2); the mutant "
          "then doubles the fast-path value of the pair sums: an earlier E06, never a later one",
   "B09": "the pair value is also kept when a single train is higher; it only trips when it is above the limit, and then the "

@@ -31,6 +31,13 @@
 //     reference is a ppr-2 half-speed reading (second pulse not seen): a second pulse seen for < 800 ms in total
 //     returns the reading to half speed. At ppr 1 an ambiguous self-consistent train that contradicts the reference
 //     the same way (an extra pulse near mid-period) is not taken as the new reference.
+//     Limit at ppr 1 (a doubling contradicts whatever its age): a real rise of 1.8..2.2 x across a disturbance (a
+//     signal gap, noise) gives such a train at the true speed; it is not believed until the reference expires
+//     (RELOCK_MS after it was last set). The reading stays non-VALID meanwhile (E07 when qualified; qualification is
+//     delayed); E06 uses the higher candidate, on a clean train the true speed. Likewise, while a pair is established
+//     a measurement 1.6..2.5 x the kept reference is an occurrence also when it is a real rise; with random pulse loss
+//     after an established pair (20 % of the pulses) the E06 value can then be 0 for about 1 s while the true speed is
+//     above the limit (longer with more loss, which also defeats the acquisition).
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
@@ -643,9 +650,14 @@ private:
 
   void tripOverspeed(float v) { if (!overspeed_) { overspeed_ = true; tripRpm_ = v; } }
   // v is 1.6..4 x a live reference set by VALID evaluations (one to three extra pulses per period) and not physically
-  // reachable since. A doubling (1.8..2.2 x) contradicts at ppr 1 always (there the pair value is the over-read); at
-  // ppr 2 the time since the reference counts at most PAIR_AGE_MS for it, so a reference that aged while nothing could
-  // be measured does not make a doubling plausible.
+  // reachable since. A doubling (1.8..2.2 x) contradicts at ppr 1 always. It is applied to a pair candidate (at ppr 1
+  // the pair value is the over-read) and, on the ppr-1 path for ambiguous trains, to a self-consistent single train
+  // (an extra pulse near mid-period). That single train can also be the real speed after a fast 1.8..2.2 x rise across
+  // a signal gap or noise: it is then not taken as the reference, the reading stays non-VALID until the reference
+  // expires (RELOCK_MS; E07 when qualified, qualification delayed), and E06 uses the higher candidate, which on a
+  // clean train is the true speed (header comment: limit at ppr 1). At ppr 2 the time since the reference counts at
+  // most PAIR_AGE_MS for a doubling, so a reference that aged while nothing could be measured does not make it
+  // plausible.
   bool contradicts(float v, bool refLive, uint32_t nowMs) const {
     if (!(refLive && refValid_)) return false;
     const float k = v / refV_;
