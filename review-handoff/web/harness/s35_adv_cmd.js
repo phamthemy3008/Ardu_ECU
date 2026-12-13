@@ -6,7 +6,8 @@
 //  - a typed estop / alloff goes through the STOP lane (sent at once, "(ưu tiên)"); estop within 2 s of ALL-OFF -> alloff;
 //  - a paste with line breaks becomes ONE line; non-ASCII or > 120 characters -> nothing sent; Enter key repeat ignored;
 //  - Space inside the field types a space (no STOP); Escape leaves the field, Space then stops;
-//  - "set wifi" typed there is masked in the console like everywhere else;
+//  - "set wifi" typed there is masked in the console like everywhere else: the name is parsed as the firmware parses it
+//    (also "set wifi "<name>"<password>" without a blank), table + fuzz against a port of the firmware parse (mask_fuzz.js);
 //  - the same second step as the buttons: "ota confirm" while the hot-engine warning is shown, "ota confirm force" and
 //    "loadcfg" always: the first Enter only warns (text stays in the field), the same line again within 5 s sends it.
 const { openPage, connect, ecuSet, tx, Tester, sleep, toasts } = require('./lib');
@@ -109,6 +110,38 @@ new Tester('s35').run(async (T) => {
   out = await since(n);
   cons = await page.evaluate(() => consoleText('console'));
   T.check('"set wifi" sent unchanged (CRC ok), password masked in the console', out.length === 1 && /^set wifi "Lab" pass {2}word#[0-9A-F]{2}$/.test(out[0].raw) && out[0].crcOk && !/pass {2}word/.test(cons) && /set wifi "Lab" \*\*\*\*/.test(cons), out.map(e => e.raw));
+  // name parsed like the firmware: a closed quoted run (password may follow without a blank), a lone quote, else the
+  // first run without blanks; everything after the name is the password
+  for (const [typed, shown] of [['set wifi "Net"pw9secretA', 'set wifi "Net" ****'], ['set wifi "My Net"pw9secretB', 'set wifi "My Net" ****']]) {
+    n = await mark();
+    await submit(typed);
+    out = await since(n);
+    cons = await page.evaluate(() => consoleText('console'));
+    const txl = cons.split('\n').filter(l => /TX -> set wifi/.test(l)).pop() || '';
+    T.check(`"${typed}" sent unchanged, console shows "TX -> ${shown}" and no character of the password`,
+      out.length === 1 && out[0].raw.replace(/#[0-9A-F]{2}$/, '') === typed && out[0].crcOk && txl.endsWith('TX -> ' + shown) && !/pw9secret/.test(cons), { sent: out.map(e => e.raw), txl });
+  }
+  const MASK_TABLE = [
+    ['set wifi "Net"pw9secretA', 'set wifi "Net" ****'], ['set wifi "My Net"pw9', 'set wifi "My Net" ****'],
+    ['set wifi "My Net" pw9', 'set wifi "My Net" ****'], ['set wifi Plain pw9', 'set wifi Plain ****'],
+    ['set wifi Plain  pw 9', 'set wifi Plain ****'], ['SET WIFI "Net"PW9', 'SET WIFI "Net" ****'],
+    ['set   wifi   Plain pw9', 'set wifi Plain ****'], ['set wifi "Net pw9', 'set wifi " ****'],
+    ['set wifi off pw9', 'set wifi off ****'], ['set wifi Ne"t pw9', 'set wifi Ne"t ****'],
+    ['set wifi "" pw9', 'set wifi "" ****'], ['set wifi ""pw9', 'set wifi "" ****'], ['set wifi "a"b"c', 'set wifi "a" ****'],
+    ['set wifi Plain', 'set wifi Plain'], ['set wifi "My Net"', 'set wifi "My Net"'], ['set wifi Ne"t"pw9', 'set wifi Ne"t"pw9'],
+    ['set wifi ""', 'set wifi ""'], ['set wifi off', 'set wifi off'], ['SET WIFI OFF', 'SET WIFI OFF'],
+    ['set wifi disconnect', 'set wifi disconnect'], ['sdstatus', 'sdstatus'],
+  ];
+  const got = await page.evaluate((rows) => rows.map(([t]) => maskSecrets(normCmd(t))), MASK_TABLE);
+  const bad = MASK_TABLE.map(([t, w], i) => ({ t, w, g: got[i] })).filter(r => r.g !== r.w);
+  T.check(`console masking table (${MASK_TABLE.length} lines: quoted name with / without a blank, lone quote, empty name, upper case, off / disconnect / open network readable)`, bad.length === 0, bad);
+  {
+    const fz = require('./mask_fuzz');
+    const lines = fz.fuzzLines();
+    const items = await page.evaluate((ls) => ls.map(l => normCmd(l)).filter(Boolean).map(c => ({ c, masked: maskSecrets(c) })), lines);
+    const { leaked, differ } = fz.judge(items);
+    T.check(`fuzz (mask_fuzz.js, ${items.length} lines) against the firmware's parse: no password character shown, no difference`, leaked.length === 0 && differ.length === 0, { leaked: leaked.slice(0, 3), differ: differ.slice(0, 3) });
+  }
 
   // engine live -> disabled, focus released, Space stops
   await page.focus('#advCmdInput');

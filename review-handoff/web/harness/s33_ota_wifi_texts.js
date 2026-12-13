@@ -16,7 +16,9 @@
 //    that state ends with a new attempt, with "WIFI: Disconnected" (set wifi off) and with EV:BOOT;
 //  - restart (RST=SW) after a confirmed OTA update with the engine stopped but hot: same red banner and cooling button,
 //    the cause names the confirmed update; only for that restart, not after "No update pending", not for RST=POWERON;
-//    a USB-flash request ends with a connect made by the operator.
+//    a USB-flash request ends with a connect made by the operator; the update button names the requested update, a
+//    refusal / EV:OTA_ERR / EV:OTA_CANCELED / EV:OTA_NO_NEW_VER or a request older than 3 minutes gives the general
+//    cause list, the "EGT after the restart above 100 C" banner names the cause too.
 const { openPage, connect, tx, Tester, sleep, visible, toasts } = require('./lib');
 
 const OTA_CHECK_BTN = '#wifiTabContent_ota button:has-text("Kiểm Tra Bản Mới (HTTP OTA)")';
@@ -171,8 +173,8 @@ new Tester('s33').run(async (T) => {
   T.check('page served from a loopback address: warning next to "Dùng máy chủ này" (ECU cannot reach localhost / 127.x / ::1)',
     lbBox.shown && /ECU KHÔNG truy cập được địa chỉ đó/.test(lbBox.text) && /ECU KHÔNG truy cập được địa chỉ đó/.test(await last(/Đã gửi URL OTA/)),
     { box: lbBox, toast: await last(/Đã gửi URL OTA/) });
-  const lb = await page.evaluate(() => typeof isLoopbackHost !== 'function' ? 'isLoopbackHost missing' : ['localhost', '127.0.0.1', '127.8.9.10', '[::1]', 'app.localhost', '[::ffff:7f00:1]', 'ecu.example', '192.168.1.20', '10.0.0.5', '[fe80::1]', 'localhost.example.com', '128.0.0.1'].map(isLoopbackHost));
-  T.check('loopback hosts recognised (localhost, 127.0.0.0/8, ::1), LAN / public hosts not', JSON.stringify(lb) === JSON.stringify([true, true, true, true, true, true, false, false, false, false, false, false]), lb);
+  const lb = await page.evaluate(() => typeof isLoopbackHost !== 'function' ? 'isLoopbackHost missing' : ['localhost', '127.0.0.1', '127.8.9.10', '[::1]', 'app.localhost', '[::ffff:7f00:1]', 'ecu.example', '192.168.1.20', '10.0.0.5', '[fe80::1]', 'localhost.example.com', '128.0.0.1', 'localhost.', 'LocalHost.', 'app.localhost.', '0.0.0.0', '127.0.0.1.', 'localhost.example.com.', '0.0.0.1', 'ecu.example.'].map(isLoopbackHost));
+  T.check('loopback hosts recognised (localhost, 127.0.0.0/8, ::1, also with a trailing dot, 0.0.0.0), LAN / public hosts not', JSON.stringify(lb) === JSON.stringify([true, true, true, true, true, true, false, false, false, false, false, false, true, true, true, true, true, false, false, false]), lb);
   // the function itself refuses while the engine is live (not only the locked button)
   await page.evaluate(() => { window.__ecu.st.start = 1300; });
   await sleep(500);
@@ -250,6 +252,12 @@ new Tester('s33').run(async (T) => {
   await emit('WIFI: connect timeout');
   await sleep(400);
   T.check('time-out again -> "KHÔNG KẾT NỐI ĐƯỢC"', (await page.textContent('#wifiVal')) === 'KHÔNG KẾT NỐI ĐƯỢC');
+  // other WIFI: lines of the firmware ("wifi scan", "wifi status") do not end that state
+  await emit('WIFI: Starting async scan...');
+  await emit('WIFI: DISCONNECTED');
+  await sleep(400);
+  T.check('other "WIFI: ..." lines (scan start, "wifi status" -> "WIFI: DISCONNECTED") keep "KHÔNG KẾT NỐI ĐƯỢC" and its reason', (await page.textContent('#wifiVal')) === 'KHÔNG KẾT NỐI ĐƯỢC' && /ngừng thử lại/.test(await page.getAttribute('#wifiBadge', 'title')),
+    { chip: await page.textContent('#wifiVal'), title: await page.getAttribute('#wifiBadge', 'title') });
   await emit('WIFI: Disconnected & saved.');
   await sleep(400);
   T.check('"WIFI: Disconnected & saved." (set wifi off) with WIFI=OFF -> "TẮT", no time-out reason', (await page.textContent('#wifiVal')) === 'TẮT' && !/ngừng thử lại/.test(await page.getAttribute('#wifiBadge', 'title')),
@@ -340,4 +348,66 @@ new Tester('s33').run(async (T) => {
   T.check('USB-flash request, then a connect by the operator and a POWERON restart: general cause list', /RST=POWERON/.test(bu.text) && /Nguyên nhân có thể: mạch tự reset DTR\/RTS/.test(bu.text) && !/theo yêu cầu/.test(bu.text), bu.text);
   T.check('[restart after OTA] no page errors, no blocking dialogs', R.log.pageErrors.length === 0 && R.log.dialogs.length === 0, R.log.pageErrors);
   await R.close();
+
+  // ---------------- cause of the restart: update button, answers that end the request, 3-minute limit ----------------
+  {
+    const S = await openPage({ server: { csp: 'task' }, ecu: { teleMs: 200 } });
+    const sp = S.page;
+    await connect(sp);
+    const sEmit = (lines) => sp.evaluate((ls) => ls.forEach(l => window.__ecu.emit(l)), [].concat(lines));
+    const sBoot = () => sp.evaluate(() => ({ shown: document.getElementById('bootBanner').classList.contains('show'), text: document.getElementById('bootText').textContent }));
+    const clearBoot = () => sp.evaluate(() => { document.getElementById('bootBanner').classList.remove('show'); document.getElementById('bootText').textContent = ''; });
+    const GENERAL = /Nguyên nhân có thể: mạch tự reset DTR\/RTS/;
+    // update pending, engine stopped at 95 C (the ECU accepts "ota confirm"); the button needs a second click (hot warning)
+    const request = async () => {
+      await sp.evaluate(() => { const e = window.__ecu; e.st.egt = 95; e.otaPending = true; e.fields.OTA = 'PENDING_30S'; });
+      await sleep(700);
+      const k = (await tx(sp)).length;
+      await sp.evaluate(() => document.getElementById('otaConfirmBtn').click());
+      await sleep(150);
+      await sp.evaluate(() => document.getElementById('otaConfirmBtn').click());
+      await sleep(500);
+      return (await tx(sp)).slice(k).filter(e => e.cmd === 'ota confirm').length === 1 && (await sp.evaluate(() => window.__ecu.fields.OTA)) === 'BUSY';
+    };
+    // restart with the engine hot (kept state EGT 150 C -> red banner with the last state)
+    const hotRestart = async (pre) => {
+      await sp.evaluate(() => { window.__ecu.st.egt = 150; });
+      await sleep(600);
+      await clearBoot();
+      await sEmit([].concat(pre || [], 'EV:BOOT|RST=SW|VER=8.0|PROTO=2|BUILD=deadbeef'));
+      await sleep(400);
+      return sBoot();
+    };
+    let ok = await request();
+    let b = await hotRestart(OTA_OK);
+    T.check('"Cập Nhật Firmware Ngay" button, "HTTP OTA: SUCCESS", RST=SW: cause names the requested update ("xác nhận cập nhật OTA")',
+      ok && b.shown && /RST=SW/.test(b.text) && /Nguyên nhân: khởi động lại theo yêu cầu \(xác nhận cập nhật OTA lúc /.test(b.text) && !GENERAL.test(b.text), { ok, b });
+    for (const [label, answer] of [['ERR:REFUSED|ENGINE_HOT|ota confirm', 'ERR:REFUSED|ENGINE_HOT|ota confirm'], ['EV:OTA_ERR|NETWORK', 'EV:OTA_ERR|NETWORK'],
+      ['EV:OTA_CANCELED', 'EV:OTA_CANCELED'], ['EV:OTA_NO_NEW_VER', 'EV:OTA_NO_NEW_VER']]) {
+      await sleep(300);
+      ok = await request();
+      await sEmit(answer);
+      await sleep(300);
+      b = await hotRestart();
+      T.check(`request answered "${label}", then RST=SW: general cause list`, ok && b.shown && /RST=SW/.test(b.text) && GENERAL.test(b.text) && !/theo yêu cầu/.test(b.text), { ok, b });
+    }
+    // engine not kept hot, EGT above 100 C in the first telemetry after the restart: the cause is named in that branch too
+    await sleep(300);
+    ok = await request();
+    await clearBoot();
+    await sp.evaluate((ok) => { const e = window.__ecu; e.emit(ok); e.emit('EV:BOOT|RST=SW|VER=8.0|PROTO=2|BUILD=deadbeef'); e.st.egt = 150; }, OTA_OK);
+    await sleep(800);
+    b = await sBoot();
+    T.check('"EGT after the restart above 100 C" banner: names the requested update as the cause',
+      ok && b.shown && /nhưng EGT sau khởi động là 150 °C/.test(b.text) && /Nguyên nhân: khởi động lại theo yêu cầu \(xác nhận cập nhật OTA lúc /.test(b.text), { ok, b });
+    // request older than 3 minutes (page clock moved forward by 3 min + 1 s; last part of this page)
+    await sleep(300);
+    ok = await request();
+    await sp.evaluate(() => { const real = performance.now.bind(performance); const off = 3 * 60 * 1000 + 1000; performance.now = () => real() + off; });
+    b = await hotRestart();
+    await sp.evaluate(() => { delete performance.now; });
+    T.check('request older than 3 minutes, then RST=SW: general cause list', ok && b.shown && GENERAL.test(b.text) && !/theo yêu cầu/.test(b.text), { ok, b });
+    T.check('[restart causes] no page errors, no blocking dialogs', S.log.pageErrors.length === 0 && S.log.dialogs.length === 0, S.log.pageErrors);
+    await S.close();
+  }
 });

@@ -145,6 +145,84 @@ new Tester('s31').run(async (T) => {
     const r1 = await page.evaluate(() => ({ start: window.__ecu.st.start, pump: window.__ecu.st.pump }));
     ts = (await toasts(page)).join(' || ');
     T.check('episode left open by an ECU restart: after EV:BOOT the next step is executed and reported "Đã TĂNG"', (r1.start > r0.start || r1.pump > r0.pump) && /ĐỒNG BỘ: Đã TĂNG/.test(ts) && !/cổng serial ECU đang bận/.test(ts), { r0, r1, ts: ts.slice(-300) });
+
+    // start sequence (IGN on, starter and pump at 1000): "]" raises only the starter; inside a BUSY episode the page must
+    // not say "chỉ tăng Đề"
+    const starterOnlyState = async () => {
+      await ecuSet(page, `ecu.baud = 115200; Object.assign(ecu.st, { ign: 1, v1: 0, start: 1000, pump: 1000 });`);
+      await page.evaluate(() => { document.getElementById('starterSlider').value = 1000; document.getElementById('pumpSlider').value = 1000; });
+      await sleep(1500);
+    };
+    const BUSY_STARTER = /ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề có thể CHƯA được thực hiện/;
+    await starterOnlyState();
+    await ecuSet(page, `ecu.baud = 300; ecu.gate.used = 3900; ecu.gate.t = performance.now();`);
+    await page.evaluate(() => sendCmd('getcfg'));
+    await sleep(400);
+    await clearToasts(page);
+    let q0 = await page.evaluate(() => ({ start: window.__ecu.st.start, busyOpen: link.busyOpen }));
+    await page.keyboard.press(']');
+    await sleep(1200);
+    let q1 = await page.evaluate(() => ({ start: window.__ecu.st.start, cmds: window.__ecu.tx.slice(-6).map(e => e.cmd) }));
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence, step inside an open BUSY episode: starter dropped, no "chỉ tăng Đề", busy text for the starter',
+      q0.busyOpen && q1.start === 1000 && q1.cmds.includes('starter 1010') && !/chỉ tăng Đề/.test(ts) && BUSY_STARTER.test(ts), { q0, q1, ts: ts.slice(-300) });
+    await ecuSet(page, `ecu.baud = 115200;`);
+    await sleep(1500);
+    // episode opened by a command queued just before the step and closed before the toast
+    await starterOnlyState();
+    await clearToasts(page);
+    q0 = await page.evaluate(() => ({ start: window.__ecu.st.start, busyOpen: link.busyOpen, rx: window.__ecu.rx.length }));
+    await page.evaluate(() => { const g = window.__ecu.gate; g.used = 2560 + 11.52 * 500; g.t = performance.now(); sendCmd('getcfg'); adjustDual(1); });
+    await sleep(1400);
+    q1 = await page.evaluate((n) => ({ start: window.__ecu.st.start, rx: window.__ecu.rx.slice(n).map(e => e.line).filter(l => /BUSY/.test(l)) }), q0.rx);
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence, episode opened just after the step: starter dropped, no "chỉ tăng Đề", busy text for the starter',
+      !q0.busyOpen && q1.start === 1000 && q1.rx[0] === 'ERR:REFUSED|BUSY|getcfg' && !/chỉ tăng Đề/.test(ts) && BUSY_STARTER.test(ts), { q0, q1, ts: ts.slice(-300) });
+    // no episode: the starter is raised and reported as before
+    await sleep(1500);
+    await starterOnlyState();
+    await clearToasts(page);
+    await page.keyboard.press(']');
+    await sleep(1200);
+    q1 = await page.evaluate(() => ({ start: window.__ecu.st.start }));
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence without an episode: starter raised, "chỉ tăng Đề (1010µs)" with the reason, no busy text',
+      q1.start === 1010 && /ĐỒNG BỘ: chỉ tăng Đề \(1010µs\)\. Bơm chưa tăng: đề chưa chạy/.test(ts) && !/cổng serial ECU đang bận/.test(ts), { q1, ts: ts.slice(-300) });
+    // the ECU refuses the starter within the confirmation time: only the refusal is shown, no "chỉ tăng Đề"
+    await sleep(1500);
+    await starterOnlyState();
+    await clearToasts(page);
+    await page.evaluate(() => { adjustDual(1); window.__RT.setTimeout(() => window.__ecu.emit('ERR:REFUSED|ESTOP_HOLD|starter'), 150); });
+    await sleep(1200);
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence, starter refused by the ECU: refusal shown, no "chỉ tăng Đề"', /ECU TỪ CHỐI "starter"/.test(ts) && !/chỉ tăng Đề/.test(ts), ts.slice(-300));
+    // an episode reported but not closed when the operator disconnects: a new connection starts without it
+    await page.evaluate(() => { window.__ecu.emit('ERR:REFUSED|BUSY|getcfg'); });
+    await sleep(300);
+    const openBefore = await page.evaluate(() => link.busyOpen);
+    await page.evaluate(() => disconnectSerial(true));
+    await sleep(400);
+    await page.evaluate(() => connectSerial());
+    await page.waitForFunction(() => link.protoV2 && tele.fresh, null, { timeout: 5000 }).catch(() => {});
+    await starterOnlyState();
+    await clearToasts(page);
+    await page.keyboard.press(']');
+    await sleep(1200);
+    q1 = await page.evaluate(() => ({ start: window.__ecu.st.start, busyOpen: link.busyOpen }));
+    ts = (await toasts(page)).join(' || ');
+    T.check('episode open at disconnect: after connect the next step is reported "chỉ tăng Đề", no busy text',
+      openBefore && !q1.busyOpen && q1.start === 1010 && /ĐỒNG BỘ: chỉ tăng Đề \(1010µs\)/.test(ts) && !/cổng serial ECU đang bận/.test(ts), { openBefore, q1, ts: ts.slice(-300) });
+    // USB link lost in the start sequence: the step reaches no ECU -> "chưa được gửi", never "chỉ tăng Đề"
+    await starterOnlyState();
+    await page.evaluate(() => window.__serialDisconnect());
+    await sleep(500);
+    await clearToasts(page);
+    const so = await page.evaluate(() => ({ ign: tele.ign, start: tele.start, pump: tele.pump, writer: !!writer }));
+    await page.keyboard.press(']');
+    await sleep(1200);
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence, USB link lost: "Chưa kết nối ECU — lệnh ... chưa được gửi", no "chỉ tăng Đề"',
+      so.ign && so.start <= 1000 && so.pump <= 1000 && !so.writer && /Chưa kết nối ECU — lệnh "starter 1010" chưa được gửi/.test(ts) && !/chỉ tăng Đề/.test(ts), { so, ts: ts.slice(-300) });
     await P.close();
   }
 
@@ -167,6 +245,7 @@ new Tester('s31').run(async (T) => {
     T.check('warning names the cooling button and is visible', /Thổi làm mát/.test(h.text) && await visible(page, '#hotCoolBtn'));
     const ts = (await toasts(page)).slice(t0).join(' || ');
     T.check('EV:A05 toast says no purge and mentions the hot engine', /ĐÃ TẮT TOÀN BỘ.*không thổi làm mát.*Máy còn nóng \(EGT 450 °C\)/.test(ts), ts);
+    T.check('EV:A05 toast points to the cooling button of the warning (like EV:A01 / A02 with the starter off)', /không thổi làm mát\. Máy còn nóng \(EGT 450 °C\), chưa thổi nguội — bấm "🌀 Thổi làm mát" trên cảnh báo/.test(ts), ts);
     T.check('nothing sent by the page on its own after ALL-OFF', (await page.evaluate(() => window.__ecu.tx.map(e => e.cmd).filter(c => c !== 'hb' && c !== 'getcfg'))).join() === 'alloff');
     await sleep(1600);
     T.check('warning is persistent (still shown 2 s later)', (await hot(page)).shown);
@@ -235,6 +314,17 @@ new Tester('s31').run(async (T) => {
     T.check('"Tắt Bơm" at 380 C with the starter running: short "Máy còn nóng (EGT 380 °C)." note, no pointer to a warning, warning not shown',
       /Đã Tắt Bơm.*Máy còn nóng \(EGT 380 °C\)\./.test(tb) && !/trên cảnh báo/.test(tb) && !(await hot(page)).shown, tb);
     await ecuSet(page, `ecu.st.start = 1000;`);
+    await sleep(500);
+    // a purge running (PURGE=1, starter not yet up): no warning will be shown -> no pointer to the cooling button
+    await ecuSet(page, `ecu.st.v1 = 1; ecu.st.pump = 1200; ecu.st.start = 1000; ecu.st.purge = 1;`);
+    await sleep(1700);
+    await clearToasts(page);
+    await page.evaluate(() => stopPump());
+    await sleep(500);
+    const tc = (await toasts(page)).join(' || ');
+    T.check('"Tắt Bơm" at 380 C with a purge running: short "Máy còn nóng (EGT 380 °C)." note, no pointer to the cooling button',
+      /Đã Tắt Bơm.*Máy còn nóng \(EGT 380 °C\)\./.test(tc) && !/trên cảnh báo/.test(tc) && !(await hot(page)).shown, tc);
+    await ecuSet(page, `ecu.st.purge = 0;`);
     await sleep(500);
     // EGT invalid after a live phase counts as hot; a cold stop shows nothing
     await ecuSet(page, `ecu.fields.EGT = 'ERR(OPEN)';`);

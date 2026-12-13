@@ -10,11 +10,15 @@
 //     red abnormal-boot banner with the cooling button follows at EV:BOOT;
 //  3. start-up lines but no telemetry / EV:BOOT for 7 s -> link-lost banner with the reconnect button; Space during the
 //     start-up still writes estop at once;
-//  4. silence without start-up lines (only lines a running ECU also prints: SD mount / SD logger, echo, unknown
-//     command) -> link-lost banner at the usual time (about 2 s), never the starting state;
+//  4. silence without start-up lines (only lines a running ECU also prints: SD mount / SD logger, "NVS: Saved ..." of
+//     savecfg / set, echo, unknown command) -> link-lost banner at the usual time (about 2 s), never the starting state;
 //  5. EV:BOOT without telemetry after it: the starting state ends at EV:BOOT, link-lost banner at once;
 //  6. start-up line, then telemetry without EV:BOOT: the starting state ends at the first telemetry, and when the
-//     telemetry stops again the link-lost banner comes at the usual time.
+//     telemetry stops again the link-lost banner comes at the usual time;
+//  7. ECU that keeps restarting (ROM lines about every 1.5 s, never EV:BOOT, never telemetry): the link-lost banner comes
+//     about 7 s after the FIRST start-up line (later lines do not extend the starting state);
+//  8. link-lost banner already shown (silence longer than the link time-out), then start-up lines: the link-lost banner
+//     is hidden and the starting state shown.
 const { openPage, ecuSet, toasts, visible, sleep, Tester } = require('./lib');
 
 const ui = (page) => page.evaluate(() => {
@@ -118,7 +122,7 @@ new Tester('s37').run(async (T) => {
     await page.click('#connectBtn');
     await sleep(500);
     await page.evaluate(() => ['-> [RX OK]: set sdlog on', 'SD: Mounted OK.', 'SD LOG: OK (Async Core 0) file=/ECU001.CSV', 'SD: no card inserted.',
-      'SD LOG: card not available. ECU continues without SD logging.', 'Unknown command. Type help'].forEach(l => window.__ecu.emit(l)));
+      'SD LOG: card not available. ECU continues without SD logging.', 'NVS: Saved safety & setup config to ESP32 Flash NVS.', 'Unknown command. Type help'].forEach(l => window.__ecu.emit(l)));
     const s = await sampleFor(page, t0, 2700);
     const early = s.filter(x => x.ms < 1900), late = s.filter(x => x.ms > 2800);
     T.check('silence without start-up lines: never the starting state', !s.some(x => x.booting));
@@ -165,6 +169,49 @@ new Tester('s37').run(async (T) => {
     T.check('start-up line then telemetry without EV:BOOT: starting state ends at the first telemetry', b1.booting && !b2.booting && b2.fresh && !b2.linkLost, { b1: b1.booting, b2 });
     T.check('telemetry stops again (< 7 s after the start-up line): link-lost banner at the usual time, no starting state',
       late.length >= 1 && late.every(x => x.linkLost && !x.booting) && !s.some(x => x.booting), s.map(x => x.ms + ':' + (x.booting ? 'B' : '') + (x.linkLost ? 'L' : '')).join(' '));
+    await P.close();
+  }
+
+  // ---------------- 7: boot loop (ROM lines every 1.5 s, never EV:BOOT, never telemetry) ----------------
+  {
+    const P = await openPage({ ecu: { teleMs: 300 } });
+    const { page } = P;
+    await ecuSet(page, 'ecu.telemetry = false;');
+    const t0 = await pageNow(page);
+    await page.click('#connectBtn');
+    await page.waitForFunction(() => window.__port && window.__port.isOpen);
+    const seq = [];
+    let bootSeen = false, lostAt = null;
+    for (let i = 0; i < 44; i++) {
+      if (i % 6 === 0) await page.evaluate(() => { window.__ecu.emit('ets Jun  8 2016 00:22:57'); window.__ecu.emit('rst:0xf (BROWNOUT_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)'); });
+      await sleep(250);
+      const u = await ui(page);
+      u.ms = Math.round(u.t - t0);
+      seq.push(u.ms + ':' + (u.booting ? 'B' : '') + (u.linkLost ? 'L' : ''));
+      if (u.booting) bootSeen = true;
+      if (u.linkLost && lostAt === null) lostAt = u.ms;
+    }
+    const firstLine = (await page.evaluate(() => link.bootLineAt)) - t0;
+    const fin = await ui(page);
+    T.check('boot loop: starting state shown, then the link-lost banner about 7 s after the FIRST start-up line (6.8-8.2 s), starting state gone',
+      bootSeen && firstLine > 0 && lostAt !== null && lostAt - firstLine >= 6800 && lostAt - firstLine < 8200 && fin.linkLost && fin.reconnectBtn && !fin.booting,
+      { firstLine: Math.round(firstLine), lostAt, seq: seq.join(' ') });
+    await P.close();
+  }
+
+  // ---------------- 8: link-lost banner up, then start-up lines ----------------
+  {
+    const P = await openPage({ ecu: { teleMs: 300 } });
+    const { page } = P;
+    await ecuSet(page, 'ecu.telemetry = false;');
+    await page.click('#connectBtn');
+    await sleep(3000);
+    const b0 = await ui(page);
+    await page.evaluate(() => { window.__ecu.emit('ets Jun  8 2016 00:22:57'); window.__ecu.emit('rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)'); });
+    await sleep(800);
+    const b1 = await ui(page);
+    T.check('link-lost banner shown (silence > link time-out), then start-up lines: link-lost banner hidden, starting state shown',
+      b0.linkLost && !b0.booting && !b1.linkLost && !b1.reconnectBtn && b1.booting && /^⏳ ECU ĐANG KHỞI ĐỘNG/.test(b1.bootText), { b0: { l: b0.linkLost, b: b0.booting }, b1: { l: b1.linkLost, b: b1.booting, t: b1.bootText.slice(0, 40) } });
     await P.close();
   }
 });

@@ -1351,8 +1351,12 @@
       return !!(m && parseInt(m[1], 10) > 1000);
     }
     function maskSecrets(c) {
-      // như ECU: chỉ che khi sau tên còn mật khẩu ("set wifi off" / mạng mở hiện nguyên)
-      return /^set wifi /i.test(c) ? c.replace(/^(set wifi ("[^"]*"|\S+)) +\S.*$/i, '$1 ****') : c;
+      // Tách tên như firmware: chuỗi trong ngoặc kép đóng, hoặc một dấu " lẻ (chưa đóng), hoặc đoạn đầu không có dấu cách.
+      // Phần còn lại sau tên là mật khẩu (có hay không có dấu cách sau dấu " đóng) -> " ****".
+      // "set wifi off" / "set wifi disconnect" / mạng mở (chỉ có tên) hiện nguyên.
+      const m = /^(set wifi +)("[^"]*"|"|[^\s"]\S*)([\s\S]*)$/i.exec(c);
+      if (!m) return c;
+      return (/\S/.test(m[3]) || m[2] === '"') ? m[1] + m[2] + ' ****' : c;
     }
 
     // Gọi writer.write() NGAY (không await trước đó) - dùng cho cả làn ưu tiên.
@@ -3150,7 +3154,17 @@
       document.getElementById('starterSlider').value = newStarter;
       updateStarterFromSlider(newStarter);
       if (starterOnly) {
-        showToast('⚡ ĐỒNG BỘ: chỉ tăng Đề (' + newStarter + 'µs). Bơm chưa tăng: đề chưa chạy - bấm lần nữa khi đề đã quay.', 'warning', 4000);
+        // Như nhánh Đề + Bơm: chờ ECU từ chối (nếu có); lệnh rơi vào đợt ECU bận thì không báo "chỉ tăng Đề"
+        if (!writer && !isSimMode) return;
+        const busyAtStartS = link.busyOpen;
+        setTimeout(() => {
+          if (refusedSince(t0, ['starter'])) return;
+          if (busyAtStartS || link.busyOpenedAt >= t0) {
+            showToast('⚡ ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề có thể CHƯA được thực hiện. Xem giá trị trên telemetry rồi bấm lại.', 'warning', 4000);
+            return;
+          }
+          showToast('⚡ ĐỒNG BỘ: chỉ tăng Đề (' + newStarter + 'µs). Bơm chưa tăng: đề chưa chạy - bấm lần nữa khi đề đã quay.', 'warning', 4000);
+        }, DUAL_CONFIRM_MS);
         return;
       }
 
@@ -3334,10 +3348,10 @@
     const OTA_CONFIRM_FORCE_WARN = '"force": ECU BỎ QUA kiểm tra nhiệt độ (EGT) và cập nhật cả khi máy còn nóng — tắt mọi đầu ra rồi khởi động lại, không thổi làm mát được trong lúc đó. Chỉ dùng khi chắc chắn động cơ đã dừng hẳn và nguội';
     const OTA_FORCE_WARN = 'EGT KHÔNG HỢP LỆ: ECU không biết động cơ đã nguội chưa. Chỉ tiếp tục khi chắc chắn động cơ đã dừng hẳn và nguội (cặp nhiệt rút ra / hỏng) — ECU sẽ bận vài giây (kiểm tra) hoặc tắt mọi đầu ra rồi khởi động lại (cập nhật), không thổi làm mát được trong lúc đó';
     function thisServerOtaUrl() { return /^https?:$/.test(location.protocol) && location.host ? location.origin + '/firmware.bin' : ''; }
-    // Địa chỉ chỉ có nghĩa trên chính máy tính đang mở trang (localhost, 127.0.0.0/8, ::1): ECU không truy cập được
+    // Địa chỉ chỉ có nghĩa trên chính máy tính đang mở trang (localhost, 127.0.0.0/8, ::1, 0.0.0.0): ECU không truy cập được
     function isLoopbackHost(h) {
-      const x = String(h || '').toLowerCase().replace(/^\[|\]$/g, '');
-      return x === 'localhost' || /\.localhost$/.test(x) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(x) || x === '::1' || /^::ffff:(127\.|7f[0-9a-f]{2}:)/.test(x);
+      const x = String(h || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');   // "localhost." = "localhost"
+      return x === 'localhost' || x === '0.0.0.0' || /\.localhost$/.test(x) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(x) || x === '::1' || /^::ffff:(127\.|7f[0-9a-f]{2}:)/.test(x);
     }
     const OTA_LOOPBACK_WARN = '⚠️ Trang đang mở từ chính máy tính này (localhost / 127.x.x.x / ::1): ECU KHÔNG truy cập được địa chỉ đó. Mở trang bằng địa chỉ LAN hoặc tên miền của máy chủ rồi mới dùng nút này, hoặc nhập URL ở ô trên.';
     function showOtaNoUrl(on) {
