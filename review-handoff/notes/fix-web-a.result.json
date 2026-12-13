@@ -1,0 +1,168 @@
+{
+ "status": "done",
+ "summary": "All web-a items are fixed in PROJECT_CURRENT/Tools/index.html, and every fix has harness coverage.\n\nNew scenarios:\n- s30_reconnect_signals (32 checks)\n- s31_busy_hot_engine (28 checks)\n- s32_control_paths (73 checks, part selector S32_ONLY)\n\nFake ECU / port model in lib.js:\n- modem lines with DTR-first split on every platform, plus a log of the reset state\n- openReset / ecuPersist / atomicSignals options\n- firmware serial gate (txGate)\n- no telemetry before EV:BOOT\n- LINK_TO=0 turns the watchdog off\n\nFinal full run: `node run_all.js` gave TOTAL 765 pass, 0 fail in 32 scenarios (554 s).\n- It started at load 1.50.\n- The load stayed between 0.28 and 1.98 except one sample of 2.05 at 16:58:37, caused by the harness's own parallel s19 browsers.\n- It ended at load 0.86.\n\nEvery high and medium fix (and most low ones) was reverted one at a time on a scratch copy (R1..R17); the matching scenario failed every time.\n\nOne defect found and fixed while testing: a persistent banner (the new hot-engine warning) covered the header buttons, so the Demo stop and Connect buttons could not be clicked. The body now reserves the banner-stack height.\n\nExisting tests changed only where the decided behaviour changed, and each change adds a check rather than removing one:\n- s02: two-call signal order\n- s10 and s27: new NO_ROTATION text\n- s10: POWERON boot right after a purge is now abnormal, so the cold case waits for cold telemetry\n- s23 and s28: 2-click while the last state was live / while hot\n- s19: two bounded event waits (at most 1 s). The fake now sends EV:BOOT before telemetry, as setup()/loop() do, and the fake chip boots on its own 10 ms timer.",
+ "items": [
+  {
+   "id": "regression-1 / web-sec-1 (1,2) / contract-2",
+   "action": "fixed",
+   "what": "connectSerial: after p.open() the port and writer are set at once, so E-STOP can be written during the wait. The page then waits SIGNAL_SETTLE_MS=200 (sleepTicked: setTimeout, plus the worker tick, so a hidden tab with clamped timers is not delayed). It then calls setSignals({requestToSend:false}) and after that setSignals({dataTerminalReady:false}), one member per call. readLoop, getcfg and hb start only after this sequence. No other call with both members remains outside the flasher's deliberate reset pulse fwPulseReset (grep). The fake port models the DTR-first split on all platforms.",
+   "proof": "Before (original page): s30 gave 3 pass, 13 fail + exception (fix/notes/web-a-s30-before.txt). After: s30 32/32, s02 18/18, s06 35/35 (hidden tab with 10 s clamp). Revert R1 (old single call, no settle): s30 9 fails, including 'connect: lines never in the reset state DTR=0/RTS=1' and 'ECU not reset'; s02 1 fail."
+  },
+  {
+   "id": "web-sec-1 (3) + web-sec MISSED (kept state, 2-click reconnect)",
+   "action": "fixed",
+   "what": "The last real telemetry state is kept in memory and in sessionStorage 'ecuLastState' (inside try/catch, 15 min): LIVE, PURGE, EGT and its validity, TRIP, pump/starter/IGN/V1/V2, and whether the engine was live. When that state is not stopped and cold, these need a second click within 5 s, with no dialog: the Connect button, the link-lost banner's reconnect button, and the flasher's connect when disconnected. E-STOP stays one click.",
+   "proof": "s30 parts B and D: first click only warns, second connects; also after a reload; one click when the state is older than 16 min. s23 has a new first-click check. Revert R2: s30 fails 'reconnect after a running state: first click only warns'; s32 part 6 fails."
+  },
+  {
+   "id": "contract-1 / regression-1 (2) / web-sec-1 (4)",
+   "action": "fixed",
+   "what": "handleBoot raises the abnormal-boot banner whatever RST= says when the kept pre-boot state was LIVE / PURGE / any output on / valid EGT > 100. It also raises it when the first telemetry after a normal EV:BOOT has a valid EGT > 100. EGT invalid on its own never raises it. The banner includes: the kept state, 'Chốt lỗi trước khi reset: E0x', the cooling button, a console line and session-log token BOOT:ABNORMAL.",
+   "proof": "s30 part C covers: cold POWERON, unplugged thermocouple, first EGT 150, hot POWERON, running with EGT invalid, PANIC. s30 part B: purge at 600 C, then link lost, then reconnect, then RST=POWERON gives the red banner with 'trước khi reset: E02'. Revert R3: s30 6 fails."
+  },
+  {
+   "id": "fw-boot-safety-2 / fw-boot-safety-3",
+   "action": "fixed",
+   "what": "Persistent #hotBanner, driven by telemetry. It shows when not live, PURGE=0, and EGT > 80 (it clears below 80), or when EGT is invalid after the engine was live. Its button sends coolstop only when clicked; nothing is sent automatically. The A01/A02/A05 toasts mention the hot engine; the A05 toast and the ALL-OFF title / help say there is no purge.",
+   "proof": "s31 hot part (ALL-OFF at 450, Tắt Bơm at 380, COOL_TIMEOUT at 300, PURGE hides it, EGT 70 hides it, EGT invalid after live; no banner when cold or never run). Revert R4: s31 7 fails."
+  },
+  {
+   "id": "D: OTA_BUSY",
+   "action": "fixed",
+   "what": "REFUSE_TEXT.OTA_BUSY added.",
+   "proof": "s31 check 'OTA_BUSY refusal text'."
+  },
+  {
+   "id": "D: ERR:REFUSED|BUSY, EV:RX_BUSY, own queue never triggers BUSY",
+   "action": "fixed",
+   "what": "REFUSE_TEXT.BUSY added. EV:RX_BUSY shows a warning toast and a console line. If a threshold verify is pending, the page re-reads the config with getcfg and says so. The fake ECU applies the firmware gate (4096-byte ring, reserve 1900, ~1.8 kB help reply).",
+   "proof": "s31: boot plus getcfg, the threshold send, SD save, and both sliders at the maximum rate give no BUSY and maxUsed < 1000 bytes. A raw burst gives ERR:REFUSED|BUSY|getcfg and EV:RX_BUSY|DROPPED=2, with their texts. STOP still runs while busy. Revert R8: s31 2 fails."
+  },
+  {
+   "id": "web-control-1",
+   "action": "fixed",
+   "what": "autoStopPromised() = port && !fatal && fresh && PROTO>=2 && LINK==='ARMED' drives the disconnect text, the help line #helpLinkNow and the nav toast. The chip turns bad 'ECU KHÔNG TỰ DỪNG' when LIVE=1 and not ARMED for at least 1 s, and warn for LINK=OFF. #linkOffBanner shows for LINK=OFF or CONFIG_DATA LINK_TO=0, including right after loadcfg. PROTO-less telemetry for at least 3 s after PROTO=2 shows the notice and chip 'KHÔNG CÓ PROTO'. hb is never stopped for this.",
+   "proof": "s32 parts 1 and 1b: ARMED, transient IDLE, lasting IDLE, OFF, one damaged frame (hb continues, no banner), downgrade (notice, hb continues), loadcfg with LINK_TO=0. Reverts R6a / R6b / R6c: 3 / 3 / 1 fails."
+  },
+  {
+   "id": "web-control-2",
+   "action": "fixed",
+   "what": "issueStop(cmd,{converted:true}): an E-STOP converted to alloff no longer extends the 2 s window. Only an explicit ALL-OFF opens it.",
+   "proof": "s32 part 2: ALL-OFF, Space at 1.5 s, Space at 2.5 s gives [alloff, alloff, estop] and the purge starts; s04 30/30. Revert R9 gives [alloff, alloff, alloff] (fail)."
+  },
+  {
+   "id": "web-control-3",
+   "action": "fixed",
+   "what": "While port && engineMaybeLive, the page cancels F5, Ctrl/Cmd+R, Alt+Left/Right, BrowserBack/Forward/Refresh and mouse buttons 3/4 (capture phase, after the Space handler), with no dialog and a toast. beforeunload stays as the last resort.",
+   "proof": "s32 part 3: preventDefault recorded, toast, no dialog, no navigation, hb gap < 1.5 s, Space still sends estop, LIVE=0 not cancelled. Revert R12: headless Chromium really reloads and the beforeunload dialog appears (3 fails)."
+  },
+  {
+   "id": "web-control MISSED-1",
+   "action": "fixed",
+   "what": "isTextEntry returns false for a readOnly or disabled INPUT or TEXTAREA.",
+   "proof": "s32 part 4: Space in #fwOffsetInput sends estop; the WiFi SSID and admin-token fields still type a space; s13 24/24. Revert R10: fail."
+  },
+  {
+   "id": "web-control MISSED-2",
+   "action": "fixed",
+   "what": "Both sticky stop buttons act on pointerdown for touch and for the left mouse button. contextmenu and pointercancel fire only if the press did not already fire. The click of the same press is ignored, and a keyboard click (detail 0) fires. One stop per press, 1 s de-dup kept. CSS: touch-action none, -webkit-touch-callout none, user-select none.",
+   "proof": "s32 part 5 at 390x844 and 1366x768 (CDP touch): tap gives exactly one estop; a 2.5 s hold gives one estop at touch start; an ALL-OFF tap gives one alloff; a scroll that starts elsewhere gives no stop. Revert R11: estop only at release (2 fails)."
+  },
+  {
+   "id": "web-control MISSED-3",
+   "action": "fixed",
+   "what": "For silence with the port still open, the banner text adds the 'ECU có thể VẪN ĐANG CHẠY' sentence and the button becomes '🔌 Ngắt rồi kết nối lại': it disconnects and then connects, with the 2-click rule. hb continues.",
+   "proof": "s32 part 6. Revert R16: 2 fails."
+  },
+  {
+   "id": "contract-3",
+   "action": "fixed",
+   "what": "While the hot warning is shown, these need a second click with HOT_FLASH_WARN (never a hard lock): USB flash, erase, OTA confirm, and SD config import (whose message is prefixed with the hot reason).",
+   "proof": "s31 checks for flash / OTA / loadcfg; s28 has a new first-click check. Revert R5: 3 fails."
+  },
+  {
+   "id": "contract-6",
+   "action": "fixed",
+   "what": "adjustDual: direction +, pump at 1000, IGN on and telemetry START at or below 1000 means only the starter is raised, with a reason toast. The success toast appears only after 700 ms with no starter/pump refusal, and is suppressed when the page reset the pump slider (valves closed), during the fuel hold, or when not connected. '[' is never blocked. New NO_ROTATION text, and a NO_ROTATION assistant rule.",
+   "proof": "s32 part 7: at rest, start sequence, running, '[', TRIP_LATCHED refusal. s32 part 9: NO_ROTATION text and assistant. Revert R13: 3 fails."
+  },
+  {
+   "id": "contract-8",
+   "action": "fixed",
+   "what": "The ACK tooltip and the sendAck toast explain PURGE=1.",
+   "proof": "s32 part 8. Revert R14: 2 fails."
+  },
+  {
+   "id": "regression-4",
+   "action": "fixed",
+   "what": "EV:W07 toasts on the first W07 of each fuel phase (fuel = telemetry pump > 1000 with V1 or V2), then at most once per 30 s. Every line is still logged. New chip #sbRpm '⚠️ RPM chưa xác minh' while fuel is on and RPM is not trusted.",
+   "proof": "s32 part 9: 6 W07 in one phase give 1 toast and 6 console lines; after 30 s, one more; a new phase toasts again; the chip appears and hides. Revert R15: 2 fails."
+  },
+  {
+   "id": "regression MISSED-1",
+   "action": "fixed",
+   "what": "ERR:E06 while the last frame had RNOISE other than CLEAN or SIG other than OK: the trip banner and the E06 toast add the noise hint with the trip RPM, RNOISE and SIG. The assistant TRIP text for E06 mentions the RPM circuit check. The hint is cleared once TRIP is no longer E06.",
+   "proof": "s32 part 9: AMBIG case shows the hint; a clean case does not. Revert R7: 2 fails."
+  },
+  {
+   "id": "extra: banner stack covered header buttons",
+   "action": "fixed",
+   "what": "Found in s27: the hot warning covered the Demo-stop and Connect buttons at scroll 0, and they could not be clicked. Body padding-top now includes --bstack-h, measured with a ResizeObserver on #bannerStack.",
+   "proof": "s27 19/19; new s31 check 'header buttons not covered by the warning banner'. Revert R17: fail with [wifiConfigBtn, simBtn]. Screenshots at both sizes."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Tools/index.html",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/lib.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/README.md",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s01_load_layout.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s02_connect_reads_only.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s10_protocol_ui.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s19_flasher.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s23_flasher_guards.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s27_demo_walkthrough.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s28_wifi_ota_modal.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s30_reconnect_signals.js (new)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s31_busy_hot_engine.js (new)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s32_control_paths.js (new)"
+ ],
+ "behaviour_changes": [
+  "Protocol, connect: setSignals is now two calls, {requestToSend:false} then {dataTerminalReady:false}, about 200 ms after open() (previously one call with both members right after open). getcfg/hb start after the sequence; the writer is usable during the wait, so E-STOP is written at once.",
+  "Protocol: 'hb' is never stopped because PROTO is missing (time-based notice only).",
+  "Stop buttons (#sbEstop/#sbAllOff) act on pointerdown for touch too; one stop per press; contextmenu / pointercancel act only if the press did not; CSS touch-action:none, -webkit-touch-callout:none, user-select:none.",
+  "E-STOP within 2 s after an explicit ALL-OFF is still converted to alloff, but the converted press no longer extends the 2 s window.",
+  "Space in a read-only or disabled text field = E-STOP.",
+  "While the port is open and the engine may be live, F5 / Ctrl(Cmd)+R / Alt+Left/Right / BrowserBack/Forward/Refresh / mouse buttons 4-5 are cancelled; toast 'Máy đang chạy - không tải lại trang' + ' (tải lại / đóng trang thì ECU tự dừng E04).' or ' (ECU sẽ KHÔNG tự dừng nếu trang bị đóng — hãy DỪNG trước).'",
+  "New sessionStorage key 'ecuLastState' (last telemetry state, valid 15 min). New session-log token 'BOOT:ABNORMAL'.",
+  "2-click toast (Connect / banner reconnect / flasher connect when the last state is not stopped and cold): 'Kết nối lại có thể KHỞI ĐỘNG LẠI ECU (mạch tự reset DTR/RTS của board): máy đang chạy sẽ tắt đột ngột / đang thổi nguội sẽ dừng. Lần cuối: <state>. Bấm lần nữa để kết nối.' <state> = 'động cơ ĐANG HOẠT ĐỘNG (LIVE=1)'|'LIVE=0', 'đang thổi làm mát (PURGE=1)', 'EGT N °C'|'EGT không hợp lệ', 'chốt lỗi E0x', 'cách đây N s'|'N phút'.",
+  "Boot banner: '🔴 ECU VỪA KHỞI ĐỘNG LẠI ' + ('BẤT THƯỜNG ' only for abnormal RST) + '(RST=x) lúc t'. Then either ' khi động cơ chưa dừng hẳn / còn nóng — trạng thái cuối trước khi reset: <state>.' [+ ' Chốt lỗi trước khi reset: E0x (đã mất do ECU khởi động lại).'] + ' Nguyên nhân có thể: mạch tự reset DTR/RTS khi kết nối lại, nguồn chập chờn, nút reset.', or ' nhưng EGT sau khởi động là N °C — động cơ còn nóng.' Always ends with ' Mọi đầu ra đã bị ngắt, KHÔNG có thổi làm mát sau khởi động lại. Kiểm tra nguồn / nhiễu trước khi chạy tiếp.' It is also written to the console. RST=POWERON now raises it when the kept state was active or hot, or when the first EGT after boot is above 100.",
+  "New #hotBanner: '🌡️ Máy còn nóng, chưa thổi nguội — EGT N °C' (or 'EGT không hợp lệ sau khi động cơ đã chạy, không biết máy đã nguội chưa') + ', ECU KHÔNG thổi làm mát (PURGE=0). Bấm \"🌀 Thổi làm mát\" để mô-tơ đề thổi nguội buồng đốt (không để ai ở gần cửa hút).' Button '🌀 Thổi làm mát (coolstop)' sends coolstop only when clicked.",
+  "Toasts: EV:A01 / EV:A02 append ' Máy còn nóng (EGT N °C|EGT không hợp lệ), chưa thổi nguội — bấm \"🌀 Thổi làm mát\" trên cảnh báo.' and become 'warning' when hot. EV:A05 = 'ĐÃ TẮT TOÀN BỘ: ECU đã ngắt tất cả đầu ra (bơm, đề, đánh lửa, van) — không thổi làm mát.' + the same hint.",
+  "#sbAllOff title: 'Ngắt tất cả đầu ra kể cả mô-tơ đề (Shift+Space) — KHÔNG thổi làm mát; máy nóng thì dùng DỪNG KHẨN CẤP hoặc nút Thổi làm mát'. Help: the Shift+Space line says there is no purge (same as the 3 s button hold, Tắt Bơm too) and mentions the hot warning. The heartbeat line promises E04 only with LINK=ARMED, adds 'Hiện tại: <span id=helpLinkNow>' (values 'Demo (không có ECU)' / 'chưa kết nối' / 'chưa có telemetry mới' / 'LINK=ARMED — ECU sẽ tự dừng (E04) khi mất kết nối' / 'LINK=<x> — ECU sẽ KHÔNG tự dừng khi mất kết nối'), and the F5 / Ctrl+R / Alt+← → note.",
+  "Hot 2-click for flash / erase / OTA confirm: 'Máy còn nóng - nạp firmware sẽ khởi động lại ECU và không thể thổi nguội trong lúc nạp — bấm lại lần nữa trong 5 giây để xác nhận.' The SD-import 2-click message is prefixed 'Máy còn nóng, chưa thổi nguội. ' when hot.",
+  "REFUSE_TEXT.NO_ROTATION = 'chưa có bằng chứng trục quay (đề ≤ 1000 µs và RPM chưa hợp lệ / chưa đáng tin) — không cho bật đánh lửa + nhiên liệu vào động cơ đứng yên. Chạy đề trước.' New BUSY = 'ECU đang bận gửi dữ liệu - lệnh CHƯA được thực hiện, gửi lại'. New OTA_BUSY = 'ECU đang nhận firmware qua mạng (ArduinoOTA) — không cho bật bơm / van / đánh lửa / đề trong lúc nạp.'",
+  "EV:RX_BUSY|DROPPED=n: warning toast 'ECU đã bỏ qua n lệnh do cổng serial bận - kiểm tra lại trạng thái rồi gửi lại' and console '⚠️ ' + same + '.'. With a pending threshold verify, the page re-reads config (getcfg) and shows the toast 'Ngưỡng an toàn có thể CHƯA được ECU thực hiện — đang đọc lại cấu hình từ ECU.'",
+  "Disconnect warning (no E04 promise): 'Động cơ đang hoạt động: ECU sẽ KHÔNG tự dừng khi mất kết nối - hãy DỪNG trước khi ngắt' (was '...và firmware cũ KHÔNG tự dừng khi mất kết nối — hãy DỪNG trước'). The E04 text is used only with fresh PROTO>=2 and LINK=ARMED.",
+  "Link chip: 'ĐÃ KẾT NỐI · HB <LINK> · ECU KHÔNG TỰ DỪNG' (bad; LIVE=1 and not ARMED for at least 1 s); HB OFF = warn; 'ĐÃ KẾT NỐI · KHÔNG CÓ PROTO (FW CŨ?)' (bad if live, else warn).",
+  "New #linkOffBanner: '⚠️ Bảo vệ mất kết nối của ECU đang TẮT (LINK_TO=0 / LINK=OFF): ECU sẽ KHÔNG tự dừng khi mất kết nối với trang (rút USB, đóng tab, treo trình duyệt) — hãy DỪNG trước khi ngắt. Bật lại bằng cấu hình linktimeout 1000–10000 ms.'",
+  "Console lines: '⚠️ ECU báo LINK_TO=0: bảo vệ mất kết nối (E04) đang TẮT.'; '⚠️ Telemetry không còn PROTO=2 trong 3 s (ECU vừa khởi động firmware cũ?): ECU có thể KHÔNG tự dừng khi mất kết nối. Trang vẫn gửi heartbeat.'; 'System -> Telemetry lại có PROTO=2.'",
+  "Link-lost banner for silence with the port open appends ' Không nhận được dữ liệu từ ECU - ECU có thể VẪN ĐANG CHẠY; nút DỪNG vẫn gửi lệnh; nếu không chắc hãy bấm nút dừng cứng.' The button reads '🔌 Ngắt rồi kết nối lại' (disconnect, then connect) when the port is open, '🔌 Kết nối lại' otherwise.",
+  "E06 hint in the trip banner and the E06 toast: ' Tín hiệu RPM không đáng tin - có thể do nhiễu, kiểm tra mạch RPM (RPM lúc ngắt X, RNOISE=Y, SIG=Z).' Assistant TRIP text adds 'Lúc ngắt tín hiệu RPM không đáng tin (RNOISE/SIG) - có thể do nhiễu, kiểm tra mạch RPM trước khi chạy lại. '",
+  "New assistant advice NO_ROTATION: badge 'CHƯA QUAY', title 'ECU từ chối: chưa có bằng chứng trục quay', text 'ECU chỉ cho bật đánh lửa + nhiên liệu khi đề > 1000 µs hoặc RPM hợp lệ, đáng tin > 1000. Chạy đề (~1.200 µs), chờ RPM hợp lệ, đáng tin (SIG=OK, không có dấu \"?\") rồi mới bật IGN / bơm.' (for 10 s after a NO_ROTATION refusal, no fuel on).",
+  "ACK: tooltip 'Đợi thổi làm mát xong (PURGE=1) rồi mới xác nhận lỗi'; toast 'Chưa ACK: đợi thổi làm mát xong (PURGE=1) rồi mới xác nhận lỗi — không cần TẮT TOÀN BỘ để xóa băng lỗi.' (when PURGE=1).",
+  "Dual sync: toast '⚡ ĐỒNG BỘ: chỉ tăng Đề (Nµs). Bơm chưa tăng: đề chưa chạy - bấm lần nữa khi đề đã quay.' (warning). The success toast (text unchanged) now appears after 700 ms and only without a starter/pump refusal, page pump block, fuel hold, or missing connection.",
+  "EV:W07 toast (text unchanged): first per fuel phase, then at most once per 30 s (was every line). New chip #sbRpm '⚠️ RPM chưa xác minh'.",
+  "Layout: body padding-top now includes the banner-stack height, so banners push the page down instead of covering the header buttons."
+ ],
+ "open_issues": [
+  "Firmware owner: the fake ECU models the serial gate from A14 b (4096-byte TX ring, reserve 1900, ERR:REFUSED|BUSY|<word> once per episode, one EV:RX_BUSY|DROPPED=<n>). I did not check this against the real firmware build, because compiling was not allowed. If the real reserve or ring differ, change cfg.txGate in s31.",
+  "Docs owner (lead decision regression-1 (4)): bench check of the connect / reconnect / disconnect signal order on the real NodeMCU board under Windows and Linux. The ECU must not reboot on connect.",
+  "The reviewers' integration case i04 (real firmware in the sim + real page) was not run, because the firmware must not be compiled now. The abnormal-boot rule is covered with the fake ECU only (s30 part C).",
+  "Server owner (optional): server.js AI analysis prompt texts do not know the new NO_ROTATION wording or the E06 noise hint.",
+  "The kept state lives in sessionStorage, so it is per tab: a new tab or window does not inherit it. A cold ECU power-cycled within 15 min of a hot disconnect still raises the abnormal-boot banner; its text shows the age ('cách đây N phút').",
+  "After a hot reboot both the boot banner and the hot banner offer a cooling button. This is redundant, but the texts are consistent. Left as is to keep the logic simple.",
+  "Harness timing (regression-6 belongs to web-b): I changed s19 only minimally, adding two waits of at most 1 s for the first telemetry and for the fake chip's 10 ms boot timer, because my fake change made EV:BOOT come before telemetry. Other wall-clock-dependent scenarios are web-b's.",
+  "Web-b items (sections A, B, G, web-sec-2..5, contract-5, contract-9, regression MISSED-2, regression-6) were not touched. MISSED-2 (header 'Serial Rx' chip clipped at 390/1366 in demo) is still visible in the screenshots."
+ ],
+ "verification": "Final full run: review-handoff/web/harness `node run_all.js` with ECU_BOOT_APP0 set, 16:54:24-17:03:38 UTC (554 s).\n- Result: TOTAL 765 pass, 0 fail in 32 scenarios, ALL PASS.\n- Load: 1-min load 1.50 at start; samples during the run 0.28-1.98 except one 2.05 at 16:58:37 (the harness's own parallel s19 browsers); 0.86 at the end.\n- Log: SCR/fix/notes/web-a-full-run-final.txt\n- Load samples: SCR/fix/notes/web-a-full-run-load.txt\n\nEarlier full run 16:32-16:41 (start load 1.50, 3.5-4.9 during): 764/1. The failure was s19 sampling 'tele.fresh' right after EV:BOOT; fixed with a bounded wait. s19 alone then gave 62/62 at load 3.6.\n\nSingle-scenario runs during development were made at load 8-11 (another engineer's load test): s01 56, s02 18, s04 30, s10 32, s13 24, s24 30, s25 18, s27 19, s30 32, s31 28, s32 73.\n\nRevert checks: each fix reverted alone on a scratch copy (ECU_REPO=SCR/fix/web-a-revert/mod, runner revert.py, outputs *.txt), at load 8-10. R1..R17 all failed as expected:\n\n| Revert | Fails |\n|---|---|\n| R1 | s30 9, s02 1 |\n| R2 | s30 3, s32 2 |\n| R3 | s30 6 |\n| R4 | s31 7 |\n| R5 | s31 3 |\n| R6a / R6b / R6c | 3 / 3 / 1 |\n| R7 | 2 |\n| R8 | 2 |\n| R9 | 2 |\n| R10 | 1 |\n| R11 | 2 |\n| R12 | 3 |\n| R13 | 3 |\n| R14 | 2 |\n| R15 | 2 |\n| R16 | 2 |\n| R17 | 1 |\n\nOriginal page (c293472): s30 3 pass / 13 fail + exception; s32 stops in part 1.\n\nScreenshots at 1366x768 and 390x844 in SCR/../shots/ (hot_demo_*, w07chip_linkoff_*, hot_linkoff_*, silent_*, boot_kept_*). barcheck.json there shows that in all 8 states #sbEstop and #sbAllOff are in view, on top at their centre, and that a real click writes estop.\n\nNo git write commands were used. tests/host/run.sh was not run and the firmware was not compiled. Only processes I started were stopped (my own leftover load-logger loop)."
+}

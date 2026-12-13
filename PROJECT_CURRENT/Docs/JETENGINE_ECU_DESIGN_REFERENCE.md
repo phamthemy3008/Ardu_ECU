@@ -1,5 +1,11 @@
 # Tài Liệu Tham Khảo Thiết Kế ECU Động Cơ Phản Lực (Enjet E86)
 
+> **Ghi chú 2026-12-06:** đây là tài liệu ý tưởng thiết kế ban đầu. Phần cứng thực tế theo netlist
+> `PROJECT_CURRENT/Hardware/ECU_JET_20260723.net`; các mục 1.1, 2.1, 2.2, 3.1, 3.2, 4.2, 5.1, 5.2 và 6 đã được sửa cho khớp.
+> Firmware `ECU_ManualV1` hiện điều khiển bằng tay (không có chu trình khởi động tự động như mục 4); giới hạn EGT/RPM thực
+> tế do lệnh `set egtmax` / `set pegtmax` / `set maxrpm` đặt. Xem thêm `RPM_FRONTEND_REWORK.md` và
+> `EGT_GLOWPLUG_GROUNDING.md`.
+
 ## Tổng Quan Dự Án
 
 Tự chế hệ thống ECU (Engine Control Unit) cho động cơ phản lực mini **Enjet E86** — một thử thách lớn về cả phần cứng lẫn lập trình phần mềm. Động cơ này quay tối đa **152.000 RPM** và nhiệt độ buồng đốt có thể vượt quá **700°C**.
@@ -12,7 +18,8 @@ Tự chế hệ thống ECU (Engine Control Unit) cho động cơ phản lực m
 
 Mạch ECU hiện tại gặp vấn đề khi khởi động:
 - **Lỗi reset** xảy ra ở mức xung **~1465µs** (motor tải nặng từ cánh nén)
-- **Nguyên nhân**: ESC BLHeli_S 30A được thiết kế tối ưu cho Drone (phản xạ nhanh, thay đổi tốc độ tức thì), nhưng khi tải là cánh nén (compressor) tải nặng tăng dần theo tốc độ → sốc dòng, sụt áp pin, reset vi điều khiển
+- **Nguyên nhân (giả thuyết)**: ESC BLHeli_S 30A được thiết kế tối ưu cho Drone (phản xạ nhanh, thay đổi tốc độ tức thì), nhưng khi tải là cánh nén (compressor) tải nặng tăng dần theo tốc độ → sốc dòng, sụt áp pin, reset vi điều khiển
+- **Chưa được đo xác nhận**: firmware hiện bật lại bộ phát hiện sụt áp (brown-out) và in `EV:BOOT|RST=<lý do>` khi khởi động — xem `RST=BROWNOUT` hay lý do khác trước khi kết luận; đo 5 V tại U10 và 3V3/EN của module ESP32 bằng máy hiện sóng trong lúc tăng ga starter
 
 ### 1.2 Cải Thiện ESC Firmware
 
@@ -68,10 +75,11 @@ void startMotor() {
 ### 2.1 Khối Đo Tốc Độ Vòng Quay (RPM Sensor)
 
 **Phần cứng**:
-- Loại cảm biến: **Cảm biến từ trường (Hall effect)** hoặc **cảm biến quang học (Infrared)**
-- Vị trí đặt: **Mũi động cơ** (phía trước cánh nén)
+- Loại cảm biến: **cảm biến từ trở AMR KMZ10A** (đang dùng) hoặc **cảm biến quang học (Infrared)**
+- Vị trí đặt: **Mũi động cơ** (phía trước cánh nén), nam châm gắn ở đai ốc trục, cách cảm biến ~3–4 cm
 - Phương pháp: Đếm số vòng quay (nam châm/vạch sơn trên trục)
-- **Mạch xử lý hiện tại**: KMZ10A (AMR) + INA826 (khuếch đại) + LMV358 (offset/gain) + LMV393 (comparator) → GPIO33
+- **Mạch xử lý hiện tại**: KMZ10A (U17) + INA826 (U20, G = 19,3) + LM358 (U18, hai tầng khuếch đại; đầu vào ghép AC qua C15, tầng thứ hai ghép DC; RP1/RP2 chỉnh độ lợi) + LMV393 (U19, comparator, ngõ ra open-drain) → cáp → R10 pull-up 3V3 + R2 → GPIO33
+- Mạch hiện có độ lợi quá lớn và D1 kẹp sai mức; quy trình đo và sửa: `RPM_FRONTEND_REWORK.md`
 
 **Nhiệm vụ trong ECU**:
 1. **Đo RPM liên tục** = cơ sở feedback cho các quyết định điều khiển
@@ -85,10 +93,11 @@ void startMotor() {
 ### 2.2 Khối Đo Nhiệt Độ Buồng Đốt (EGT - Exhaust Gas Temperature)
 
 **Phần cứng**:
-- Loại cảm biến: **Nhiệt điện cặp loại K (Thermocouple Type K)**
+- Loại cảm biến: **Nhiệt điện cặp loại K (Thermocouple Type K)**, 2 dây, mối nối nóng nối vỏ (grounded junction — cần xác nhận)
 - Phạm vi: 0–1300°C
-- IC khuếch đại: **MAX6675** hoặc **MAX31855** (output SPI/I2C)
+- IC khuếch đại: **module MAX31855** (U6), giao tiếp SPI: CLK GPIO18, CS GPIO5, DO GPIO19 (mỗi đường qua 100 Ω)
 - Vị trí: Ống xả động cơ, gần buồng đốt (vị trí có nhiệt độ cao nhất)
+- Với đầu dò nối vỏ và glow plug một cực (dòng về qua thân máy), cách nối nguồn glow quyết định EGT đọc đúng hay báo lỗi: `EGT_GLOWPLUG_GROUNDING.md`
 
 **Nhiệm vụ trong ECU**:
 1. **Xác nhận bắt lửa thành công**:
@@ -111,10 +120,10 @@ void startMotor() {
 - Nhiên liệu: Kerosene, Diesel, hoặc Jet-A1
 - Điều khiển: **Xung PWM** (tốc độ bơm ∝ duty cycle PWM)
 
-**Mạch điều khiển trên ECU**:
-- **Cầu H (H-bridge)** hoặc **Mosfet** chịu dòng cao (≥ 30A)
-- **GPIO từ ESP32** → Mosfet → Motor bơm
-- Đo dòng bơm: Có cảm biến dòng (Current Sensor) tùy chọn để báo hiệu tắc dầu
+**Mạch điều khiển trên ECU** (theo netlist):
+- Bơm chạy qua một **ESC** ngoài (header U9 `ESC_PUMP`: 1 = GND, 2 = BEC 5V để trống, 3 = tín hiệu); ECU phát xung servo 1000–2000 µs (LEDC) từ **GPIO26** qua R20 220 Ω, R22 10 kΩ kéo xuống
+- Không có cầu H/MOSFET công suất trên board ECU
+- Đo dòng bơm: Có cảm biến dòng (Current Sensor) tùy chọn để báo hiệu tắc dầu (chưa có trên board)
 
 **Thuật toán cấp dầu (Fuel Mapping)**:
 ```
@@ -135,7 +144,7 @@ Vùng tua cao (30.000 – 152.000 RPM):
 ### 3.2 Cảm Biến Lưu Lượng Nhiên Liệu (Fuel Flow Sensor) — Closed-Loop Feedback
 
 **Phần cứng**:
-- Loại cảm biến: **ZJTM-04A-1.2** — turbine flow sensor dùng Hall effect (nguyên lý giống KMZ10A RPM: bánh turbine quay theo dòng chảy, nam châm trên turbine tạo xung mỗi vòng qua cảm biến Hall)
+- Loại cảm biến: **ZJTM-04A-1.2** — turbine flow sensor dùng Hall effect (bánh turbine quay theo dòng chảy, nam châm trên turbine tạo xung mỗi vòng qua cảm biến Hall; KMZ10A của mạch RPM là cảm biến từ trở AMR, khác nguyên lý)
 - Điện áp hoạt động: **3.5–24VDC**
 - Ngõ ra: **NPN Pulse** (open-collector — bắt buộc phải có điện trở pull-up ngoài, xem sơ đồ dưới)
 - Lưu lượng đo được: **0.05–1.5 L/phút**
@@ -161,34 +170,26 @@ thiểu để thắng ma sát vòng bi trước khi bắt đầu quay, nên ở 
 rất thấp tần số đo được lệch khỏi quan hệ tuyến tính lý thuyết.
 ```
 
-**GPIO được chọn: `PIN_FLOW = GPIO34`** — input-only, không có pull-up/pull-down nội (khớp thiết kế pull-up ngoài), không xung đột với các chân đang dùng trong firmware chính (18, 5, 19, 33, 26, 25, 17, 16, 32, 22, 2, 13, 14, 23, 27).
+**GPIO dự kiến ban đầu: `PIN_FLOW = GPIO34`** — input-only, không có pull-up/pull-down nội. **Lưu ý:** trong netlist hiện tại GPIO34 đã nối vào cổng RC (RC chân 4 qua R30 3,3 kΩ + D3), GPIO35 vào RC chân 3. Khi thêm cảm biến lưu lượng phải chọn lại chân và cập nhật netlist; các chân chưa nối: GPIO4, GPIO21; GPIO36/GPIO39 cũng trống (input-only) nhưng cần đọc errata ESP32 trước khi dùng làm ngõ vào ngắt; GPIO0/12/15 là chân strapping, tránh dùng.
 
-**Sơ đồ điện** — tái sử dụng đúng pattern bảo vệ GPIO đã dùng cho RPM_OUT (R10 pull-up 10K + R2 series 1K + D1 TVS clamp 3.3V):
+**Sơ đồ điện** — ngõ ra open-collector nên kéo lên **3V3** (không kéo lên 5 V), giống RPM_OUT → GPIO33 (R10 kéo lên 3V3 + R2 nối tiếp):
 
 ```
-                    UBEC 5V
-                       │
-        ┌──────────────┼──────────────┐
-        │              │              │
-   ESP32 VCC     ZJTM-04A-1.2 VCC   R_pullup (10K)
-                       │              │
-                      GND            (nối vào đây)
-                       │              │
-                    OUT (NPN) ────────┘
-                       │
-                       ├──→ R_series (1K)
-                       │         │
-                       │         ├──→ D_TVS (3.3V) ──→ GND
-                       │         │
-                       │         ↓
-                       │    GPIO34 (ESP32, input-only)
-                       │
-                      GND ──────────→ GND chung toàn mạch
+   UBEC 5V ──► ZJTM-04A-1.2 VCC          3V3 (ESP32)
+                    │                        │
+                   GND                  R_pullup (2,2k–10k)
+                                             │
+               OUT (NPN, open-collector) ────┼──► R_series (1K) ──┬──► GPIO (input)
+                                                                  │
+                                                     (tùy chọn) BAT54S kẹp về 3V3/GND,
+                                                     hoặc diode ESD VRWM ≥ 3,6 V, IR ≤ 1 µA
+   GND cảm biến ─────────────► GND chung toàn mạch
 ```
 
-**Vì sao cần đủ 3 linh kiện** (giống lý do áp dụng cho RPM_OUT → GPIO33):
-- **R_pullup (10K)**: Ngõ ra NPN open-collector chỉ kéo được xuống GND (mức LOW) khi transistor dẫn; khi không dẫn, chân OUT thả nổi — bắt buộc điện trở kéo lên nguồn để có mức HIGH rõ ràng
-- **R_series (1K) + D_TVS (3.3V)**: Sensor cấp nguồn 5V → mức HIGH trên OUT cũng ~5V, vượt quá 3.3V GPIO chịu được. R_series giới hạn dòng, D_TVS kẹp áp về 3.3V
+**Vì sao như vậy**:
+- **R_pullup**: Ngõ ra NPN open-collector chỉ kéo được xuống GND (mức LOW) khi transistor dẫn; khi không dẫn, chân OUT thả nổi — bắt buộc điện trở kéo lên để có mức HIGH rõ ràng. Mức HIGH bằng điện áp của điểm kéo lên, không phụ thuộc nguồn 5 V của cảm biến → kéo lên 3V3 thì GPIO không bao giờ thấy 5 V, không cần kẹp áp
+- **R_series (1K)**: giới hạn dòng vào diode kẹp nội của ESP32 khi có xung nhiễu trên dây
+- **Không dùng zener/TVS 3,3 V** ở chân GPIO: với nguồn kéo lên vài kΩ, zener 3,3 V kéo mức cao xuống dưới ngưỡng VIH (đã đo được ~2 V trên mạch RPM — xem `RPM_FRONTEND_REWORK.md` mục 7)
 
 ⚠️ **Không cấp nguồn sensor từ 3.3V ESP32** — dưới ngưỡng tối thiểu 3.5V, sensor sẽ không hoạt động ổn định.
 
@@ -368,18 +369,17 @@ class StartSequence {
           float egtTemp = readEGT();
           int rpm = getRpm();
           
-          // Điều khiển tốc độ bơm dầu theo RPM
-          int pumpPwm = map(rpm, 10000, 42000, 0, 255);
-          pumpPwm = constrain(pumpPwm, 0, 255);
-          analogWrite(PUMP_PWM_PIN, pumpPwm);
-          
-          // Giám sát EGT
-          if (egtTemp > 850.0) {
-            pumpPwm = 0;  // Cắt bơm
-          } else if (egtTemp > 900.0) {
+          // Giám sát EGT (kiểm tra ngưỡng cao trước)
+          if (egtTemp > 900.0) {
             state = FAIL;  // Shutdown
             break;
           }
+          
+          // Điều khiển tốc độ bơm dầu theo RPM — bơm là ESC: xung servo 1000–2000 µs
+          int pumpUs = map(rpm, 10000, 42000, 1000, 2000);
+          pumpUs = constrain(pumpUs, 1000, 2000);
+          if (egtTemp > 850.0) pumpUs = 1000;  // Cắt bơm
+          pumpEscWriteUs(pumpUs);
           
           // Khi RPM vượt 35000, ngắt motor đề
           if (rpm > 35000) {
@@ -402,7 +402,7 @@ class StartSequence {
         digitalWrite(GLOW_PIN, LOW);
         digitalWrite(FUEL_PRIME_PIN, LOW);
         digitalWrite(FUEL_MAIN_PIN, LOW);
-        analogWrite(PUMP_PWM_PIN, 0);
+        pumpEscWriteUs(1000);
         break;
     }
   }
@@ -427,30 +427,20 @@ class StartSequence {
 
 **Vấn đề**: Tín hiệu từ cảm biến RPM (KMZ10A) dễ bị nhiễu PWM của motor đề lập lên, gây double-pulse hoặc skip pulse.
 
-**Giải pháp**: Thêm bộ lọc RC ngay sau INA826 (TP_INA_OUT):
-```
-INA826_OUT ──[R]──┬──TP_INA_OUT → (tầng offset/gain hiện tại)
-                  │
-                  [C]
-                  │
-                  GND
-                  
-Giá trị gợi ý: R = 10kΩ, C = 100nF → f_cắt ≈ 160Hz
-(hoặc R = 4.7kΩ, C = 220nF → f_cắt ≈ 150Hz)
-```
+**Không dùng lọc RC 150–160 Hz** (gợi ý cũ R = 10 kΩ, C = 100 nF sau INA826): tín hiệu 1 xung/vòng ở 42.000 RPM là 700 Hz,
+ở 152.000 RPM là 2,53 kHz — lọc 160 Hz chỉ còn 0,22 và 0,06 biên độ → mất xung từ tốc độ không tải trở lên.
 
-**Tần số cắt nên nằm giữa**:
-- **Tần số PWM motor đề** (thường 1–20kHz)
-- **Tần số tín hiệu RPM tối đa** (152.000 RPM × 1 cực / 60 ≈ 2.533kHz)
-
-Lọc 2 tầng (cascade) sẽ tốt hơn 1 tầng → dốc suy giảm mạnh hơn.
+**Giải pháp**: các cực lọc phải nằm trên ~6 kHz và đặt TRƯỚC chỗ tín hiệu bị xén (bước M4 trong `RPM_FRONTEND_REWORK.md`):
+100 pF song song R38+RP1, 220 pF song song R33+RP2, C19 4,7–6,8 nF, giữ C2 4,7 nF. Nhiễu chủ yếu được chặn bằng độ lợi
+hợp lý và độ trễ comparator ~0,3 V (bước M2, M3), không phải bằng lọc tần số thấp.
 
 ### 5.2 Đi Dây Cảm Biến (Cabling Best Practice)
 
-- **Dây SENSOR_P / SENSOR_N**: Dùng **twisted pair (xoắn đôi)**, không dùng dây thẳng song song
-- **Tách xa dây nguồn / dây motor đề**: Cách nhau ≥ 10cm (giảm EMI)
-- **Dùng shielding** nếu có thể (lưới kim loại quanh dây, nối earth tại 1 đầu)
-- **Độ dài dây**: ≤ 1 mét từ cảm biến đến mạch ECU
+- **Cáp board cảm biến → ECU** (J_RPM_OUT1 ↔ RPM_PIN_IN1: 1 = 5V, 2 = GND, 3 = RPM_OUT, 4 = GND): xoắn RPM_OUT (chân 3) với GND (chân 4)
+- **Dây SENSOR_P / SENSOR_N** (nếu KMZ10A nối dây tới header U17 thay vì cắm thẳng): xoắn đôi, càng ngắn càng tốt
+- **Tách xa dây nguồn / ba dây pha motor đề / dây glow**: Cách nhau ≥ 10cm (giảm EMI); bó gọn ba dây pha starter
+- **Dùng shielding** nếu có thể: nối shield vào GND **chỉ ở đầu ECU**
+- **Độ dài dây**: ≤ 1 mét từ board cảm biến đến mạch ECU
 
 ---
 
@@ -458,8 +448,8 @@ Lọc 2 tầng (cascade) sẽ tốt hơn 1 tầng → dốc suy giảm mạnh h�
 
 - [ ] **ESC firmware tuning**: Startup Power 0.125–0.25, Motor Timing High
 - [ ] **Thuật toán ramping**: Tăng PWM dần (≥ 10ms/µs) thay vì nhảy đột ngột
-- [ ] **RPM sensor**: Hoạt động ổn định, không có skip pulse
-- [ ] **EGT sensor**: Kết nối MAX6675/MAX31855, đọc nhiệt độ chính xác
+- [ ] **RPM sensor**: Đạt nghiệm thu trong `RPM_FRONTEND_REWORK.md` (không xung khi đứng yên, khớp máy đo độc lập khi quay)
+- [ ] **EGT sensor**: MAX31855, đã kiểm loại đầu dò và cách nối nguồn glow theo `EGT_GLOWPLUG_GROUNDING.md`
 - [ ] **Solenoid valves (×2)**: Van mồi + van dầu chính
 - [ ] **Fuel pump control**: PWM điều khiển tốc độ bơm theo RPM
 - [ ] **Safety checks**: Fail to ignite, over-temp, over-rpm

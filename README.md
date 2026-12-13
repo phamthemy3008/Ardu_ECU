@@ -1,7 +1,13 @@
-# Ardu_ECU — ECU Manual V1 (Version 7.9)
+# Ardu_ECU — ECU Manual V1 (Version 8.0)
 
 ECU (Engine Control Unit) cho động cơ phản lực mô hình mini (Enjet E86), chạy trên vi điều khiển ESP32.
-Phiên bản **Manual V1** tập trung vào điều khiển thủ công và tự động qua **Web Serial API** & **Over-The-Air (OTA)**, đảm bảo độ tin cậy và chống nhiễu cao nhất trong môi trường công nghiệp/motor.
+Phiên bản **Manual V1** tập trung vào điều khiển thủ công qua **Web Serial API**, cập nhật firmware qua USB hoặc **HTTP OTA**.
+
+> [!WARNING]
+> Bản cập nhật an toàn hiện tại (firmware, dashboard, server) **chưa được chạy trên động cơ thật hoặc board ECU thật** —
+> chỉ được kiểm tra bằng mô phỏng trên máy tính. Trước lần chạy có nhiên liệu đầu tiên: làm hết
+> [PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md](PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md) (không nhiên liệu).
+> Tham chiếu đầy đủ (lệnh, mã lỗi, telemetry, thay đổi hành vi, giới hạn đã biết): [PROJECT_CURRENT/README.md](PROJECT_CURRENT/README.md).
 
 ---
 
@@ -13,12 +19,19 @@ Ardu_ECU/
 ├── PROJECT_CURRENT/           ← Dự án đang phát triển (bắt đầu từ đây)
 │   ├── Firmware/              
 │   │   └── ECU_ManualV1/
-│   │       └── ECU_ManualV1.ino   ← Code ESP32 (v7.9, mở bằng Arduino IDE / GitHub Actions)
+│   │       ├── ECU_ManualV1.ino   ← Code ESP32 (v8.0, mở bằng Arduino IDE / GitHub Actions)
+│   │       ├── RpmV2.h / EgtGuard.h ← Module đo RPM / EGT (kiểm thử được trên máy tính)
+│   │       └── firmware.bin       ← Bản biên dịch do CI tạo
 │   ├── Tools/                 
-│   │   └── index.html             ← Web Dashboard (v7.9, mở bằng Chrome/Edge)
+│   │   └── index.html             ← Web Dashboard (v8.0, mở bằng Chrome/Edge)
 │   ├── Hardware/                  ← Sơ đồ nguyên lý và Netlist PCB
-│   └── Docs/                      ← Tài liệu kỹ thuật & Hướng dẫn triển khai
+│   └── Docs/                      ← Tài liệu kỹ thuật, checklist chạy thử, CHANGELOG
 │
+├── tests/host/                ← Kiểm thử firmware trên máy tính (xem tests/host/README.md)
+├── server.js                  ← Server Node.js: dashboard, firmware.bin cho OTA, phân tích AI
+├── .env.example               ← Mẫu cấu hình server (.env)
+├── scripts/                   ← bump-version.js (CI)
+├── LogFileFromSD/             ← Log SD đã ghi từ các lần chạy trước
 ├── TEST/                      ← Firmware test riêng lẻ
 ├── REFERENCES/                ← Tài liệu và mã nguồn tham khảo
 └── README.md
@@ -43,15 +56,16 @@ Web Dashboard được thiết kế theo chuẩn **Standalone Native HTML5 / JS 
    - Cắm cáp USB nối ESP32 với máy tính.
    - Bấm nút **"🔌 Kết Nối USB COM"** ở góc phải Web Dashboard.
    - Chọn đúng cổng COM của ESP32 (ví dụ: `COM3`, `COM4` - chip `CP210x` hoặc `CH340`) và bấm **Connect**.
-   - Trạng thái sẽ báo `CỔNG COM ĐÃ MỞ (115200 baud, CRC-8)` và truyền/nhận dữ liệu lập tức.
+   - Console báo `System -> Đã mở cổng COM 115200. Chỉ đọc cấu hình (getcfg) — trang không tự gửi cấu hình xuống ECU.` và telemetry cập nhật mỗi 500 ms.
+   - Lưu ý: trên board có mạch tự reset DTR/RTS, mở cổng có thể khởi động lại ECU (mọi đầu ra tắt) — xem checklist chạy thử.
 
 3. **Khả năng sử dụng tính năng AI khi chạy Local**:
-   - **Khi mở trực tiếp `index.html` (`file:///...`)**: Tất cả tính năng điều khiển Bơm/Đề/Van, Đồ thị Telemetry, Dừng khẩn cấp, Bảng Cài đặt Ngưỡng an toàn & Lưu `localStorage` đều **hoạt động 100% hoàn hảo không cần mạng**. Tuy nhiên, nút **"🧠 Phân Tích Dữ Liệu Log & Telemetry AI"** sẽ báo lỗi do không có server backend trung gian để gọi Gemini API.
+   - **Khi mở trực tiếp `index.html` (`file:///...`)**: Tất cả tính năng điều khiển Bơm/Đề/Van, Đồ thị Telemetry, Dừng khẩn cấp, Bảng Cài đặt Ngưỡng an toàn đều **hoạt động không cần mạng**. Tuy nhiên, nút **"🧠 Phân Tích Dữ Liệu Log & Telemetry AI"** sẽ báo lỗi do không có server backend trung gian để gọi Gemini API.
    - **Để bật đầy đủ tính năng Chẩn Đoán AI khi chạy ở máy local**:
-     1. Cài đặt **Node.js** (Lựa chọn thêm nếu muốn dùng AI).
-     2. Tạo file `.env` tại thư mục gốc với nội dung `GEMINI_API_KEY=mã_api_key_của_bạn` (lấy miễn phí tại Google AI Studio).
+     1. Cài đặt **Node.js** (Lựa chọn thêm nếu muốn dùng AI), chạy `npm ci` một lần tại thư mục dự án.
+     2. Chép `.env.example` thành `.env` tại thư mục gốc và điền `GEMINI_API_KEY=mã_api_key_của_bạn` (lấy tại Google AI Studio) và `ADMIN_TOKEN=<token>` (tối thiểu 16 ký tự, không khoảng trắng; tạo bằng `openssl rand -hex 32`). Tùy chọn: `UPLOAD_DIR` (thư mục lưu firmware upload, mặc định `./uploads`, không được nằm trong `PROJECT_CURRENT`), `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL`, `HOST`, `PORT` — mô tả trong `.env.example`.
      3. Mở Terminal / CMD tại thư mục dự án và chạy lệnh: `npm start` (hoặc `node server.js`).
-     4. Mở trình duyệt truy cập `http://localhost:3000` -> Sử dụng đầy đủ tính năng phân tích & chẩn đoán sự cố tự động bằng Gemini AI!
+     4. Mở trình duyệt truy cập `http://localhost:3000`. Phân tích AI và upload firmware cần token quản trị: trang hỏi token trong hộp "🔑 Token quản trị máy chủ" và chỉ giữ nó trong tab đang mở (nút "🔑 Quên token" để xóa).
 
 ---
 
@@ -60,34 +74,37 @@ Web Dashboard được thiết kế theo chuẩn **Standalone Native HTML5 / JS 
 1. **Upload Firmware**:
    - Mở file `PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino` bằng Arduino IDE.
    - Chọn Board **ESP32 Dev Module**, Baudrate 115200.
-   - Thư viện cần: `Adafruit_MAX31855`, `SD` (xung PWM được điều khiển trực tiếp qua bộ tạo xung LEDC phần cứng của ESP32).
+   - Core ESP32 3.3.11 (bản CI dùng). Không cần thư viện ngoài: MAX31855 được đọc bit-bang trong `EgtGuard.h`, `SD` / `Preferences` / `WiFi` / `HTTPUpdate` đi kèm core; xung PWM ESC dùng bộ tạo xung LEDC phần cứng của ESP32 (không dùng `ESP32Servo`).
+   - Sau khi nạp: ECU in `EV:BOOT|RST=...|VER=8.0|PROTO=2|BUILD=<8 hex>`; `BUILD` = 8 ký tự đầu MD5 của ảnh firmware.
 
 ---
 
-## Tính Năng Nổi Bật (Version 5.9)
+## Tính Năng Nổi Bật (Version 8.0)
+
+Chi tiết từng lệnh, mã lỗi và trường telemetry: [PROJECT_CURRENT/README.md](PROJECT_CURRENT/README.md).
 
 - **Ghi Log Telemetry & Sự Kiện Lên Thẻ SD (`/ECUxxx.CSV`)**:
-  - Tự động ghi nhật ký định kỳ 2Hz và hàng đợi sự kiện lỗi (`sdLogEvent`) ra file CSV trên thẻ MicroSD.
+  - Ghi hàng DATA mỗi 500 ms và hàng sự kiện ra file CSV trên thẻ MicroSD (cột `sig`, `trip` cho trạng thái RPM và lỗi chốt); tự mount lại thẻ mỗi 10 s khi ghi lỗi.
   - Các lệnh quản lý log qua Serial: `sdstatus`, `sdtest`, `set sdlog on|off`.
 
 - **Tùy Chỉnh Ngưỡng An Toàn Trên Web UI (Safety Thresholds)**:
-  - Cho phép thiết lập và lưu trên giao diện Web các ngưỡng: **PEGT 3s Max**, **EGT Max**, và **Max RPM**.
-  - Dữ liệu được lưu vào **localStorage** của trình duyệt, tự động đồng bộ tới ECU khi kết nối và lưu vào `/ECUCFG.TXT` trên thẻ SD.
+  - Ngưỡng **PEGT 3s Max** (mặc định 740 °C), **EGT Max** (800 °C), **Max RPM** (160 000).
+  - ECU là nguồn sự thật: cấu hình lúc khởi động lấy từ NVS của ECU. Dashboard chỉ gửi ngưỡng khi bấm "📤 Gửi ECU", không tự gửi khi kết nối. `/ECUCFG.TXT` trên thẻ SD chỉ là bản xuất / nhập bằng `savecfg` / `loadcfg`.
 
-- **Cảnh Báo & Bảo Vệ An Toàn Tự Động**:
-  - `ERR:E06` — Bảo vệ Quá Vòng Tua (Overrev) khi RPM vượt `Max RPM`.
-  - `ERR:E02` — Bảo vệ Quá Nhiệt (Overheat) khi PEGT 3s hoặc EGT trực tiếp vượt ngưỡng cài đặt.
-  - Khóa liên động 2 chiều Bơm - Van (`ERR:E01`, `EV:A01`, `EV:A02`).
-  - Dừng khẩn cấp thổi khí làm mát buồng đốt (`estop` / `EV:A03`).
-  - Nút cứng vật lý đa năng `BTN1` (IO22): Nhấp < 3s -> Dừng Khẩn Cấp làm mát; Giữ >= 3s -> Dừng Toàn Bộ (Full Shutdown).
+- **Cảnh Báo & Bảo Vệ An Toàn Tự Động** (lỗi tự động được chốt cho tới khi `ack`):
+  - `ERR:E02` quá nhiệt, `ERR:E03` EGT không hợp lệ khi có nhiên liệu, `ERR:E04` mất heartbeat dashboard, `ERR:E05` vòng lặp treo (bộ giám sát), `ERR:E06` quá tốc, `ERR:E07` mất RPM.
+  - Khóa liên động 2 chiều Bơm - Van (`ERR:E01`, `EV:A01`, `EV:A02`); không cho đánh lửa + nhiên liệu vào động cơ đứng yên (`NO_ROTATION`).
+  - Dừng khẩn cấp có thổi khí làm mát khi máy có thể còn nóng (`estop` / `EV:A03`), tự dừng thổi (`EV:A06`); tắt toàn bộ không thổi (`alloff` / `EV:A05`).
+  - Nút cứng vật lý `BTN1` (IO22), được bộ giám sát đọc trực tiếp: nhấn -> Dừng Khẩn Cấp; giữ 3 s -> Tắt Toàn Bộ (kể cả đề, không thổi).
 
 - **Thuật Toán Gia Tốc Mượt Bơm & Đề (Smooth Ramps)**:
   - Pump Smoothstep S-Curve Ramp (1.5s): Đẩy ga nhiên liệu mượt chống dập lửa.
   - Starter Exponential Ramp (1.0s): Tăng ga đề theo đường cong mũ thắng ma sát nghỉ.
   - Công tắc Bật/Tắt ramp độc lập trên Web UI (`set pumpramp on|off`, `set starterramp on|off`).
 
-- **Bộ Lọc RPM 7 Tầng Chuyên Sâu & Giao Thức Bảo Mật CRC-8**:
-  - Loại bỏ hoàn toàn nhiễu cao tần từ ESC/Motor và đảm bảo tính toàn vẹn tín hiệu UART.
+- **Đo RPM `RpmV2.h` & Giao Thức Serial CRC-8**:
+  - RPM chỉ là giá trị đo được (không còn giá trị mô hình / bảng học PWM, không còn lệnh `rpmlearn`); trạng thái `SIG=OK|STALE|LOST|NONE` và chất lượng `RNOISE`. Khuyến nghị `set ppr 1` trừ khi chắc chắn có hai xung cách đều mỗi vòng.
+  - Dòng lệnh có CRC-8 tùy chọn; lệnh dừng luôn được chạy trước; đầu ra serial không bao giờ làm vòng lặp điều khiển phải chờ.
 
 ---
 
@@ -95,16 +112,16 @@ Web Dashboard được thiết kế theo chuẩn **Standalone Native HTML5 / JS 
 
 | Thiết bị | Chân GPIO | Chú thích |
 |---------|----------|----------|
-| **Cảm biến nhiệt (MAX31855)** | CLK=18, CS=5, DO=19 | Giao tiếp SPI (VSPI) |
-| **Cảm biến vòng tua (RPM)** | 33 | Cảm biến từ/quang (KMZ10A / Hall) |
-| **Bơm nhiên liệu (Pump)** | 26 | Tín hiệu PWM điều khiển ESC (LEDC CH0) |
-| **Mô-tơ Đề (Starter)** | 25 | Tín hiệu PWM điều khiển ESC (LEDC CH1) |
+| **Cảm biến nhiệt (MAX31855)** | CLK=18, CS=5, DO=19 | Đọc bit-bang bằng GPIO (không dùng VSPI) |
+| **Cảm biến vòng tua (RPM)** | 33 | Cảm biến từ KMZ10A qua khuếch đại + comparator (xem `RPM_FRONTEND_REWORK.md`) |
+| **Bơm nhiên liệu (Pump)** | 26 | Tín hiệu PWM 50 Hz điều khiển ESC (LEDC), 1000..2000 µs |
+| **Mô-tơ Đề (Starter)** | 25 | Tín hiệu PWM 50 Hz điều khiển ESC (LEDC), 1000..2000 µs |
 | **Van nhiên liệu 1 (Valve 1)** | 17 | Tín hiệu Digital (Relay/Mosfet) |
 | **Van khởi động 2 (Valve 2)** | 16 | Tín hiệu Digital (Relay/Mosfet) |
 | **Đánh lửa (Igniter)** | 32 | Tín hiệu Digital (Relay/Mosfet) |
 | **Thẻ nhớ MicroSD** | CS=13, SCK=14, MOSI=23, MISO=27 | Giao tiếp SPI (HSPI) |
-| **Nút nhấn vật lý (BTN1)** | 22 | Nút đa năng Dừng Khẩn Cấp / Shutdown |
-| **Đèn LED Trạng Thái** | 2 | Nháy Heartbeat 1Hz |
+| **Nút nhấn vật lý (BTN1)** | 22 | Active LOW: nhấn = Dừng Khẩn Cấp, giữ 3 s = Tắt Toàn Bộ |
+| **Đèn LED Trạng Thái** | 2 | Nháy Heartbeat 1Hz; nháy nhanh khi chờ xác nhận OTA |
 
 
 ---
@@ -116,15 +133,19 @@ Web Dashboard được thiết kế theo chuẩn **Standalone Native HTML5 / JS 
    - Trình duyệt không có nút kết nối: Hãy dùng Chrome hoặc Edge bản mới nhất.
 
 2. **Log báo `[RX NOISE DROPPED]` liên tục:**
-   - Bình thường khi mạch chịu nhiễu điện từ nặng từ ESC/Motor. Firmware đã chặn các lệnh lỗi nhờ CRC-8.
-   - Khắc phục phần cứng: Tiếp đất (GND) chung, xoắn cặp dây UART, sử dụng lõi Ferrite chống nhiễu.
+   - Dòng có CRC sai, hoặc dòng không có CRC gửi trong 5 s sau một dòng có CRC (dashboard luôn gửi CRC: gõ lệnh từ terminal khác cùng lúc sẽ bị bỏ). Lệnh dừng vẫn luôn được chạy.
+   - Nếu do nhiễu: Tiếp đất (GND) chung, xoắn cặp dây UART, sử dụng lõi Ferrite chống nhiễu.
 
-3. **Thông báo lỗi EGT `ERR(SHORT_VCC)` hoặc `ERR(OPEN)`:**
-   - Kiểm tra lại dây Thermocouple K (MAX31855). Dây bị đứt, lỏng, hoặc chạm vỏ máy.
+3. **Thông báo lỗi EGT `ERR(SHORT_VCC)`, `ERR(SHORT_GND)` hoặc `ERR(OPEN)`:**
+   - Kiểm tra lại dây Thermocouple K (MAX31855). Dây bị đứt, lỏng, hoặc chạm vỏ máy. `SHORT_GND` lặp lại: kiểm nối đất theo `PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md`.
+   - Khi EGT không hợp lệ ECU từ chối lệnh thêm nhiên liệu (`ERR:REFUSED|EGT_INVALID|...`).
 
-4. **Lệnh debug RPM mới qua Serial:**
-   - `rpmlearn`: Xem bảng 20 bin PWM ↔ RPM đã tự động học được.
-   - `rpmlearn reset`: Xóa dữ liệu học và bắt đầu học lại.
+4. **Lệnh debug RPM qua Serial** (`rpmlearn` đã bỏ):
+   - `rpmdetail` (một dòng `RPM_DETAIL=`), `rpmdetail on|off` (in mỗi 250 ms), `rpmreset` — `rpmdetail on` và `rpmreset` bị từ chối khi động cơ hoạt động, hãy bật trước khi chạy đề.
+   - `set ppr 1|2`, `set rpmedge rising|falling`, `set rpmfilter <20..250>` — chỉ khi động cơ dừng.
+
+5. **ECU khởi động lại khi kết nối dashboard / bị `ERR:E04`:**
+   - Mạch tự reset DTR/RTS của board có thể reset ECU khi mở cổng; mất heartbeat trong `linktimeout` (mặc định 3000 ms) khi có gì đang chạy gây dừng khẩn cấp E04. Xem checklist chạy thử.
 
 ---
 

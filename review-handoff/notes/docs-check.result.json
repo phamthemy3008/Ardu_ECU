@@ -1,0 +1,83 @@
+{
+ "summary": "I checked the docs against the code at 85a7fe9 (HEAD is now a486450, which adds only review-handoff files). The checks in the brief are done, and there are 28 doc fixes in total. Four small mismatches are on the code side and I did not fix them. All fixes are in doc files only. Report: SCR/fix/review2/docs-check.md.\n\nUncommitted test file in the tree: `git status` shows tests/host/rpm/policy_tests.cpp changed (+117/-1, new P18ah.. rows). Neither the docs writer nor I touched it; it comes from the parallel RPM round-5 job (order-r5-fw-rpm owns tests/host/rpm/**). Firmware, dashboard, server.js, CI and .env.example have no uncommitted changes. Commit the doc files separately from that test file. After round 5 is committed, refresh the test numbers in PROJECT_CURRENT/README.md and tests/host/README.md. They currently quote the 85a7fe9 results: rpm_tests 49/0/1, policy_tests 100/0/7, 187 mutants.\n\nTests run on localhost, all passing:\n- Host sim, 16 single scenarios: boot, E-STOP table, E-STOP raise, link fuel/idle (E04), EGT-invalid refusals, E03, purge (60 s time-out with no valid EGT), NO_ROTATION, trip + ack, purge, ALL-OFF warning, button, button stuck at boot, command refusals, OTA refusals.\n- Dashboard harness, 6 single scenarios (s37, s03, s10, s31, s06, s35): 236 checks, 0 failed.\n- My own simulation through the real RpmV2.h, with synthetic pulse trains:\n  - The acquisition window is 500 ms, not 400 ms as the RPM doc said.\n  - At ppr 1, a clean signal is acquired at about 860–1000 RPM depending on pulse width (ppr 2: about 440–500 RPM).\n  - Coast-down goes from OK to NONE at about 438–502 RPM.\n- The LEDC sketch in the starter guide builds for core 3 and core 2 and stops after 10 s.\n\nBinding lists:\n- docs-carry-forward A–K: all items handled. K wins over J, B.4 and F. I refined J.1 \"below half the limit: 0\" using the reverify-r3 §4.5 figures. I added the new ppr-1 limit from reverify-r4 / SPEC A22 a.\n- curated-final-docs §1–4: all present. The \"6 of 17 fuelled sessions\" figure was not re-derived; the RPM doc P4 line (tone in 15/71 measured log sessions) covers that point.\n- curated-docs hw-docs-1..9 and M1..M5: all still true. I fixed hw-docs-6, -7, -8 (T2), -9, M3, M4 and M5.\n\nLead's extra checks:\n- (1) Nine of the ten 9764ee5 prompt sentences match the code. The AMBIG sentence does not (reported).\n- (2) RPM statements now match RpmV2.h and the reports. Docs recommend ppr 1, give the ppr 2 false-E06 rate per minute and the four limits, say the ppr 1 idle-noise case is handled, and say all figures come from simulation.\n- (3) No doc describes a state that a later commit changed.\n\nThe public-repository hygiene check turned up only the tunnel product name in .env.example (reported below). Every security change is described by what the software now does.",
+ "mismatches": [
+  {
+   "severity": "low",
+   "doc": "server.js assistant prompt (commit 9764ee5), RNOISE line",
+   "where": "server.js line 609 vs PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h (ambiguity rule around line 777)",
+   "doc_says": "AMBIG = ... hoặc giá trị nhảy xuống khoảng một nửa / nhảy lên khoảng gấp đôi nhanh hơn mức trục tăng tốc được",
+   "code_says": "A drop to 0.4..0.625 x a reference no older than 2 s counts as ambiguous whatever the rate. Only the 1.6..2.5 x rise also needs to be faster than about 20,000 RPM/s.",
+   "fix": "Lead edits server.js (I did not): \"... hoặc giá trị nhảy xuống khoảng 0,4..0,625 lần giá trị tham chiếu (bất kể tốc độ thay đổi), hoặc nhảy lên 1,6..2,5 lần nhanh hơn khoảng 20 000 RPM/s\"."
+  },
+  {
+   "severity": "low",
+   "doc": ".env.example",
+   "where": ".env.example line 18 (server.js comments near lines 69 and 150 name the same product)",
+   "doc_says": "# Nếu server chỉ được truy cập qua [tên sản phẩm tunnel] chạy trên cùng máy, có thể đặt HOST=127.0.0.1.",
+   "code_says": "server.js does not depend on any particular proxy. HOST only selects the listen address. Naming the product describes the owner's deployment in a public repository.",
+   "fix": "Use neutral wording: \"# Nếu server chỉ được truy cập qua một reverse proxy / tunnel chạy trên cùng máy, có thể đặt HOST=127.0.0.1.\" Optionally make the server.js comments neutral too. This is a code-adjacent file, so I left it for the lead."
+  },
+  {
+   "severity": "low",
+   "doc": "Firmware 'help' output (HELP_TEXT)",
+   "where": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino lines 2015-2038",
+   "doc_says": "The help text lists the main command forms only.",
+   "code_says": "The parser also accepts: cfg, set rpmcal (no-op), scan wifi, check ota, set ota check|confirm|cancel|host, esccal off, set wifi disconnect. The PROJECT_CURRENT/README.md command table lists all of them.",
+   "fix": "Add the aliases to HELP_TEXT, or add one line such as 'aliases: cfg, scan wifi, check ota, set ota check|confirm|cancel, esccal off, set wifi disconnect; set rpmcal = no-op'. This is a code-side change for the lead; check the image size after."
+  },
+  {
+   "severity": "low",
+   "doc": "Dashboard OTA loopback warning",
+   "where": "PROJECT_CURRENT/Tools/index.html lines 3352-3356 (isLoopbackHost, OTA_LOOPBACK_WARN)",
+   "doc_says": "The warning text names only 'localhost / 127.x.x.x / ::1'.",
+   "code_says": "The warning also appears for 0.0.0.0 and 'localhost.', but the text does not name 0.0.0.0. A page opened from http://[::]:port is not treated as local. Both are accepted per K.2 and listed in the README known limitations.",
+   "fix": "No doc change needed. Optional code change: add 0.0.0.0 to the text and treat '[::]' as loopback."
+  },
+  {
+   "severity": "low",
+   "doc": "README / RPM doc protocol tables (VER=8.0)",
+   "where": "PROJECT_CURRENT/README.md EV:BOOT row and telemetry legend (around lines 383 and 395)",
+   "doc_says": "EV:BOOT|...|VER=8.0 and VER=8.0 in the telemetry legend",
+   "code_says": "The firmware currently reports 8.0, which matches. CI bumps the version on the default branch, so the literal value will go stale after the next release.",
+   "fix": "Optional: write VER=<phiên bản> (8.0 at the time of writing). Leave it unchanged now, because there is to be no version bump."
+  },
+  {
+   "severity": "low",
+   "doc": "README.md (root)",
+   "where": "README.md, GitHub Issues link",
+   "doc_says": "Links to the Issues page under the repository owner's account.",
+   "code_says": "The link predates this change-set. It is the public repository's own URL, not a host name or e-mail.",
+   "fix": "No action needed. Mentioned only for the hygiene pass. Keep it, or replace it with a relative 'Issues tab' wording if the owner prefers."
+  }
+ ],
+ "fixed_by_checker": [
+  "PROJECT_CURRENT/README.md start sequence item 15: 'khi đề chưa quay (bugi bật, bơm chưa chạy): chỉ tăng Đề' (matches the dashboard start step)",
+  "PROJECT_CURRENT/README.md server setup: 503 when ADMIN_TOKEN is missing, shorter than 16 characters or contains whitespace; 401 for a wrong token; 429 after repeated failures (server.js order)",
+  "PROJECT_CURRENT/README.md item 13: upload checks (octet-stream only, 64 KiB..1,310,720 B, first byte 0xE9, app descriptor 0xABCD5432 at offset 32, 400/413/415 with nothing saved) and rate limits (120/min for /api/* and /firmware.bin, 10/min for admin, 5 failed authentications/min -> 429 with Retry-After)",
+  "PROJECT_CURRENT/README.md ERR:E03 row: the E-STOP line is EV:A03|EGT=.. or EV:A03|START=<us> while the starter is running",
+  "PROJECT_CURRENT/README.md ppr 2: 'below half the limit: 0' refined to 0 at 0.30 x limit and about 0.3 per minute at 0.35..0.49 x with dense bursts (reverify-r3 §4.5 wins over the J.1 line)",
+  "PROJECT_CURRENT/README.md 'Cả hai ppr': the 80 ms ride-through now applies to ppr 1, and to ppr 2 only below half the limit (as pinned by the tBurstShort comment)",
+  "PROJECT_CURRENT/README.md clean-signal acquisition threshold: 'khoảng 1 150 RPM' -> 'khoảng 900–1 000 RPM với ppr 1 tùy độ rộng xung (mô phỏng)'",
+  "PROJECT_CURRENT/README.md ppr 1: added the accepted limit from reverify-r4 / SPEC A22 a. A real 1.8..2.2 x step after a gap, a noise burst or an established pair is not believed until the 2 s reference expires; E07 follows if qualified. With random pulse loss the E06 value can be 0 for about 1 s (18/5760 targeted runs later, 10 by >100 ms; 61 later / 6 earlier / 0 missing in 12,064 crossings). Over-long lines rewrapped.",
+  "PROJECT_CURRENT/Docs/CHANGELOG.md Unreleased masking line: the console masks the Wi-Fi password in set wifi; the assistant export also masks SSID, IP and URL; the admin token is kept in sessionStorage",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 7: SD-log cross-reference (bước 16) -> (bước 17)",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 15.5: while LIVE=1 the 'Tải Config SD' button and the advanced box are locked, so ENGINE_LIVE|loadcfg can only be seen from a separate serial terminal",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 16.3: 'Kiểm Tra Bản Mới' is locked while LIVE=1; the ENGINE_HOT|ota check refusal is tested with the starter off and the thermocouple heated above 100 C",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 2.2: the boot banner names the kept starter-running state; the cooling button shows only if EGT > 100 C or EGT is invalid",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 5.3: Valve 1 pressed under a held button gives ESTOP_HOLD within 1.5 s of the last cut; after that it is cut again and reported; EV:A05 starts a new 1.5 s hold",
+  "PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md step 11.2: 1 150 RPM -> khoảng 1 000 RPM",
+  "PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md safety note: unplug the pump motor from its ESC, or take the suction line out of the tank and lead the outlet into a catch container; never open the fuel line at the engine",
+  "PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md SIG row ~900–1 000 RPM; RNOISE row adds AMBIG and UNTRUSTED",
+  "PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md §4: window 400 ms -> 500 ms; threshold ~900–1 000 RPM by duty (ppr 2 ~450–500), marked as simulation",
+  "PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md M0.3 and §9 set ppr: recommend ppr 1 unless a scope shows two evenly spaced (±15 %) pulses at several speeds, with the reason",
+  "PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md §2: RPM sensor board added as a second engine-body-to-GND path (hw-docs-9)",
+  "PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md §2 log statistics: newer vs older firmware, ECU222 as a starter-only cool-down spin with the glow OFF (~28 s span, ~21 s invalid), cause unknown (hw-docs-6, hw-docs-M3)",
+  "PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md: 'one of two' -> 'one of three' (sheath without DC contact to the body) plus new step T1b (hw-docs-M5)",
+  "PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md T2: measure DC volts first, then ohms; the ~0 ohm diagnosis also names the RPM board bracket (hw-docs-8/9)",
+  "PROJECT_CURRENT/Docs/EGT_GLOWPLUG_GROUNDING.md §6 firmware text: three E03 rules incl. FAULT=UNCONFIRMED, purge rule with thermal history, E02 = 2 of 3 with provisional samples voting but not completing a trip",
+  "PROJECT_CURRENT/Docs/STARTER_MOTOR_IMPLEMENTATION_GUIDE.md esccal advice: unplug the ESC batteries first; powered fallback removes the starter coupling and unplugs the pump motor (or diverts the pump suction and outlet); never open the engine-side fuel line (hw-docs-7)",
+  "PROJECT_CURRENT/Docs/STARTER_MOTOR_IMPLEMENTATION_GUIDE.md Version 1 (AVR) sketch: 10 s hold, then 1000 us and halt instead of holding forever",
+  "PROJECT_CURRENT/Docs/STARTER_MOTOR_IMPLEMENTATION_GUIDE.md Version 2 (LEDC) sketch rewritten (hw-docs-M4): preconditions, ESP_ARDUINO_VERSION_MAJOR gate, 10 s hold then 1000 us, 's' stops at once, clamp 1000..2000, raw LEDC without the Servo library",
+  "PROJECT_CURRENT/Docs/STARTER_MOTOR_IMPLEMENTATION_GUIDE.md §3.3 step 2: preconditions added (engine dry, pump motor unplugged, glow battery unplugged)"
+ ]
+}

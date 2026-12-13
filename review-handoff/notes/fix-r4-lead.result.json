@@ -1,0 +1,42 @@
+{
+ "status": "done",
+ "summary": "Round 4 by the lead, commit a6bb8ea: (1) one stop-button report per press at any loop timing (level guard in buttonSupervisorCut() instead of the 200 ms window), (2) the supervisor raises its flag before it writes the outputs and applyOutputs() re-checks the flags after its own writes, so the cut outputs end off in every order of the two cores, (3) a sub-case pins the end of the one-time update-URL clean-up after the SD import.",
+ "items": [
+  {
+   "id": 1,
+   "action": "fixed",
+   "what": "buttonSupervisorCut(): `if ((btnStable == LOW || btnSupPress) && !forced && !fuelOn() && !ignCmd) return;` replaces the two guards of 775d300 (200 ms window for presses reported by the debounce; supervisor-press mark). One report per physical press whatever the time to the next loop pass; still one more report per cut of something energised again while held.",
+   "proof": "button_race sub-cases 'supervisor cut inside the pass in which the debounce accepts the press, next pass 300 / 1000 ms later: one report' fail on the 775d300 sketch (2 reports) and pass now; white-box sub-case d; variants valve 1 / igniter x debounce / supervisor for 'commanded on again'. Mutants G1..G7 (each term of the guard removed, guard removed) all killed by button_race. rv3_dup of the previous verifier: FAIL on 775d300, PASS now; rv3_sweep 9000 cases: 0 broke a rule (775d300: 10)."
+  },
+  {
+   "id": 2,
+   "action": "fixed",
+   "what": "supervisorTick(): flag (supTrip / supBtnCut incl. supStallMs, supBtnCutMs, supBtnHigh) first, the four output writes second. applyOutputs(): after its own writes `if (supTrip || supBtnCut)` valve 1, valve 2, igniter LOW and pump ESC safe again. No critical section.",
+   "proof": "button_race sub-cases with the tick inside applyOutputs() (hook at the loop's igniter write), a loop pass while the supervisor writes its outputs (PWM write hook), the pump ESC variants and the stall variant: on the 775d300 sketch valve 1 is on for 700.0 ms after the cut (stall variant 40.0 ms); now it stays off. Mutants A1..A7 (end check removed, each write removed, only one flag) and T1, T1a, T1b (old order, pins before the flag, pump before the flag) all killed. rv3_sweep: 'fuel output HIGH again after a button cut' longest 0.00 ms (775d300: up to 342.45 ms)."
+  },
+  {
+   "id": 3,
+   "action": "fixed",
+   "what": "Test only: ota_url_typo sub-case 'loadcfg of a file with another otaurl, then set ota url <earlier default>: the URL is kept'.",
+   "proof": "Mutant U1 (otaUrlMigrate = false after the SD import removed) killed by ota_url_typo; U2 (the same line after the NVS migration) killed by tel_cfg_repair."
+  }
+ ],
+ "files_changed": [
+  "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+  "tests/host/sim/scenarios_button.inc",
+  "tests/host/sim/scenarios_ota.inc",
+  "tests/host/sim/harness.cpp",
+  "tests/host/sim/shim/Arduino.h",
+  "tests/host/sim/README.md"
+ ],
+ "behaviour_changes": [
+  "Stop button: a press is reported once also when the loop pass after the supervisor's cut comes late (before: a second E-STOP report, which restarted the E-STOP hold and the purge decision, when the next loop top came more than 200 ms after the debounce accepted the press).",
+  "Supervisor cut (button or loop stall): valve 1, valve 2, igniter and pump ESC end off whichever core wrote last (before: a cut that fell between applyOutputs()'s look at the flags and its writes left them written on until the next loop top, the next tick with the button still LOW, or the stall cut)."
+ ],
+ "open_issues": [
+  "Accepted: a cut output can carry a pulse of about a microsecond when the loop's write and the supervisor's cut cross (no critical section around the writes).",
+  "Accepted residual (by reading, no test): button held and already reported, something energised again and cut by the supervisor in a tick inside a loop pass before that pass handles the operator's own off command: no E-STOP report for that cut (state = the operator's own off). On 775d300 this corner existed for presses reported by the supervisor only.",
+  "The state 'cut flag raised between the supervisor's fuel check and the loop's handling' is covered by a white-box sub-case only (the test sets the flag itself)."
+ ],
+ "verification": "Clean clone of 71bb7e6 + the 6 files: tests/host/run.sh 3/3 (egt, rpm, sim 118/118 in both builds); default image 1,228,547 B, bench image 1,281,802 B, 0 warnings (core 3.3.11, --warnings all); SIM_UART_ALL=1 115/118 in both builds (tel_help_cfg, cmd_deferred_nvs, rpm_rpmfilter_clamp). 19 mutants of the changed lines, all killed (lead_r4_mut/all.out). Previous verifier's scenarios rv3_* on the new sketch: all pass (lead_r4_mut/rv/*.out)."
+}

@@ -1,0 +1,103 @@
+{
+ "status": "done",
+ "summary": "All 11 dashboard items (W2-1..W2-11) are fixed, in PROJECT_CURRENT/Tools/index.html and the web harness only. W2-5 is done slightly differently from the order text: start-up lines that the sketch also prints at runtime (SD:, SD LOG:) do not start the boot grace.\n\nEach item has a harness check that fails on the old page or old fake ECU and passes now. 33 mutants were run and all were killed, including the verifiers' M10 and M16.\n\nThe final full run (nice -5, run alone) gave 985 pass, 0 fail in 37 scenarios, up from 899 in 36. There is one new scenario, s37_ecu_boot_grace.js.\n\nNo STOP, heartbeat or energising path was edited. No git write command was run, the firmware was not compiled, tests/host/run.sh was not run, and server.js was not touched. Firmware facts come only from sketch eab9704. Owned files contain no finding ids, round references or scratchpad paths (checked with grep).\n\nChanged assertions (W2-6 and others):\n1. s02 'BUILD shown next to VER': expected '8.1' -> '8.0'.\n2. s08 'VER shows the real ECU version': '8.1' -> '8.0'.\n3. s32 part 1b: setup now pins LINK=ARMED, because the fake ECU now reports LINK=OFF when no heartbeat is armed (as the firmware does). The assertion itself is unchanged, and a new check confirms that unpinned LINK=OFF still shows the banner.\n4. s34 AMBIG title: regex /AMBIG: hai xung không đều mỗi vòng.*E06/ -> startsWith(AMBIG_HELP).\n5. s36 one-line header check: c.lines === 1 -> c.lines === 1 && c.h1 > 0 && c.h < 1.5*c.h1.\n6. s33 Wi-Fi time-out setup: steps reordered so the time-out is set up in one step (no race); the assertion is unchanged.\n\nAll other changes add new checks.",
+ "items": [
+  {
+   "id": "W2-1",
+   "action": "fixed",
+   "what": "AI-export masking.\n- maskSecrets now masks only when a password actually follows the name.\n- aiRedact masks a 'set wifi' line to the end of the line unless the rest is exactly 'off' or 'disconnect'.\n- 'wifi ssid=' (showcfg) is masked up to ' | ota url=' or end of line, and 'WIFI_SSID=' (CONFIG_DATA) up to ' | OTA_URL=' or end of line. An SSID containing '|' (the firmware's cfgFieldCopy prints it as '?'), spaces or '=' can no longer leak in part.\n- The TX echo 'set wifi off' stays readable.",
+   "proof": "- s34 W2-1 block: the p1 flow, the showcfg lines in both forms, and an 11-row aiRedact table.\n- Old page: s34 has 3 W2-1 failures. New page: s34 46/0.\n- Probe p1: 3/1 before, 4/0 after.\n- Mutants W1a, W1b, W1c and W1d were all killed."
+  },
+  {
+   "id": "W2-2",
+   "action": "fixed",
+   "what": "In submitAdvCmd, a typed 'ota confirm force' or 'loadcfg' now asks for a second step, using the same warning texts as the buttons (OTA_CONFIRM_FORCE_WARN, loadcfgWarn()). Before, a typed command was sent at once and skipped the confirmation the buttons require. Stop and other commands are not affected.",
+   "proof": "- s35 second-step block: old page 43/7, new page 50/0.\n- Mutants W2a, W2b, W2c and W2d were all killed."
+  },
+  {
+   "id": "W2-3",
+   "action": "fixed",
+   "what": "The 'Wi-Fi time-out' state (wifiTimedOut) is now cleared by a 'WIFI: Disconnected' line and by an ECU boot. Before, the stale time-out chip stayed after 'set wifi off' or a restart.",
+   "proof": "- s33 W2-3 checks: old page has 2 failures, new page s33 63/0.\n- Mutants W3a and W3b were killed."
+  },
+  {
+   "id": "W2-4",
+   "action": "fixed",
+   "what": "An ERR:REFUSED|BUSY episode is now tracked on the link (busyOpen / busyOpenedAt). It is closed by EV:RX_BUSY, by a real EV:BOOT (not demo) and on connect. adjustDual shows the 'ECU bận' toast when the ECU was busy at the start of the two-step action or became busy during it. Before, the generic 'not confirmed' toast was shown. No command is resent and the STOP lane is not touched.",
+   "proof": "- s31 part 1b, including a new check that EV:BOOT closes an open busy episode: old page has 3 W2-4 failures, new page s31 47/0.\n- Probe xb_dual_busy: 3/0.\n- Mutants W4a through W4e were all killed."
+  },
+  {
+   "id": "W2-5",
+   "action": "fixed_differently",
+   "what": "While the ECU is starting up after a reset (for example reset-on-open), the page now shows an 'ECU ĐANG KHỞI ĐỘNG' banner for up to 7 s (BOOT_GRACE_MS) instead of the link-lost alarm.\n- Booting is recognised only by firmware setup-only lines: ets / rst: / NVS: / 'ECU Manual V1 booted' / 'Boot EGT='.\n- The grace ends at the first telemetry, at EV:BOOT, or after 7 s. After that, link-lost appears as before.\n- STOP keys keep working during the grace: Space writes estop in under 50 ms.\n- Difference from the order text: 'SD:' and 'SD LOG:' lines do not start the grace, because sketch eab9704 also prints them at runtime ('set sdlog on', savecfg/loadcfg). Otherwise they could hide a real link loss.",
+   "proof": "- New s37 (6 parts):\n  1. cold reset-on-open;\n  2. hot kept state;\n  3. 60 s boot: estop in under 50 ms and link-lost exactly 7 s after the first start-up line;\n  4. runtime SD / echo / unknown lines never show 'booting', and link-lost comes at about 2 s;\n  5. EV:BOOT without telemetry gives link-lost at once;\n  6. a start-up line followed by telemetry without EV:BOOT ends the grace at the first telemetry.\n- Old page: s37 15/7. New page: s37 22/0.\n- Mutants W5a through W5h were all killed (W5d after part 6 was added)."
+  },
+  {
+   "id": "W2-6",
+   "action": "fixed",
+   "what": "The harness fake ECU (lib.js) was brought in line with sketch eab9704:\n- estop/coolstop follow emergencyStop: thermal = EGT valid ? EGT > 80 : everOn || egtSeenHot.\n- A running starter is kept and answered with EV:A03|START.\n- A thermal stop runs the starter at 1300 and sends EV:A03|EGT=<c>|ERR; otherwise EV:A04. PURGE=1 only when thermal.\n- alloff sends EV:A05 plus the 'engine may be hot' warning.\n- The heartbeat arms only if the link time-out is > 0; telemetry shows LINK=OFF when it is 0.\n- CONFIG_DATA uses ' | ' separators, the real number formats and RPM_FILTER=40.\n- VER is 8.0.\n- The changed scenario expectations are listed in the summary.",
+   "proof": "- The new s31 checks run against the old fake (8f08115 lib.js) on the current page: 40/7 (the 80-100 C band, a cold cranking stop, the EGT ERR form).\n- With the new fake: 47/0.\n- The full run passes with every changed assertion: 985/0."
+  },
+  {
+   "id": "W2-7",
+   "action": "fixed",
+   "what": "Three harness checks were tightened.\n- (a) s34: a partial CONFIG_DATA with PROTO=2 is not taken as the configuration.\n- (b) s36: the one-line header check also requires a real height (c.h1 > 0 && c.h < 1.5*c.h1).\n- (c) s33: useThisServerOta is checked while LIVE=1.",
+   "proof": "- s34 46/0, s36 13/0 and s33 63/0 on the new page.\n- Mutant S36, the verifiers' M10 and the verifiers' M16 were all killed."
+  },
+  {
+   "id": "W2-8",
+   "action": "fixed",
+   "what": "When the page is served from a loopback host (localhost / 127.x / ::1), 'Dùng server này' now shows a visible warning box (#otaLoopbackWarn) and a warning toast. The ECU cannot reach the operator's own loopback address. The URL is still sent: the operator may have a legitimate reason, so no command is refused.",
+   "proof": "- s33 W2-8 checks: the box is captured before the click and the evaluates tolerate the old page. Old page has 2 failures, new page 63/0."
+  },
+  {
+   "id": "W2-9",
+   "action": "fixed",
+   "what": "The hot-engine hint in the A01/A02 messages is now short and accurate:\n- hotHint(coolBtnShown) only mentions the cooling button when the button is actually shown;\n- hotWarnAfterFuelOff() is used after fuel-off.\nNo safety banner was removed; only the hint text changed.",
+   "proof": "- s31 part 2 W2-9 check: fails on the old page (1 failure), passes on the new page (s31 47/0)."
+  },
+  {
+   "id": "W2-10",
+   "action": "fixed",
+   "what": "The abnormal-boot banner now names an expected cause when the operator asked for a reboot.\n\nThe 'asked reboot' marker (3 min):\n- USB: set by a USB flash or erase. Matches reset reason POWERON or EXT.\n- OTA: set by 'xác nhận cập nhật OTA' or a typed 'ota confirm' / 'ota confirm force'. Matches reset reason SW. 'HTTP OTA: SUCCESS' refreshes it.\n- Dropped on a refusal, OTA_ERR, OTA_CANCELED, OTA_NO_NEW_VER or 'No update pending'.\n- A USB marker is dropped when the operator connects normally (not from the flasher).\n- The marker is used at most once and never in demo mode.\n\nWhat the banner shows when the marker matches:\n- the cause 'khởi động lại theo yêu cầu (<việc> lúc <giờ>)' instead of the DTR/RTS cause list;\n- the power/noise advice line is left out.\n\nUnchanged: the banner itself, the beep, the cooling button and the hot-engine text. A hot engine is never shown as safe.",
+   "proof": "- s33 part R: typed 'ota confirm force' then SUCCESS + RST=SW gives the asked cause. The next restart, 'No update pending', and POWERON after a confirmed update all give the general cause. A USB marker followed by an operator connect gives the general cause.\n- s19 part A2: hot EGT 150, two clicks, flash; the banner cause says 'nạp firmware qua USB'; the next restart gives the general cause.\n- Old page: s33 has 1 W2-10 failure plus an exception; s19 is 66/1.\n- New page: s33 63/0, s19 67/0.\n- Mutants W10a through W10f were all killed."
+  },
+  {
+   "id": "W2-11",
+   "action": "fixed",
+   "what": "The AMBIG text in the help list and in the #rpmNoise tooltip now describes the firmware correctly. 'AMBIG' means an ambiguous RPM signal (double pulse or short noise): the RPM is shown as invalid ('---'), but E06 overspeed protection still uses the pulse-pair value — at once with 2 pulses/rev, and when double pulses persist with 1 pulse/rev. The tooltip adds advice to check PPR, the sensor and the RPM circuit.",
+   "proof": "- s34 AMBIG_HELP checks on the tooltip and the help text: old page has 2 failures, new page passes.\n- Mutant W11 was killed."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Tools/index.html",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/README.md",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/lib.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s02_connect_reads_only.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s08_demo_exclusion.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s19_flasher.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s31_busy_hot_engine.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s32_control_paths.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s33_ota_wifi_texts.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s34_lines_export.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s35_adv_cmd.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s36_storage_header.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s37_ecu_boot_grace.js (new)"
+ ],
+ "behaviour_changes": [
+  "AI export / copy for AI: the SSID and Wi-Fi password in 'set wifi ...', the showcfg 'wifi ssid=' line and CONFIG_DATA 'WIFI_SSID=' are now masked as a whole, even with '|', '=' or spaces in them; 'set wifi off' / 'set wifi disconnect' stay readable; a name with no password is no longer shown as masked.",
+  "Advanced command line: a typed 'ota confirm force' or 'loadcfg' now asks for the same second confirmation as the matching buttons before it is sent.",
+  "The Wi-Fi 'hết thời gian kết nối' (connect time-out) state is cleared when the ECU reports 'WIFI: Disconnected' or restarts.",
+  "Two-step actions (start/fuel) that meet a busy ECU now end with the 'ECU bận' toast instead of the generic 'not confirmed' toast.",
+  "While the ECU prints its setup-only start-up lines after a reset, a 'ECU ĐANG KHỞI ĐỘNG' banner is shown for up to 7 s instead of the link-lost alarm. Link-lost still appears after 7 s, or at once on EV:BOOT without telemetry, and the STOP keys keep working throughout.",
+  "'Dùng server này' (use this server for OTA) on a page opened from localhost / 127.x / ::1 shows a warning box and a warning toast; the URL is still sent.",
+  "A01/A02 hot-engine hint: shorter, and only mentions the cooling button when it is shown.",
+  "Abnormal-boot banner: after a USB flash/erase from this page, or an OTA confirm the operator gave, the matching restart (within 3 min) names that as the cause and leaves out the power/noise advice. The banner, beep, cooling button and hot-engine warning are unchanged.",
+  "AMBIG RPM help text and #rpmNoise tooltip: new, accurate Vietnamese text about E06 behaviour."
+ ],
+ "open_issues": [
+  "None outside the owned files.",
+  "For information only: the fake ECU still differs from the firmware in three places not needed for these items: trip() sends no EV:A03/A04 line, PEGT=ERR is not simulated, and the fake OTA window never expires. None of these changes a result in this round."
+ ],
+ "verification": "FINAL full run:\n- Command: `ECU_BOOT_APP0=<core 3.3.11 boot_app0.bin> nice -n -5 node run_all.js`, run alone with no other harness running.\n- Time: 22:58:19-23:10:39 UTC. 1-minute load 0.24-2.82; another engineer's nice-10 job was running meanwhile.\n- Result: TOTAL 985 pass, 0 fail in 37 scenarios, ALL PASS, exit 0. Before this round: 899 / 36.\n- Log: SCR/fix/notes/r2-web-full-run-final.txt\n- No owned file was changed after the run started.\n\nEarlier milestone run: 982/1. The failure was s12's source scan, which matched 'confirm(' inside a new regex. The regex was rewritten; s12 alone then gave 7/0.\n\nSingle scenarios on the new page: s31 47/0, s33 63/0, s34 46/0, s35 50/0, s36 13/0, s37 22/0, s19 67/0, s12 7/0.\n\nOld page (8f08115 = eab9704 page, run with ECU_REPO) with the new scenarios:\n\n| scenario | result |\n|---|---|\n| s31 | 43/4 |\n| s33 | 56/6, plus an exception |\n| s34 | 41/5 |\n| s35 | 43/7 |\n| s37 | 15/7 |\n| s19 | 66/1 |\n\nThe new s31 against the old fake ECU on the current page: 40/7.\n\nMutation: 33 of 33 mutants killed — W1a-d, W2a-d, W3a-b, W4a-e, W5a-h, W10a-f, W11, S36, and the verifiers' M10 and M16.\n\nProbes on the new page: p1 4/0 (3/1 before), p3 2/0, p4 3/0 (1/2 before), xb_dual_busy 3/0.\n\nPaths not edited: no STOP, heartbeat or energising path was edited. issueStop, stopEmergencyPurge, the Space/STOP keys, hb and the sendCmd lanes are untouched. connectSerial and disconnectSerial only reset extra link fields and drop the USB reboot marker. adjustDual only chooses its toast. handleLine only adds one regex test. safetyTick only shows the boot banner in place of the link-lost banner during the 7 s grace.\n\nOther checks:\n- Precondition: the owned paths had an empty diff against 8f08115 at the start.\n- No git write command was run. No firmware compile. tests/host/run.sh was not run. server.js was not touched.\n- No new dependency; the page still loads from file:// (all harness scenarios use it).\n- grep finds no finding ids, round references or scratchpad paths in the owned files.\n\nNotes file: SCR/fix/notes/X-r2-web.md (current)."
+}

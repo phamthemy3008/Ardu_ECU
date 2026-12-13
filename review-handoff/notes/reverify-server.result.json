@@ -1,0 +1,71 @@
+{
+ "summary": "The server group's work holds up. The assistant prompt in server.js now matches the firmware and dashboard at a6bb8ea, the update route needed no change, and the CI time-out is ample.\n\n- **Prompt (S-A1 + contract-4):**\n  - All 10 contradicting statements are corrected.\n  - Every added fact matches the code: the E-STOP/purge table, the stop button, BUSY/RX_BUSY, the OTA section, the dashboard controls and the masks.\n  - No safety rule is lost or softened. No statement leads the assistant to advise bypassing a refusal, forcing fuel or ignition, or ignoring a trip.\n  - It is still a valid template literal (no backtick, `${` or backslash).\n  - The lead's spot checks are confirmed.\n- **Diff:** only the prompt text changed in server.js, and `node --check` passes. The .env.example comment is correct and names no host.\n- **Mutation checks:** every prompt assertion I mutated failed (17 prompt edits plus all 11 'old statement gone' assertions, 29 failures). The new route assertions also fail when the route is broken, with one exception: the 'no chunked transfer' assertion cannot fail over HTTP/1.0.\n- **The lead's `reqr` helper:** sound. The expected status stays 413 and it hides nothing a browser would see. Without retry, 1 in 150–200 over-size requests ends in curl code 100, and only when curl uses its Expect: 100-continue handshake; without that handshake, 0 of 200.\n- **Check runs:** of three `--slow` runs, two passed 436/0 (one alongside a CPU-burner process). The third, run next to a second full check run, failed one assertion that existed before this round: the RSS memory bound (42,292 kB over a 40 MB limit). That assertion failed in 2 of 6 full runs, both under parallel load; it is a test flake, not a server defect.\n\nFull report: SCR/fix/review2/reverify-server.md (experiments in SCR/fix/review2/work/reverify-server/).",
+ "items": [
+  {
+   "id": "S-A1 + contract-4",
+   "verdict": "FIXED",
+   "reasoning": "Each of the 10 statements was checked against the a6bb8ea export and is now correct:\n- E02: current sample over and 2 of the last 3 (EgtGuard.h).\n- E03: three rules, 13/24, 1.8 s, FAULT=UNCONFIRMED.\n- E06: counts untrusted values; an AMBIG or pair signal can trip at about half the limit (RpmV2.h header).\n- E07: needs a trusted value, plus the fast rule.\n- W07: = !(VALID && trusted).\n- RNOISE: full set including AMBIG and UNTRUSTED.\n- RPM: caveat that an untrusted value is no proof of rotation.\n- Events: EV:W08 and EV:TRIP2 added.\n- NO_ROTATION: starter > 1000 us or rotationProven.\n- PEGT: equals EGT without a gradient, '-' when EGT is invalid.\n\nThe additions also match the code:\n- emergencyStop/allOff and the purge table.\n- The button reports after the a6bb8ea change.\n- STOP_CMDS, BUSY/RX_BUSY/rxdrop, OTA_BUSY, E04 only when ARMED.\n- The OTA tokens and conditions.\n- The dashboard controls: pointerdown stops, the 2 s alloff conversion, the hot banner with coolstop, ACK needing LIVE=0, the live-locked thresholds panel, ADV_BLOCKED in the advanced box, the use-this-server button, the second click on reconnect.\n- The aiRedact masks.\n\nEvery old safety rule is kept word for word, and new ones are added (no bypassing a refusal, no force on its own initiative, only actions the operator can perform). The prompt is a valid template literal: 0 backticks, no ${, no backslash; 14,366 characters. Mutation copy m1 (17 prompt edits plus the 11 old statements re-inserted) gave 29 FAIL, every one a targeted assertion. Unmutated --slow runs passed 436/0 alone and with a CPU burner; the one failure in the third run was the older RSS assertion. A few minor omissions are listed under new_defects; all are low or nit."
+  },
+  {
+   "id": "S-A2",
+   "verdict": "FIXED",
+   "reasoning": "The firmware's check (checkHttpOta) and download (performHttpOtaUpdate) were read in full. Request side: HTTP/1.0, redirects disabled, x-ESP32-sketch-md5, Cache-Control: no-cache, x-MD5 and Content-Type collected, time-outs 3 s connect / 5 s read / 8 s TLS. Expected answer: 304 or 204, or 200 with a non-text type, a 32-hex x-MD5 and Content-Length > 0; any 3xx is reported as REDIRECT. The route meets all of this, so it was correctly left unchanged.\n\nThe new check.sh assertions fail on mutated routes:\n- m2 (streamed body, upper-case x-MD5, no 304 branch): 17 FAIL, including the x-MD5, Content-Length and both 304 assertions.\n- m3 (redirect for the HTTPUpdate user agent, text/html content type): 4 targeted FAIL — content type, 200->302, Location, own-md5 304.\n\nOne exception: 'ECU check: no chunked transfer' passed even under m2, so it cannot fail (nit; the Content-Length assertion covers the property). The .env.example comment documents the /firmware.bin path correctly and names no host."
+  },
+  {
+   "id": "S-A3",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "compile-firmware.yml has timeout-minutes: 45. I ran tests/host/run.sh myself on the a6bb8ea export (nice 10): it passed all 3 suites (egt, rpm, sim, 118/118 scenarios) in 75 s. Adding the two firmware compiles of about 4 min each, the job is far below 45 min. Nothing needed to change."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "608 (stop-button paragraph of AI_SYSTEM_PROMPT)",
+   "title": "Prompt says a button input held LOW always keeps cutting; an input LOW from power-up is ignored entirely",
+   "evidence": "The ino sets supBtnLow = -1 at boot (comment: 'LOW since boot, wait for HIGH'). supervisorTick only counts LOW samples once supBtnLow >= 0. initButtonState sets btnStable from the pin and btnHoldDone = true. So a button that is stuck or shorted from power-up gives no cut, no E-STOP report and no 3 s hold until it has been released once. The prompt says 'Nếu đầu vào của nút cứ ở mức LOW ... thứ gì bật lại cũng bị cắt tiếp', and its DASHBOARD section tells the operator to use the hardware button when unsure.",
+   "suggested_fix": "Add one sentence: 'Nút đang ở mức LOW ngay từ lúc bật nguồn không được coi là nhấn: nút dừng cứng không có tác dụng cho tới khi được nhả ra - kiểm tra nút / dây trước khi chạy.'"
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "574 (QUY TẮC BẮT BUỘC, fuel-advice rule)",
+   "title": "Fuel-advice prohibition does not cover SIG=OK with RNOISE=UNTRUSTED",
+   "evidence": "The kept rule forbids advising more fuel 'khi RPM không hợp lệ (SIG khác OK)'. The new prompt itself defines RNOISE=UNTRUSTED as 'SIG=OK, có giá trị nhưng chưa đáng tin: không tính là trục quay' (RpmV2.h: an untrusted value is no proof of rotation and does not qualify the engine for E07). Raising a running pump is not refused by the firmware, so the assistant is not stopped from advising more fuel in this state.",
+   "suggested_fix": "Extend the rule: '... khi RPM không hợp lệ hoặc chưa đáng tin (SIG khác OK hoặc RNOISE là UNTRUSTED / AMBIG) ...'."
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "603 and 619 (stop table START row, DASHBOARD ACK line)",
+   "title": "No guidance on stopping a starter left running after an operator E-STOP on a cool engine; ACK condition stated as PURGE=0",
+   "evidence": "The prompt says that after an operator estop on a cool engine the starter keeps running at PURGE=0 and the ECU does not stop it, but it does not say how the operator stops it (⚡ TẮT TOÀN BỘ or the starter control). The ACK line says 'đợi PURGE=0', but index.html 1816 enables ACK only with LIVE=0. LIVE stays 1 while the starter runs, so an assistant would tell the operator to wait for a PURGE=0 that is already 0.",
+   "suggested_fix": "Add: 'Đề còn chạy (LIVE=1, PURGE=0): tắt bằng ⚡ TẮT TOÀN BỘ hoặc điều khiển đề; ACK cần LIVE=0.'"
+  },
+  {
+   "severity": "low",
+   "file": "server.js",
+   "lines": "584, 610, 620, 584-585, 615",
+   "title": "Minor imprecisions in the prompt",
+   "evidence": "- 'các lệnh \"... off\"' is vague: set sdlog off is not a STOP command, and esccal cancel is missing from the list (STOP_CMDS).\n- 'Ô này không gửi lệnh bật bơm / van / bugi / đề' is not quite true: ADV_BLOCKED lets 'esccal start' through, and it drives both ESCs to 2000 us with the valves closed (only possible with LIVE=0).\n- E05 is described without its precondition: supervisorTick returns unless fuel or the igniter is on.\n- With an empty URL the automatic check prints only 'no OTA URL set - automatic check skipped', not EV:OTA_ERR|NO_URL.\n- The literal token HTTP_CODE (otaUpdateErrToken) is not in the token list.",
+   "suggested_fix": "Tighten the wording in a later text-only pass. None of these lets the assistant advise anything unsafe."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/server/check.sh",
+   "lines": "312 ('ECU check: no chunked transfer')",
+   "title": "Assertion cannot fail under --http1.0",
+   "evidence": "Mutation m2 replaced res.send with res.write + res.end: Content-Length disappeared and the assertion still PASSED. Node never uses chunked encoding for an HTTP/1.0 client.",
+   "suggested_fix": "Drop the assertion, or repeat that one request over HTTP/1.1. The Content-Length assertion already covers the property the ECU needs."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/server/check.sh",
+   "lines": "495 (memory bounded: RSS growth over 30,900 further new keys < 40 MB)",
+   "title": "Existing RSS assertion is flaky under parallel load (2 of 6 full runs)",
+   "evidence": "It failed in run2 (--slow, in parallel with another check run: 42,292 kB) and in m3 (40,480 kB). It passed in run1, run3 (with a CPU burner), m1 and m2. The final RSS is stable at 153-166 MB in all runs; the baseline R1 read after the first flood is the noisy value (111-113 MB on failing runs against 131-139 MB), most likely because garbage collection ran just before it was read. This assertion predates this round and is not a server defect.",
+   "suggested_fix": "Take R1 as the maximum of a few samples, or force a GC with --expose-gc in the test server, or compare R2 against a later plateau. Keep the bound."
+  }
+ ],
+ "suites": "Server check, my export of a6bb8ea, nice 10, separate CHECK_WORK per run:\n- `--slow` run1, alone: 436 passed, 0 failed (1 SKIP, IPv6 dual-stack).\n- `--slow` run2, in parallel with a mutation run: 435 passed, 1 failed. The failure is the existing RSS memory-bound assertion (42,292 kB over a 40,000 kB limit).\n- `--slow` run3, with a CPU-burner process: 436 passed, 0 failed (73 s).\n\nMutation runs (fast mode, the unmodified check.sh against mutated copies):\n- m1: 406 passed, 29 failed; all 29 are the targeted prompt and old-statement assertions.\n- m2: 418 passed, 17 failed; all route-related, and 'no chunked transfer' passed (it cannot fail).\n- m3: 430 passed, 5 failed; 4 targeted, plus the RSS flake.\n\nreqr race measured without retry: with curl's Expect: 100-continue, 1 of 150 uploads and 1 of 200 analyze requests returned 100. Without Expect, 0 of 200.\n\n`node --check server.js`: OK.\n\n`tests/host/run.sh` on the a6bb8ea export: 3 suites passed (egt, rpm, sim 118/118) in 75 s.\n\nNot run, as the lead instructed: the firmware compile and the dashboard harness."
+}

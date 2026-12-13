@@ -1,0 +1,82 @@
+{
+ "status": "done",
+ "summary": "Round 6 (RPM, tests and comments only) is complete. The RpmV2.h code is unchanged: only comments changed. With comments stripped (g++ -fpreprocessed -dD -E -P) the header has md5 06b8a2c3604b1e16f6f4042ca68d116a, the same as bcb1068, and cmp_nocomment.py reports IDENTICAL (31509 chars).\n\nI rebuilt the lead's estn.cpp against the current header and got the lead's numbers exactly (summary sections 1, 2, 3, 5 and 7). One count needed explaining: the lead's \"none 20\" at a 100 % share counts runs with no E06 after the crossing and no early E06. 23 runs have no E06 after the crossing, and 3 of those had an early E06 that was cleared.\n\nI traced the code path after an established pair. pairHyp_ stays 2 because the span of 803 ms is at least PAIR_FACT_MS, so the release branch never runs. refV_ is the pair value (2 x the true speed), so the single train reads 0.5 x that, which the step check treats as STEP/AMBIG. The E06 value is then 2 x, and it renews refV_ at 2 x on every evaluation. The lead's statement \"becomes VALID again when the speed changes\" is only partly right:\n- It holds for a fast rise relative to the speed: at +50k RPM/s from 12k or 15k the reading leaves the state and is VALID again above 2.5 x the kept reference.\n- From 17.4k RPM or more, at +50k RPM/s, the reading stays not VALID at 2 x through the whole acceleration and at 1.1 x the limit. E06 then trips at about half the limit, an over-read. I checked this at 17.4k, 20k, 22.8k, 25k and 30k, 4 offsets each.\n\nThe comment states this precisely: the state lasts while each value is 0.8..1.25 x the one before.\n\nNew rows in policy_tests.cpp (groups noiseThrough, noiseEnded, pairHold; one generator, distRun(), ported from estn.cpp with the same seeds):\n- **P18al (INFO, item a):** matches the lead's numbers exactly.\n- **P18am (item b):** made INFO, not PIN, because the statement does not hold on the whole grid. On the narrow grid (limit 100k, 3 speeds, 8 offsets, 240 runs) every run is cut within 1 s. On a wider grid (limit 80k / 100k, 31k..45k, 32 offsets, 2560 runs) 35 runs fail, at shares of 20 / 30 %, with the latest cut 1515 ms after the crossing. In the failing runs the reading is VALID in some evaluations after the noise starts (5..9, none wrong), and each one restarts the 1.5 s E07 run. The row runs 1280 runs and shows 9 + 7 late cuts.\n- **P18an (INFO, item c):** matches the lead's numbers.\n- **P18ao (PIN, item d):** holds on limits 60k / 100k / 152k x 0.15..0.30 x the limit x 8 offsets. It is never VALID, and the E06 value is below the true speed only in the first evaluation after the pair ends (at most 132 ms after). At 0.12 x the limit (7,200 RPM) one evaluation at the end of the pair is VALID at 3 x the true speed, so that speed is outside the pinned grid (see open_issues).\n\nThe new rows add about 3 s of wall time and 5.9 s of CPU time to policy_tests.\n\nThe targeted mutation run (59 mutants) found no regression. Notes are in SCR/fix/notes/X-r6-fw-rpm.md.",
+ "items": [
+  {
+   "id": "R6-0",
+   "action": "fixed",
+   "what": "Only comment lines of RpmV2.h changed; the code is identical to bcb1068.",
+   "proof": "md5 of the comment-stripped header (g++ -fpreprocessed -dD -E -P) is 06b8a2c3604b1e16f6f4042ca68d116a for both the bcb1068 copy and the working tree. python3 -I cmp_nocomment.py <bcb1068 copy> <working tree> reports 'IDENTICAL without comments (31509 chars)'. git diff --stat for RpmV2.h shows comment lines only (23 lines)."
+  },
+  {
+   "id": "R6-1a",
+   "action": "fixed",
+   "what": "Rewrote the 'Limit at ppr 1' header text. It now says: E06 up to about 2 s late or absent after an established pair with random pulse loss; measured 20 % loss - up to 1.3 s late, none within 2 s in 1 of 32; 30 % - up to 2.0 s, none in 8; 40 % - none in 23; without loss 38..40 ms.",
+   "proof": "My estn runs (mode 0, pair 1 s, q 1 s, 32 runs per level) give none 1/8/23 and worst 1256/2045 ms, the same as the lead's summary section 1. q 2 and 3 s give none 0/10/21 and 1/9/16, matching section 3."
+  },
+  {
+   "id": "R6-1b",
+   "action": "fixed",
+   "what": "The comment now describes the state after a pair that lasted PAIR_FACT_MS or longer: the single train reads as a lost every-2nd pulse of the pair value (not VALID, E06 value 2 x, the reference renewed at 2 x). This lasts while each value is 0.8..1.25 x the one before: indefinitely at constant speed, and through a +50k RPM/s rise from 20,000 RPM or more (E06 at about half the limit). A faster rise ends it (VALID again at the latest above 2.5 x the kept reference). The lead's 'becomes VALID again when the speed changes' holds only for a fast relative rise.",
+   "proof": "Trace (estn_tr.cpp, internals exposed): pairHyp_=2, span 803 ms >= PAIR_FACT_MS so the release branch is blocked; refV_=29998, refValid_=0, keptV_=15000; each evaluation has the single train at about 15000, which the step check flags (sh 6), E06 value about 30000, refV_ renewed. Traces at limit 100k with 0.20 / 0.25 x the limit, limit 60k at 17.4k and 20k, and limit 152k at 22.8k and 30.4k: 0 VALID rows and every row at 2 x through the acceleration and at 1.1 x the limit. Limit 60k at 15k: leaves the state and is VALID at 7.6 s (lead trace, section 7)."
+  },
+  {
+   "id": "R6-1c",
+   "action": "fixed",
+   "what": "The comment says that extra pulses at random phases that ended before the loss set in (no established pair) give about the latencies of pulse loss alone: at most 0.7 s at 40 %, and with the rise within 0.1 s of the end of the noise at 40 % loss, 1.5 s once and none in 2 of 192 runs.",
+   "proof": "P18an measured: rise 0 / 0.1 s after the noise - worst 43/100/177/1493 ms, none 0/0/0/2 of 192; rise 1 s after - 41/92/366/691 ms, none 0 of 96. Loss alone - 43/100/177/338 ms and 41/92/131/691 ms, none 0. This matches the lead's sections 1 and 2."
+  },
+  {
+   "id": "R6-2",
+   "action": "fixed",
+   "what": "Added a 'Limit:' paragraph to the protection section of the header. The E06 value is 0 in an evaluation that has no measurement, no self-consistent train (neither train has its newest 8 intervals as single periods within +-15 %) and no pair candidate; then neither E06 path can trip. Example: an extra pulse at a random phase in about a third or more of the periods. Protection is then E07, which needs a qualified engine (cut at most about 1.5 s after the crossing). Without qualification there is only W07 every 5 s.",
+   "proof": "Code: e06v_ = 0, then it is set only when state is VALID, or when not stormed and cand > 0 (cand comes from e.ok, ea.ok, eb.ok or fitPair; occV is ppr 2 only). fastArmed_ needs e06v_ >= 0.85 x the limit; the window path needs e06v_ > the limit. P18al reproduces the lead's numbers: none 0/0/21/32/23 at 10/20/30/50/100 % (at 100 %, 3 of the 23 after an early E06, so 20 runs with neither; early E06 in 5)."
+  },
+  {
+   "id": "R6-3a",
+   "action": "fixed",
+   "what": "P18al INFO (group noiseThrough): not qualified; noise continuing through the acceleration at shares 10..100 %; 32 runs per share; reports E06 more than 1 s late, none, early, worst, E07 and W07.",
+   "proof": "Output: 10 % - late 0, none 0, worst 382 ms; 20 % - late 4, none 0, worst 1327 ms; 30 % - late 6, none 21; 50 % - none 32; 100 % - late 6, none 23 (3 after an early E06), early 5. W07 in 32 of 32 at every share. Identical to estn.cpp with the same seeds."
+  },
+  {
+   "id": "R6-3b",
+   "action": "fixed_differently",
+   "what": "P18am made an INFO row, not a PIN, because the statement does not hold on the whole grid. Grid: limit 80k / 100k, running at 31k/35k/40k/45k (qualified at 3.3 s), noise from 6.0 s, 50k / 150k RPM/s, shares 10..100 %, 16 offsets, 1280 runs. Per share it reports runs cut later than 1 s after the crossing, the latest cut, and how many were cut by E07 vs E06.",
+   "proof": "Narrow grid (limit 100k, 31k/35k/40k, 8 offsets, 240 runs): 0 late, so the statement holds there. Wider grid (32 offsets, 2560 runs): 35 runs late (shares 20/30 %, both limits, both rates), latest 1515 ms. Those runs have 5..9 VALID evaluations after the noise starts, none with a wrong value; each restarts the 1.5 s E07 run. Row output: 20 % - 9 late (latest 1434 ms, E07 117 / E06 139); 30 % - 7 late (1476 ms, E07 240 / E06 16); 10 %, 50 % and 100 % - 0 late."
+  },
+  {
+   "id": "R6-3c",
+   "action": "fixed",
+   "what": "P18an INFO (group noiseEnded): noise modes 1..3 for 1 s that end, then 10..40 % loss, rise 0 / 0.1 / 1.0 s later, next to loss alone (mode 4); 1536 runs.",
+   "proof": "See R6-1c; the numbers match the lead's summary sections 1 and 2."
+  },
+  {
+   "id": "R6-3d",
+   "action": "fixed",
+   "what": "P18ao PIN (group pairHold): a pair for 1 s, then a clean single train at constant speed for 3 s. Never VALID above 1.25 x the true speed, and the E06 value is below the true speed only within 0.2 s after the pair ends. Grid: limit 60k / 100k / 152k x 0.15..0.30 x the limit x 8 offsets.",
+   "proof": "PASS: 96 runs, 2880 rows, VALID 0, 2848 rows at 2 x; E06 value low in 32 rows of 32 runs, latest 132 ms after the pair. Wider check (64 offsets, 0.12..0.30 x the limit): it holds from 0.15 x up; at 0.12 x (7,200 RPM) 2 runs have one VALID row at 3 x the true speed at the end of the pair, so 0.12 x is outside the pinned grid."
+  },
+  {
+   "id": "R6-4",
+   "action": "fixed",
+   "what": "Notes file SCR/fix/notes/X-r6-fw-rpm.md (grids, counts, where my numbers differ from the lead's and why, traces, mutation results). Work directory: fix/work-r6-rpm/ (estn copy, estn_tr.cpp, pt_wide*.cpp, mutate_targeted.txt).",
+   "proof": "File written and kept current through the round."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+  "/home/user/Ardu_ECU/tests/host/rpm/policy_tests.cpp"
+ ],
+ "behaviour_changes": [
+  "None in the firmware: comment-only header change (comment-stripped md5 06b8a2c3604b1e16f6f4042ca68d116a, same as bcb1068). The image sizes should stay 1,229,200 B and 1,282,416 B; this was not compiled here, as the order says.",
+  "policy_tests has 4 new rows: P18al, P18am and P18an are INFO, P18ao is a PASS/FAIL check. Totals go from 101 PASS / 0 FAIL / 10 INFO to 102 / 0 / 13."
+ ],
+ "open_issues": [
+  "R6-3b: the statement 'fuel is cut (E07 or E06) no later than 1 s after the true speed crosses the limit' with a qualified engine fails in 35 of 2560 runs on a wider grid (limit 80k / 100k, 31k..45k, 32 offsets, shares 20/30 %, latest 1515 ms). So P18am is INFO, not PIN. The header comment says 'at most about 1.5 s'. If the lead wants a pin, a weaker one would hold on that grid: every run is cut, no later than about 1.6 s after the crossing. I did not add it because it is outside the order.",
+  "README and the server prompt (not my files): the lead's description 'becomes VALID again when the speed changes' after an established pair is only partly right. At +50k RPM/s from 17.4k RPM or more the reading stays not VALID with the E06 value at 2 x through the whole acceleration (E06 at about half the limit, an over-read). Only a faster relative rise (e.g. from 12k / 15k) ends it. The README text should not repeat the inaccurate sentence.",
+  "The P18ao pin excludes 0.12 x the limit (7,200 RPM at limit 60k). There, 2 of 64 runs have one VALID evaluation at 3 x the true speed at the end of the pair. This is on the over-read side and below a typical idle; it is recorded in the notes and is not a code change of this round.",
+  "The ACCEPTED list in mutate.sh still has R02, but R02 is KILLED by the existing P18m, with the bcb1068 tests as well (checked by hand in fix/work-r6-rpm/r02/). It is not caused by a new row, so I did not edit the list; the lead may want to remove it after the complete run.",
+  "Seen while checking, outside the order: VALID values lag the true speed while accelerating fast. 0.13 s after the start of a 150k RPM/s rise the reading is down to 0.65 x the true speed; at 50k RPM/s down to 0.85 x. The lag is the same on a clean train, so it is measurement lag of the existing code; I made no change."
+ ],
+ "verification": "Acceptance (a): tests/host/rpm/run.sh 2 (nice 10) gives concurrency C01 PASS and C01b INFO; rpm_tests RESULT 49 PASS, 0 FAIL, 1 INFO; policy_tests RESULT 102 PASS, 0 FAIL, 13 INFO; ALL RPM HOST TESTS PASSED, 48 s wall. policy_tests run time, 2 threads, nice 10, machine load about 4: bcb1068 version 25.1 s wall (101/0/10), new version 28.1 s wall. CPU time of the new groups: noiseThrough 3.2 s, noiseEnded 2.5 s, pairHold 0.2 s.\nAcceptance (b): comment-stripped md5 is 06b8a2c3604b1e16f6f4042ca68d116a for both bcb1068 and the working tree; cmp_nocomment.py reports IDENTICAL (31509 chars).\nAcceptance (c): MUTATE_JOBS=2 nice -n 10 tests/host/rpm/mutate.sh on 59 mutants:\n- E07 / qualification / loss time / W07: Q2 T3 T4 T5 X3 N03 N11 N12 N13 N17 N21 N31 Y07 Y08 Y23 Y30 Y31\n- E06 value while not VALID / window path / fast path: F4 N08 N09 N10 N18 N23 N27 Y02 Y20 Y27 B02 B03 B05 B06 H16 K17 M17 M18\n- pair persistence and fact span: H05 H11 H17 H20 H21 M24 M25 K11 K12 K13\n- all 14 ACCEPTED mutants\nResult: '59 mutants: 46 killed, 0 survived, 13 accepted survivors, 0 invalid, 0 inconclusive', exit 0. Everything killed before is still killed, B06 still by P18ah. No new row kills an accepted mutant. R02 is killed by the existing P18m, also with the bcb1068 tests.\nAcceptance (d): tests/host/run.sh (taskset 2 CPUs, nice 10) gives 'Host tests: 3 suite(s) passed (egt rpm sim), 0 failed', sim 118/118 scenarios in both builds, 104 s wall.\nNot run, per the order: arduino-cli compile, the complete mutate.sh, the dashboard harness, the server check."
+}

@@ -1,10 +1,20 @@
+# Deploys the dashboard server on the self-hosted runner: once per push to the default branch, after
+# "Auto Compile ESP32 Firmware & Bump Version" succeeded (it commits the new firmware.bin), or manually
+# (Actions > Auto Deploy ECU Dashboard > Run workflow, on the default branch).
+#
+# Repository settings to check (public repository + self-hosted runner):
+#  - Settings > Actions > General > fork pull request workflows: "Require approval for all external contributors"
+#    (older wording: "all outside collaborators").
+#  - Settings > Actions > General > Workflow permissions: read-only (the compile workflow asks for write itself).
+#  - The runner runs under its own unprivileged user account that holds no other keys or credentials.
+#  - Secrets: GEMINI_API_KEY, ADMIN_TOKEN (min. 16 characters, e.g. `openssl rand -hex 32`), PORT (optional).
+#    .env in the deploy directory is kept between deploys; only these keys are written, others (HOST, UPLOAD_DIR...)
+#    are left as they are.
+#  - Operator firmware uploads: the supported way to keep them outside this workspace is UPLOAD_DIR=<absolute path>
+#    in .env. The default ./uploads (directory or symlink) is git-ignored and also excluded from the clean step below.
 name: Auto Deploy ECU Dashboard
 
 on:
-  push:
-    branches:
-      - main
-      - master
   workflow_run:
     workflows: ["Auto Compile ESP32 Firmware & Bump Version"]
     types:
@@ -14,72 +24,125 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Deploys run one after another and are never cancelled half-way.
+concurrency:
+  group: deploy-ecu-dashboard
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy on Self-Hosted Runner (ecu-dashboard)
     runs-on: self-hosted
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    timeout-minutes: 20
+    # Only this repository (not forks), only the default branch, only after a successful compile run that was
+    # started by a push or a manual run in this repository.
+    if: >-
+      github.repository == 'phamthemy3008/Ardu_ECU' &&
+      ((github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
 
     steps:
       - name: 📥 Checkout Code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_branch || github.ref_name || 'main' }}
+          # Keep git-ignored files (.env, uploads/, node_modules/, *.log) in the deploy directory.
+          clean: false
+          persist-credentials: false
 
-      - name: 🔄 Pull Latest Code
-        run: |
-          git fetch origin
-          TARGET_BRANCH="${{ github.event.workflow_run.head_branch || github.ref_name || 'main' }}"
-          git reset --hard "origin/$TARGET_BRANCH" || git reset --hard origin/main || true
-          git clean -fd
+      - name: 🧹 Remove Untracked Files (ignored files are kept)
+        run: git clean -fd -e uploads
 
       - name: ⚙️ Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
-      - name: 📦 Install Dependencies
-        run: |
-          npm ci || npm install
+      - name: 📦 Install Dependencies (package-lock.json)
+        run: npm ci --omit=dev --ignore-scripts
 
       - name: 🔑 Configure Environment Variables (.env)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          PORT: ${{ secrets.PORT }}
         run: |
-          # Nếu chưa có file .env trên máy Runner, tạo file .env mới
-          if [ ! -f .env ]; then
-            echo "Creating default .env file..."
-            touch .env
-          fi
+          node - <<'EOF'
+          // Upsert the keys below into .env from the step environment; other lines are kept as they are.
+          // Values are never printed.
+          const fs = require('fs');
+          const FILE = '.env';
+          const lines = fs.existsSync(FILE) ? fs.readFileSync(FILE, 'utf8').split(/\r?\n/) : [];
+          while (lines.length && lines[lines.length - 1] === '') lines.pop();
+          const keyRe = (k) => new RegExp(`^\\s*(?:export\\s+)?${k}\\s*=`);
+          const has = (k) => lines.some((l) => keyRe(k).test(l));
+          function fail(msg) { console.log(`::error::${msg}`); process.exit(1); }
+          function encode(k, v) {
+            if (/[\r\n\0]/.test(v)) fail(`${k}: the value contains a line break; it cannot be stored in .env`);
+            if (/^[A-Za-z0-9_.:\/+=@,~^%-]*$/.test(v)) return v;
+            if (!v.includes("'")) return `'${v}'`;
+            if (!v.includes('"') && !v.includes('\\')) return `"${v}"`;
+            if (!v.includes('`')) return '`' + v + '`';
+            fail(`${k}: the value contains every quote character; it cannot be stored in .env`);
+          }
+          function upsert(k, v) {
+            const line = `${k}=${encode(k, v)}`;
+            const idx = [];
+            lines.forEach((l, i) => { if (keyRe(k).test(l)) idx.push(i); });
+            if (idx.length === 0) { lines.push(line); return; }
+            lines[idx[0]] = line;
+            for (const i of idx.slice(1).reverse()) lines.splice(i, 1);
+          }
+          const val = (k) => (process.env[k] || '').trim();
+          const written = [];
+          for (const k of ['GEMINI_API_KEY', 'ADMIN_TOKEN', 'PORT']) {
+            if (!val(k)) continue;
+            if (k === 'PORT' && !/^\d+$/.test(val(k))) fail('PORT secret must be a number (1-65535)');
+            if (k === 'PORT' && (+val(k) < 1 || +val(k) > 65535)) fail('PORT secret must be a number (1-65535)');
+            if (k === 'ADMIN_TOKEN' && (val(k).length < 16 || /\s/.test(val(k)))) {
+              console.log('::warning::ADMIN_TOKEN secret is shorter than 16 characters or contains whitespace; the server treats it as not configured');
+            }
+            upsert(k, val(k));
+            written.push(k);
+          }
+          if (!has('PORT')) { lines.push('PORT=3000'); written.push('PORT (default 3000)'); }
+          if (!val('ADMIN_TOKEN') && !lines.some((l) => /^\s*(?:export\s+)?ADMIN_TOKEN\s*=\s*\S/.test(l))) {
+            console.log('::warning::ADMIN_TOKEN is not set (secret or .env): firmware upload and AI analysis stay disabled (503)');
+          }
+          const content = lines.join('\n') + '\n';
+          if (fs.existsSync(FILE) && fs.lstatSync(FILE).isSymbolicLink()) {
+            fs.writeFileSync(FILE, content); // keep a symlinked .env pointing where it points
+          } else {
+            const tmp = `${FILE}.${process.pid}.tmp`;
+            fs.writeFileSync(tmp, content, { mode: 0o600 });
+            fs.renameSync(tmp, FILE);
+          }
+          fs.chmodSync(FILE, 0o600);
+          console.log(`.env updated: ${written.length ? written.join(', ') : 'no keys from secrets'}; other keys kept`);
+          EOF
 
-          # Thêm/Cập nhật từ GitHub Secrets nếu có
-          if [ -n "${{ secrets.GEMINI_API_KEY }}" ]; then
-            grep -q "^GEMINI_API_KEY=" .env && sed -i "s/^GEMINI_API_KEY=.*/GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}/" .env || echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> .env
-          fi
-
-          if [ -n "${{ secrets.PORT }}" ]; then
-            grep -q "^PORT=" .env && sed -i "s/^PORT=.*/PORT=${{ secrets.PORT }}/" .env || echo "PORT=${{ secrets.PORT }}" >> .env
-          elif ! grep -q "^PORT=" .env; then
-            echo "PORT=3000" >> .env
-          fi
-
-          echo "✅ Đã kiểm tra và giữ nguyên/cập nhật file .env trên máy Runner"
-
-      - name: 🚀 Restart Application (PM2 / Systemd)
+      - name: 🚀 Restart Application (PM2)
         run: |
           DEPLOY_DIR=$(pwd)
           echo "Current deployment directory: $DEPLOY_DIR"
-
-          # Kiểm tra và tự động restart server bằng PM2 trên máy Runner
-          if command -v pm2 &> /dev/null; then
+          # The runner stops processes started by a job when the job ends unless RUNNER_TRACKING_ID is cleared.
+          export RUNNER_TRACKING_ID=""
+          export NODE_ENV=production
+          if command -v pm2 >/dev/null 2>&1; then
             echo "Restarting application with PM2 at $DEPLOY_DIR..."
             pm2 delete ecu-dashboard || true
             pm2 start "$DEPLOY_DIR/server.js" --name "ecu-dashboard" --cwd "$DEPLOY_DIR" --update-env
             pm2 save
             echo "✅ PM2 đã khởi động ứng dụng từ $DEPLOY_DIR"
           else
-            echo "⚠️ PM2 chưa được cài đặt trên máy Runner."
-            echo "Khuyến nghị chạy lệnh trên Runner: npm install -g pm2"
-            echo "Đang thử khởi chạy lại background process..."
+            echo "::warning::PM2 chưa được cài đặt trên máy Runner (npm install -g pm2); chạy node trực tiếp."
             pkill -f "node server.js" || true
-            nohup node server.js > app.log 2>&1 &
+            nohup node server.js >> app.log 2>&1 &
           fi
-
