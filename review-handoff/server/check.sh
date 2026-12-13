@@ -500,6 +500,8 @@ if [ $G -ge 40000 ]; then   # R1 may have been read right after a garbage collec
   sleep 0.5; R3=$(rss $PID_N); GN=" (second measurement ${R2} -> ${R3} kB; the first showed $G kB)"; G=$((R3 - R2))
 fi
 [ $G -lt 40000 ] && ok "memory bounded: RSS growth over 30,900 further new keys $G kB < 40 MB$GN" || bad "RSS grew by $G kB over 30,900 further keys$GN"
+{ [ -n "$R1" ] && [ -n "$R2" ] && { [ -z "$GN" ] || [ -n "${R3:-}" ]; }; } && ok "memory measurement: server N was alive at every RSS reading" || bad "server N gone during the memory measurement (empty RSS reading)"
+eq "after the key floods: server N still answers a never-seen client" "$(probe $PN 198.51.100.81 /api/health)" 200
 eq "auth-fail table stays fail-closed: 10,300 distinct clients with wrong tokens -> 10,005 x 401 then 429" "$(node "$T/flood.mjs" $PO authfail 10300)" '{"401":10005,"429":295}'
 eq "auth-fail table full: never-seen client is blocked (fail-closed, admin endpoints only)" "$(probe $PO 198.51.100.79 /api/auth/check -H "$AUTH")" 429
 eq "auth-fail table full: public endpoints still served" "$(probe $PO 198.51.100.80 /firmware.bin)" 200
@@ -544,7 +546,7 @@ has   "system prompt: E06 with an unreliable RPM signal" "$SP" 'tín hiệu RPM 
 has   "system prompt: E07 qualification needs a trusted value" "$SP" 'RPM hợp lệ VÀ đáng tin ≥ 30000 trong ≥ 2 s khi có nhiên liệu'
 has   "system prompt: E07 fast rule" "$SP" '≥ 85 % maxrpm mà phép đo mất hợp lệ trong lúc xung vẫn tiếp tục'
 has   "system prompt: RNOISE full set" "$SP" 'RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL / AMBIG / UNTRUSTED'
-has   "system prompt: AMBIG incl. two unequal pulses per revolution, never valid" "$SP" 'hai xung không cách đều mỗi vòng): báo SIG=LOST, RPM=0, không bao giờ thành hợp lệ'
+has   "system prompt: AMBIG incl. two unequal pulses per revolution, never valid" "$SP" 'hai xung không cách đều mỗi vòng, hoặc giá trị nhảy xuống khoảng một nửa / nhảy lên khoảng gấp đôi nhanh hơn mức trục tăng tốc được): báo SIG=LOST, RPM=0, không bao giờ thành hợp lệ khi còn mập mờ'
 has   "system prompt: RPM is rotation proof only with SIG=OK and not UNTRUSTED" "$SP" 'RPM chỉ là bằng chứng trục quay khi SIG=OK và RNOISE khác UNTRUSTED'
 has   "system prompt: EV:W08" "$SP" 'EV:W08|RPM_UNTRUSTED|RPM='
 has   "system prompt: EV:TRIP2" "$SP" 'EV:TRIP2|<mã>: thêm một điều kiện lỗi khác trong lúc đã chốt lỗi'
@@ -558,7 +560,7 @@ has   "system prompt: stop table, EV:A04 starts nothing" "$SP" 'EV:A04: không c
 has   "system prompt: alloff / stop / off / shutdown / 3 s hold never purge" "$SP" 'KHÔNG thổi làm mát (hủy cả lần thổi đang chạy): nút ⚡ TẮT TOÀN BỘ, lệnh alloff / stop / off / shutdown, hoặc giữ nút dừng cứng ≥ 3 s'
 has   "system prompt: hot-engine warning with the cooling button" "$SP" 'nút 🌀 Thổi làm mát (coolstop)'
 has   "system prompt: stop button = one report per press, held input keeps cutting" "$SP" 'mỗi lần cắt báo một lần dừng khẩn cấp'
-has   "system prompt: a button LOW from power-on is not a press and the hardware stop has no effect until released" "$SP" 'nút đã ở mức LOW ngay từ lúc bật nguồn thì KHÔNG được coi là nhấn - nút dừng cứng không có tác dụng (không cắt, không báo) cho tới khi ECU thấy nút được nhả ra một lần'
+has   "system prompt: a button LOW from any boot is not a press and the hardware stop has no effect until released" "$SP" 'nút đã ở mức LOW ngay từ lúc ECU khởi động (bật nguồn hoặc bất kỳ lần khởi động lại nào) thì KHÔNG được coi là nhấn - nút dừng cứng không có tác dụng (không cắt, không báo) cho tới khi ECU thấy nút được nhả ra một lần'
 has   "system prompt: press without a [BUTTON] line -> check button and wiring" "$SP" '-> [BUTTON]\": kiểm tra nút và dây trước khi chạy tiếp'
 has   "system prompt: no fuel advice when the RPM value is not trusted" "$SP" 'khi RPM không hợp lệ hoặc chưa đáng tin (SIG khác OK, hoặc SIG=OK mà RNOISE=UNTRUSTED)'
 has   "system prompt: E05 only with fuel or igniter on" "$SP" 'vòng lặp điều khiển bị treo > 800 ms trong lúc nhiên liệu hoặc bugi đang bật'
@@ -581,6 +583,19 @@ has   "system prompt: advanced command line blocks energising commands" "$SP" '�
 has   "system prompt: esccal start is not blocked there and is not advised" "$SP" 'Lệnh esccal start (hiệu chuẩn ESC: phát xung 2000 µs ra hai ESC, van đóng, chỉ khi LIVE=0) không bị chặn nhưng là thao tác bảo trì: không khuyên dùng khi chẩn đoán'
 has   "system prompt: masked values are placeholders" "$SP" '<ssid>, <url>, <ip>, <đã ẩn> và **** là chỗ che, KHÔNG phải giá trị thật'
 has   "system prompt: never ask to fix or guess a masked value" "$SP" 'không bao giờ yêu cầu người vận hành sửa chúng, không đoán giá trị bị che'
+has   "system prompt: E06 at ppr 2, two over-limit pair values within 1.5 s" "$SP" 'hai giá trị cặp xung vượt giới hạn trong vòng 1,5 s (không cần liên tiếp) cũng gây E06'
+has   "system prompt: E06 at ppr 2 from a burst of one extra pulse per period above half the limit" "$SP" 'với ppr 2 khi một đợt nhiễu chèn thêm một xung mỗi chu kỳ (dài hơn khoảng 20 ms) lúc tốc độ đang trên nửa giới hạn'
+has   "system prompt: E07 while pulses continue can come from an ambiguous signal; no ppr advice" "$SP" 'không khuyên đổi ppr chỉ để tránh E07'
+has   "system prompt: AMBIG pair value at ppr 2 counts from the first occurrence" "$SP" '(ppr 2: giá trị cặp xung ngay từ lần xuất hiện đầu)'
+has   "system prompt: established pair, about twice the last valid value is not valid" "$SP" 'số đo khoảng gấp đôi giá trị hợp lệ trước đó cũng không được coi là hợp lệ'
+has   "system prompt: ambiguity longer than 1.5 s with fuel on becomes E07" "$SP" 'Mập mờ kéo dài > 1,5 s lúc đang cấp nhiên liệu (động cơ đã đạt chuẩn) thành E07'
+has   "system prompt: ppr 2 with one pulse per revolution reads half the speed" "$SP" 'đọc một nửa tốc độ thật và E06 chỉ cắt ở khoảng gấp đôi giới hạn'
+has   "system prompt: ack, button needs LIVE=0 and the firmware refuses it with fuel on" "$SP" 'chỉ bấm được khi LIVE=0; firmware từ chối ack khi nhiên liệu còn bật'
+has   "system prompt: restart the operator asked for (RST=SW after an update, POWERON / EXT after a USB flash)" "$SP" 'là khởi động lại theo yêu cầu'
+has   "system prompt: start-up banner up to 7 s, then link lost" "$SP" 'tối đa 7 s trong lúc chờ telemetry (nút DỪNG vẫn gửi lệnh); hết thời gian đó mà vẫn không có telemetry thì là mất liên kết'
+has   "system prompt: update button asks for a second click while the hot warning shows" "$SP" 'dashboard yêu cầu bấm nút đó lần hai'
+has   "system prompt: restart after a successful update" "$SP" 'ECU tự khởi động lại (EV:BOOT|RST=SW)'
+has   "system prompt: typed commands that need a second submit" "$SP" 'chỉ được gửi đi khi gửi lại đúng dòng đó lần hai trong 5 s (loadcfg, ota confirm force; ota confirm khi cảnh báo máy còn nóng đang hiện)'
 # Statements that contradicted the firmware are gone.
 for w in 'trên 2 mẫu liên tiếp' 'EGT không hợp lệ liên tục ≥ 1 s khi đang cấp nhiên liệu (FAULT' 'RPM hợp lệ > maxrpm trên 2 lần đánh giá 100 ms liên tiếp (hoặc' \
          '(RPM hợp lệ ≥ 30000 trong ≥ 2 s)' 'RPM hiện không hợp lệ (SIG khác OK, kể cả STALE) và' 'RNOISE = CLEAN / WARN / NOISY / NO_SIGNAL.' \
