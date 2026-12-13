@@ -555,3 +555,23 @@ acceptance: `fix/orders/order-r3-web.md`):
     and `0.0.0.0`.
  d. ACCEPTED: the start-up state can delay the link-lost banner up to 7 s when start-up lines were seen and
     telemetry never comes (A19 e).
+
+## A22. RPM module after the verification of 85a7fe9 (13/12, lead decision; newer than A20)
+
+a. The ppr-1 rule of A20 a stays as it is. Its cost is ACCEPTED and documented: a real step of 1.8..2.2 x across a
+   signal gap or while a pair is established is not believed until the reference expires (RELOCK_MS); the reading
+   stays not VALID (E07 when qualified, qualification delayed); the E06 value follows the higher candidate; with
+   random pulse loss after an established pair the E06 value can be 0 for up to about 1 s. Measured by the
+   verifier: no real E06 lost in 60,000 differential runs; E06 later in 61 of 12,064 crossings (2 by more than
+   100 ms), earlier in 6; false E06 3718 -> 3546; E07 with the signal present 163 removed, 36 new (31 of them in
+   runs where the earlier header never qualified because its reading was locked). Reason for keeping the rule: the
+   earlier trips of the older header in those runs came from a reading locked at 2 x, i.e. from a wrong reading; the
+   rule removes the idle lock (E07 627 / 601 of 960 -> 0) and a net 172 false E06.
+   Owner option (final report): take the one line out again - idle noise then locks the reading at ppr 1 as before.
+b. No functional change of RpmV2.h in round 5: comments (the limit of a, corrected rationale of contradicts()),
+   a pin for the mutant "ppr-1 doubled train refreshes the reference time" (removed from the accepted list), INFO
+   rows for the limit of a. Order: fix/orders/order-r5-fw-rpm.md.
+c. Possible later improvement, NOT done: at ppr 1, when a clean train stays self-consistent at the new rate for
+   longer than PAIR_FACT_MS, hand the reference over instead of waiting RELOCK_MS (verifier's proposal). It needs
+   its own differential verification; every change in this part has so far moved risk from one case to another.
+
