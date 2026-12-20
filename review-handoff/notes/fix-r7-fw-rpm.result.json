@@ -1,0 +1,115 @@
+{
+ "status": "done",
+ "summary": "Round 7 is done. It is comments and tests only. The code of RpmV2.h has the same tokens as feb4640: the comment-free token streams are identical (md5 cae8766a17879d139cc35a9e9e561db5) and every changed line of the diff is a comment line.\n\nIn policy_tests.cpp:\n- P18al and P18am now print their numbers in a clearer form. No existing number changed, and every other row is byte-identical to feb4640.\n- New rows P18ap..P18av print every number the corrected header comment states, each with its grid and worst case. P18aq is a new check: every qualified run is cut within 2.5 s of the crossing.\n- The verifiers' numbers reproduce exactly:\n  - qualified engine: E07 1862 ms after the crossing for the reproducer;\n  - pair + loss: 3652 / 6170 ms and 10 / 238 runs with no E06;\n  - noise that ended: 5749 / 5339 / 2766 ms, loss alone 691 ms;\n  - noise starting with the throttle: 0.7..1.5 s and 0.8..1.6 s, 2.0..3.9 s and 2.1..4.0 s;\n  - dense noise with a fixed width: no E06 in 15..16 of 16;\n  - pair state at +50k RPM/s from 22.5k: 48/48, 20k: 38/48; +100k from 35..40k: 58/96.\n\nThe new INFO-only groups can be skipped with RPM_POLICY_SKIP_INFO=1. mutate.sh sets it. A listed group that prints a PASS/FAIL row fails the run.\n\nTwo new mutants were added to mutate.sh: L01 and L02.\n\nThe header comment was rewritten in three places:\n- the halving state after a pair;\n- pair + pulse loss, and noise that ended before the loss;\n- the E07 rule and the \"Limit:\" paragraph (complete list of evaluations whose E06 value is 0, dense noise, the qualified-engine latency of 1.5 / 1.9 s, and the mechanism of the late cuts).\n\nAll suites in the order are green. The notes file has: per-item results, a table mapping each statement in the comment to the row that prints it, the old and new text of the changed rows, run times, the row lists with and without the skip variable, the mutate results and a \"For the README\" section.",
+ "items": [
+  {
+   "id": "R7-0",
+   "action": "fixed",
+   "what": "RpmV2.h changed in comment lines only; the code is token-identical to feb4640.",
+   "proof": "clang++ -dump-raw-tokens parsed with the verification's toks.py. feb4640: 15012 records, 8909 code tokens, 238 comments. Working tree: 15052 records, 8909 code tokens, 258 comments. md5 of the code-token stream is cae8766a17879d139cc35a9e9e561db5 for both, and cmp of the two streams reports them identical. git diff -U0 of RpmV2.h: 3 hunks, 0 changed lines that are not comment lines."
+  },
+  {
+   "id": "R7-1a",
+   "action": "fixed",
+   "what": "P18al: the text now says 'not qualified at the start of the run' and names the noise width. Each share now also prints 'qualified during the run N' next to the E07 count. The worst latency prints 'n/a' when no run of a share has an E06 after the crossing.",
+   "proof": "New output: 10 %: qualified during the run 32, E07 16. 20 %: 1 / 1. Other shares: 0 / 0. 50 %: 'worst n/a' (was '-1000 ms'). All other numbers unchanged (382 / 1327 / 1909 / 2022 ms, none 0 / 0 / 21 / 32 / 23). The old and new lines are in the notes file."
+  },
+  {
+   "id": "R7-1b",
+   "action": "fixed",
+   "what": "P18am: the row now states the E07 rule as evaluate() applies it. The 1.5 s run counts only LOST_NOISY / NO_SIGNAL evaluations. A VALID or STALE evaluation ends the run, so the STALE ones (up to 0.3 s) do not count and a sporadic VALID restarts it. The trip comes at the first counting evaluation more than 1.5 s after the run started. The fast rule trips at the 2nd consecutive non-VALID evaluation (STALE included) once the last VALID reached 85 % of the limit. 'before the crossing' is now split into by E07 / by E06.",
+   "proof": "Splits: 2 (2 E07, 0 E06), 49 (49, 0), 181 (181, 0), 250 (250, 0), 256 (254, 2). No number changed; every other row of policy_tests is byte-identical to feb4640 (sorted row diff)."
+  },
+  {
+   "id": "R7-2a",
+   "action": "fixed",
+   "what": "New INFO row P18ap: qualified engine at idle 31k, limits 60k / 80k / 100k, +50k / 100k / 150k RPM/s, shares 20 / 25 / 30 / 50 %. The noise starts when the true speed passes 0.60..0.95 x the limit. Offsets 16..23, so the grid contains the reproducer. New check row P18aq on the P18am grid and the P18ap grid: every run qualified before the noise, no trip before the noise, and a cut at most 2.5 s after the crossing. New mutants L01 (E07 loss run 2.0 s) and L02 (fast E07 on the 4th evaluation) added to mutate.sh.",
+   "proof": "P18ap reproducer (60k, 31k, 25 %, 150k RPM/s, noise from 0.80 x, offset 21): E07 1862 ms. Latest cut per rate: 1560 / 1658 / 1862 ms; later than 1.5 s in 3 / 29 / 89 of 480 runs; every run cut. P18aq PASS (latest 1476 ms on the P18am grid, 1862 ms on the P18ap grid). P18aq fails under the existing mutants V_Q1 and N11 and the new L01 and L02 (targeted mutate log: P18aq is in the failing rows of all four)."
+  },
+  {
+   "id": "R7-2b",
+   "action": "fixed",
+   "what": "New INFO row P18ar: established pair, then 20 / 30 / 40 % pulse loss, 6 s window, on the verifier's lat.cpp grid (768 runs per level).",
+   "proof": "20 %: later than 2 s 11, none 0, worst 3652 ms. 30 %: later than 2 s 145, none 10, worst 6170 ms. 40 %: later than 2 s 237, none 238, worst 6234 ms. Matches the verifier."
+  },
+  {
+   "id": "R7-2c",
+   "action": "fixed",
+   "what": "New INFO row P18as: noise that ended, then 30 / 40 % loss, 6 s window, next to the loss alone. Offsets 0..15 instead of 0..31 to save run time; the grid contains both traced runs.",
+   "proof": "40 %: later than 1 s 8, none 2, worst 5749 ms (one extra pulse per period, limit 100k, idle 0.25, offset 14). Second traced run: 5339 ms. Loss alone: worst 691 ms. 30 %: worst 2766 ms, loss alone 261 ms."
+  },
+  {
+   "id": "R7-2d",
+   "action": "fixed",
+   "what": "New INFO row P18at: noise (share 50 %) that starts together with the acceleration, not qualified, 10 s window. Prints how long before the crossing the first non-VALID evaluation and the first W07 come, and the runs with no E06.",
+   "proof": "+50k RPM/s: first non-VALID 0.7..1.5 s, first W07 0.8..1.6 s before the crossing; no E06 in 32 of 32. +20k RPM/s: 2.0..3.9 s and 2.1..4.0 s; no E06 in 31 of 32. Matches the verifier."
+  },
+  {
+   "id": "R7-2e",
+   "action": "fixed",
+   "what": "New INFO row P18au: three random-phase extra pulses per period with a fixed width of 60 / 100 us (new DistOpt.nwUs option of distRun; existing calls unchanged). Also prints a 4 %-of-period width for comparison. Existing rows and generators checked for the width artifact: no existing number depends on a noise pulse that falls below the 40 us floor. P18al and P18am now state their width (8 %, at least 43 us up to 1.1 x the limit).",
+   "proof": "60 / 100 us: no E06 in 15..16 of 16 in every cell, limits 60k..140k x 20k / 50k RPM/s. 4 % of the period: no E06 in 0..1 of 16. The audit is in the notes (R7-2e)."
+  },
+  {
+   "id": "R7-2-extra",
+   "action": "fixed",
+   "what": "New INFO row P18av: the verifier's pair-state grid at +50k / 100k / 150k RPM/s. Added so that the numbers in the header comment (R7-3a/b) are printed by a row. Also new: RPM_POLICY_SKIP_INFO=1 skips the INFO-only groups (set in mutate.sh; guarded in main()).",
+   "proof": "Halving state held at +50k RPM/s: 22.5k and above 48/48, 20k 38/48, 17.5k 9/48, 15k and below 0/48. At +100k from 35k / 37.5k / 40k: 10 / 17 / 31 of 32 (58 of 96). At +150k: none. E06 in the held runs at 0.51..0.56 x the limit. First VALID up to 4.6 / 7.2 / 8.3 x the idle speed. E06 otherwise at most 39 / 63 / 90 ms after the crossing, never missing. Skip check: without the variable 103 PASS + 19 INFO; with it 103 PASS + 11 INFO. Only INFO rows are skipped: P18aj P18ak P18an P18ar P18as P18at P18au P18av."
+  },
+  {
+   "id": "R7-3a",
+   "action": "fixed",
+   "what": "Header, halving state after a pair. The comment now gives the condition (each value 0.8..1.25 x the one before) and examples on both sides, all from P18av / P18ao. It also corrects when the reading is VALID again: the pair rule holds 1.6..2.5 x as an occurrence, other checks can delay VALID, and the first VALID came at up to 8.3 x the kept reference.",
+   "proof": "Every number comes from P18av or P18ao, or follows from the code (step check against the reference renewed at 2 x). See the table in the notes."
+  },
+  {
+   "id": "R7-3b",
+   "action": "fixed",
+   "what": "Header, pair + loss: E06 can be several seconds late or absent; the comment quotes the P18ar numbers. Without loss: at most 39 ms after the crossing (90 ms at +150k RPM/s), or a trip at about half the limit.",
+   "proof": "P18ar and P18av outputs above."
+  },
+  {
+   "id": "R7-3c",
+   "action": "fixed",
+   "what": "Header, noise that ended before the loss: usually the latencies of pulse loss alone; in rare runs several seconds late or absent, because the noise can establish a pair or extend the step reference.",
+   "proof": "P18as: 40 % - later than 1 s in 8 of 1728, worst 5.7 s, none in 2; 30 % - worst 2.8 s. Loss alone 0.69 s (P18an / P18as)."
+  },
+  {
+   "id": "R7-3d",
+   "action": "fixed",
+   "what": "Header, 'Limit:' paragraph: the list of evaluations with E06 value 0 is now complete. It covers: stormed evaluations; evaluations with no measurement, no self-consistent train at or below PLAUSIBLE_MAX_RPM and no pair candidate ('self-consistent' includes the newest pulse being at most 3 periods old; no pair candidate for CHATTER); and at ppr 1 the first occurrence of a pair that contradicts a VALID reference.",
+   "proof": "Checked against evaluate() (E06-value block), fitAcq() (8 singles within +-15 %, freshness of 3 periods), contradicts() (refLive and refValid_), and the stormed and CHATTER branches."
+  },
+  {
+   "id": "R7-3e",
+   "action": "fixed",
+   "what": "Header, qualified engine: every run is cut by E07 or E06. At most 1.5 s after the crossing on the P18am grid, at most 1.9 s (1862 ms) when the noise starts during the rise (later than 1.5 s in 3 / 29 / 89 of 480 runs). P18aq checks at most 2.5 s. One sentence on the mechanism, and the E07 rule stated exactly.",
+   "proof": "P18am, P18ap and P18aq outputs above."
+  },
+  {
+   "id": "R7-3f",
+   "action": "fixed",
+   "what": "Header, dense noise: 'Sporadic noise' is replaced by 'Continuing noise'. The comment states that three extra pulses per period, wider than the floor, likewise give no E06 (P18au); it does not say or imply a trip.",
+   "proof": "P18au: no E06 in 15..16 of 16 per cell."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h (comment lines only)",
+  "/home/user/Ardu_ECU/tests/host/rpm/policy_tests.cpp",
+  "/home/user/Ardu_ECU/tests/host/rpm/mutate.sh",
+  "SCR/fix/notes/X-r7-fw-rpm.md (notes; shows up untracked as review-handoff/notes/X-r7-fw-rpm.md)"
+ ],
+ "behaviour_changes": [
+  "Firmware: none. RpmV2.h code is token-identical to feb4640, and no protocol string or telemetry changed.",
+  "Test output: the P18al and P18am row texts changed (presentation only, no number changed). New rows: P18ap, P18aq (PASS/FAIL), P18ar, P18as, P18at, P18au, P18av. policy_tests now reports 103 PASS / 0 FAIL / 19 INFO (was 102 / 0 / 13).",
+  "New environment variable RPM_POLICY_SKIP_INFO=1 for policy_tests: skips the groups ppr1Limits, noiseEnded, pairLoss, noiseEndedLong, noiseWithThrottle, denseWidth and pairState, whose rows are all INFO. mutate.sh sets it. mutate.sh now has 189 mutants (new: L01, L02).",
+  "Run time of policy_tests with 2 threads: 23.3 s -> 40.1 s wall. With 1 thread and the skip variable (as in mutate.sh): 45.0 s -> 48.5 s per mutant run."
+ ],
+ "open_issues": [
+  "Owner decision, not implemented: E07 under continuing noise relies on the fast rule. With N11 (fast E07 disabled), qualified runs on the P18am and P18ap grids are never cut, because the 1.5 s loss run is restarted by every sporadic VALID evaluation and does not count the STALE evaluations after it. The same mechanism produces the 1.86 s worst case. Options: let STALE evaluations with continuing edges count for the loss run, and/or end the run only after more than one VALID evaluation.",
+  "Owner decision, not implemented: when the engine is not qualified, continuing noise gives no E06 (P18al, P18au, P18at). At +50k RPM/s, W07 comes only 0.8..1.6 s before the crossing when the noise starts with the throttle. A trip or throttle interlock while the reading is unverified with fuel on is the owner's call (A25 c).",
+  "Not my file: tests/host/README.md documents RPM_POLICY_ONLY. Suggested added line: '- `RPM_POLICY_SKIP_INFO=1` skips the policy groups whose rows are all INFO (mutate.sh sets it).'",
+  "For the lead (separate clone): the README, server prompt and final report should take the numbers from the 'For the README' section of the notes file. CI time for tests/host/run.sh rises by about 17 s with 2 threads (less with 4)."
+ ],
+ "verification": "tests/host/rpm/run.sh 2: exit 0. C01 PASS; rpm_tests 49 PASS / 0 FAIL / 1 INFO; policy_tests 103 PASS / 0 FAIL / 19 INFO; 'ALL RPM HOST TESTS PASSED'.\n\ntests/host/run.sh (taskset -c 2,3, nice 10): exit 0, 'Host tests: 3 suite(s) passed (egt rpm sim), 0 failed'. sim 118/118 in both builds. 2 min 9 s wall.\n\nTargeted mutate.sh (MUTATE_JOBS=2, nice 10, 45 mutants: E07/qualification T4 T5 V_Q1 N03 N11 N12 N13 N17 Q2 L01 L02; pair state H05..H11 H18..H21 M07 M08 M10..M19 M24 M25 K10..K13 B05..B07 N10 N23): 40 killed, 0 survived, 5 accepted (H09 H19 M12 M14 M16, the existing ACCEPTED entries), 0 invalid, 0 inconclusive; exit 0. P18aq is among the failing rows of V_Q1, N11, L01 and L02.\n\nRow comparison against feb4640 (2 threads): only P18al and P18am changed text, plus the new rows. With RPM_POLICY_SKIP_INFO=1 only INFO rows are missing.\n\nHeader: comment-free token stream identical to feb4640 (md5 cae8766a...).\n\nNot run, per the order: arduino-cli compile, dashboard harness, server check, complete mutate.sh."
+}

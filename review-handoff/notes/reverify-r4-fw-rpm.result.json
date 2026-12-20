@@ -1,0 +1,47 @@
+{
+ "summary": "I re-verified 85a7fe9 against a2e18de with differential experiments. Every build ran with nice -n 10; the repository was not modified. Full report: SCR/fix/review2/reverify-r4-fw-rpm.md (working files and notes in SCR/fix/review2/work/reverify-r4-fw-rpm).\n\n- ppr 2 is unchanged: 40,000 random runs produce byte-identical output in both headers. The test is sensitive enough: the variant that applies the band at every ppr changes 1897 of 20,000 runs.\n- ppr 1 (60,000 runs, 5181 differ):\n  - No real over-speed trip (E06) is lost. The only 8 runs with a missing E06 are unmeasurable, and in those r3's trip was false.\n  - False E06 drop from 3718 to 3546 (1 new). E07 while the signal is present: 163 removed, 36 new.\n  - E06 latency with trips cleared before the crossing (12,064 runs): r4 later in 61, earlier in 6, missing in 0. Only 2 runs are later by more than 100 ms.\n  - A targeted case (a pair at idle, then acceleration with pulse loss) delays E06 by up to about 1 s: 35 ms becomes 1044 ms. This adds about 2 runs to 186 that were already more than 1 s late in r3.\n  - Idle acceptance reproduced: E07 627 becomes 0 and 601 becomes 0.\n  - Half-rate and double-rate trains, gap with dropout, starter ramps and the sweep show no regression. The few worse runs are minor or pre-existing.\n  - The gap.cpp result (E07 492 becomes 499, in the same 7 runs, 0 E06) reproduces. The engineer's explanation is wrong: the post-gap candidate is the real accelerated speed, not a pair formed by noise.\n- Tests: every new check fails its target mutant. The P18u row change is correct and the only one. The INFO counts match. Accepted mutant B06 is not harmless: it gives 3 VALID rows at twice the true speed and an E06 136 ms later.",
+ "items": [
+  {
+   "id": "R4-1",
+   "verdict": "FIXED",
+   "reasoning": "The target is met. Idle grid at ppr 1: E07 drops from 627 to 0 and from 601 to 0, with no E06 and no wrong VALID. ppr 2 is bit-identical in 40,000 dd runs, the idle grid and the accepted mutants B08/B09. Over 60,000 ppr-1 dd runs: no real E06 is lost (8 missing are unmeasurable, and r3's trip there was false). False E06 drop from 3718 to 3546 (removed 173, new 1). In the fair latency comparison r4 is later in 61 of 12,064 runs, earlier in 6, missing in 0. VALID after the signal is gone is at most 1 row in both headers. E07 latency after the signal is gone is at most 2.004 s, against 2.001 s in r3. The side effect (a real x1.8-2.2 step is not believed after a gap or an established pair) is small and mostly pre-existing, so it is filed as a low new defect rather than a fix-introduced defect."
+  },
+  {
+   "id": "R4-2",
+   "verdict": "FIXED",
+   "reasoning": "The limits a/b/c/d in the header match the code, and the INFO rows reproduce exactly. P18ae: 12 runs, E06 0, VALID at most 0.75x in all 12. P18af: 24 runs, E07 24, VALID 0, E06 24 (worst 1.013 L). P18ag: 360 runs, E07 314. One gap in the comment's rationale (the path-762 real-speed case) is filed as a nit."
+  },
+  {
+   "id": "R4-3",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "r4 passes 13 checks with 0 failures and 3 INFO; r3 fails P18m1, P18m2 and P18u. Every new check fails its target mutant: B01/B04 fail P18aa, B02 P18ab, B03 P18r2, B05 P18ac, B07 P18ad, J01..J07 and K06 fail P18u/P18u2/P18m. The only changed assertion is the P18u row 'aged 40k 1.85x' (pair value to occurrence), which is correct under R4-1. No assertion was loosened. But mutate.sh accepts B06 on the grounds that 'no wrong VALID was found', and that is contradicted. In dd seed 1 at ppr 1, B06 differs from r4 in 346 runs: fam4 run 2236 shows 3 VALID rows at 2x (57389 while the truth is 28694), fam4 run 413 goes from 5 to 7 wrong VALID rows, E06 comes 136 ms later in fam3 run 1823 (L40k), and there are 2 new E07. No pin test catches B06."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "653, 754, 762",
+   "title": "ppr 1: a real x1.8-2.2 speed step after a gap or an established pair is not believed; E06 is delayed under pulse loss, and qualification/E07 are delayed",
+   "evidence": "est.cpp has 5760 runs (a pair at idle, then acceleration to 1.1 L, random loss p). r4 is later in 18 runs (10 by more than 100 ms), earlier in 8, missing in 0. Worst case: `est 60000 0.25 1.0 1.0 50000 0.2 4 0.68`, offset k=1: r3 35 ms, r4 1044 ms. The established pair (kept 15k) turns the real 29.9k reading into an occurrence, so it never becomes VALID, and with 20 % loss the E06 value stays 0 for about 1 s. Runs more than 1 s late: r3 186, r4 188 (pre-existing baseline). dd s1 f3 r1629 is +176 ms. On path 762, the real accelerated train after a gap (gap.cpp, 7 runs, E07 492 becomes 499) or after a noise burst (dd s1 f1 r3993, x2.06) stays AMBIG until the reference dies. That delays qualification (no E07 at all in r3993) and causes E07 in 3 dd runs where both headers qualified. The E06 path value is unaffected in the gap case.",
+   "suggested_fix": "At ppr 1, when the stream is clean and stays self-consistent at the new rate for longer than PAIR_FACT_MS, allow a reference handover (end the occurrence) instead of waiting RELOCK_MS. At minimum, document the limit and add the est case as an INFO row."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/mutate.sh",
+   "lines": "224, 267-270",
+   "title": "Accepted mutant B06 is not harmless: its acceptance reason ('no wrong VALID was found') is contradicted",
+   "evidence": "B06 is built against r4 by the same text edit. dd seed 1 at ppr 1: 346 runs differ from r4. fam4 run 2236 goes from 0 to 3 VALID rows at 2x (57389 while the truth is 28694). The trace shows that the refreshed old reference never dies, and an evenly spaced lead-out is then accepted as VALID at 4.29x of the old reference. fam4 run 413 goes from 5 to 7 wrong VALID rows. E06 comes later after the crossing in 3 runs (+136 ms in fam3 run 1823 at L40k, +30 ms, +11 ms). There are 2 new E07. No policy test fails on B06.",
+   "suggested_fix": "Add a pin test: idle doubling longer than RELOCK_MS followed by an evenly spaced lead-out (the dd fam4 seed 1 run 2236 pattern). It must show no VALID row more than 25 % above the truth. Then remove B06 from the accepted list."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "around 640-653 (contradicts() comment)",
+   "title": "Header rationale leaves out that the ppr-1 band also rejects the real speed on the !e.ok single-train path; the engineer's gap explanation is inaccurate",
+   "evidence": "The comment justifies the always-on band as 'there the pair value is the over-read'. But contradicts() is also called on line 762 for a self-consistent ambiguous single train. In the 5 gap.cpp runs I traced, that train is the real accelerated speed (66.1k while the truth is 65-73.5k), not a pair formed by noise. The consequence (non-VALID until the reference dies, then E07) appears only in the notes' open_issues.",
+   "suggested_fix": "Extend the comment: on the !e.ok path, a real x1.8-2.2 step is held as AMBIG until the reference dies (RELOCK_MS). Say that E06 is unaffected and qualification/E07 are delayed, and correct the gap explanation in the notes."
+  }
+ ],
+ "suites": "Not run, per the lead: the arduino-cli compile, the dashboard harness, the server check and the full mutate.sh. The lead's run.sh, size and mutant reproductions were not repeated. What I ran (all with nice -n 10, at most 2 jobs; the r3 and r4 headers built from git show a2e18de and 85a7fe9 in the work directory):\n- The repository's policy_tests (subset noiseIdle/midTrain/bandEdges/episodePins/ppr2Limits/accelPair) against r3, r4 and 19 hand-built mutants: r4 13 PASS / 0 FAIL / 3 INFO.\n- The differential dd driver: ppr 2 40,000 runs, ppr 1 60,000 runs, a CLR latency mode, B06/B08/B09 20,000 each, J06 sensitivity check 20,000.\n- est 5760; half 8640; gapd 3000; gap 720.\n- ramp families 1-5: 60/360/1200/1080/1200.\n- Sweep 4080 plus ex2; idle grid."
+}

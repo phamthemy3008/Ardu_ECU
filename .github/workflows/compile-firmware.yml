@@ -1,4 +1,5 @@
 name: Auto Compile ESP32 Firmware & Bump Version
+# deploy.yml runs after this workflow by its name (workflow_run) - keep both names in sync.
 
 on:
   push:
@@ -7,11 +8,27 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# One build per branch at a time: a newer push cancels the older run (the newer run builds the newer source).
+concurrency:
+  group: compile-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-firmware:
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
-      contents: write
+      contents: write   # commit + push of the bumped version and firmware.bin
+    env:
+      BRANCH: ${{ github.ref_name }}
+      SKETCH_DIR: PROJECT_CURRENT/Firmware/ECU_ManualV1
+      # The firmware is verified against exactly this core version (same as the local build).
+      ESP32_CORE: esp32:esp32@3.3.11
+      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://espressif.github.io/arduino-esp32/package_esp32_index.json
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -21,62 +38,96 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Ensure Latest Remote Code
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull origin ${{ github.ref_name }} --rebase
+          git pull --rebase origin "$BRANCH"
+          # Source commit this run builds; checked again before pushing.
+          echo "BUILT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Host Unit Tests (tests/host)
+        run: bash tests/host/run.sh
 
       - name: Auto Increment Version & Sync Docs
-        run: |
-          node scripts/bump-version.js
-
-      - name: Setup Python & Dependencies
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install PySerial
-        run: pip install pyserial
+        run: node scripts/bump-version.js
 
       - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.6.0'
 
-      - name: Install ESP32 Platform & Libraries
-        env:
-          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+      # No external Arduino library is installed: the sketch uses only libraries bundled with the core.
+      # python3 (preinstalled on ubuntu runners) is needed by the core's partition table tool (gen_esp32part.py);
+      # esptool ships with the core as a binary and pyserial is only used for uploading, so neither is set up here.
+      - name: Install ESP32 Core (pinned)
         run: |
+          python3 --version
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32
-          arduino-cli board list
-          arduino-cli lib install "Adafruit MAX31855 library"
-          arduino-cli lib install "Adafruit GFX Library"
-          arduino-cli lib install "Adafruit SSD1306"
+          arduino-cli core install "$ESP32_CORE"
+          arduino-cli core list
 
-      - name: Compile ECU_ManualV1 Sketch
-        env:
-          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+      - name: Compile ECU_ManualV1 Sketch Folder
         run: |
-          mkdir -p build
-          arduino-cli compile --fqbn esp32:esp32:esp32 PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino --output-dir build/
+          arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all --output-dir build "$SKETCH_DIR"
 
-      - name: Copy Compiled Binary to Firmware Directory
+      - name: Check & Copy Compiled Binary to Firmware Directory
         run: |
-          cp build/ECU_ManualV1.ino.bin PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin || cp build/*.bin PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin
+          BIN=build/ECU_ManualV1.ino.bin
+          APP_SLOT=1310720   # app partition of the default partition table
+          BUDGET=1290000     # keep >= 20 kB of the app partition free
+          if [ ! -f "$BIN" ]; then echo "::error::$BIN was not produced by the compile step"; exit 1; fi
+          SIZE=$(stat -c %s "$BIN")
+          MAGIC=$(od -An -tx1 -N1 "$BIN" | tr -d ' \n')
+          DESC=$(od -An -tx4 -j32 -N4 --endian=little "$BIN" | tr -d ' \n')
+          echo "Firmware image: $SIZE bytes (app partition $APP_SLOT bytes)"
+          if [ "$MAGIC" != "e9" ] || [ "$DESC" != "abcd5432" ]; then
+            echo "::error::$BIN is not an ESP32 application image (magic $MAGIC, app descriptor $DESC)"; exit 1
+          fi
+          if [ "$SIZE" -gt "$APP_SLOT" ]; then
+            echo "::error::firmware image ($SIZE bytes) does not fit the $APP_SLOT-byte app partition"; exit 1
+          fi
+          if [ "$SIZE" -gt "$BUDGET" ]; then
+            echo "::warning::firmware image ($SIZE bytes) leaves less than 20 kB free in the app partition"
+          fi
+          cp "$BIN" "$SKETCH_DIR/firmware.bin"
 
       - name: Commit & Push Version & Firmware Updates
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add version.json package.json PROJECT_CURRENT/Tools/index.html PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino PROJECT_CURRENT/Docs/CHANGELOG.md PROJECT_CURRENT/README.md .gitignore
-          git add -f PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin
-          if git commit -m "auto: bump version & compile ESP32 firmware.bin"; then
-            git pull origin ${{ github.ref_name }} --rebase -X ours || true
-            git push origin ${{ github.ref_name }}
-          else
-            echo "No changes to commit."
+          git add -- version.json package.json package-lock.json README.md PROJECT_CURRENT/README.md \
+            PROJECT_CURRENT/Docs/CHANGELOG.md PROJECT_CURRENT/Tools/index.html "$SKETCH_DIR/ECU_ManualV1.ino"
+          git add -f -- "$SKETCH_DIR/firmware.bin"
+          if ! git diff --quiet; then
+            echo "::error::files changed by this job are missing from the commit list:"
+            git diff --name-only
+            exit 1
           fi
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          VERSION=$(node -p "require('./version.json').version")
+          git commit -m "auto: bump version to v$VERSION & compile ESP32 firmware.bin" \
+            -m "Built from $BUILT_SHA with $ESP32_CORE."
 
-
+          git fetch origin "$BRANCH"
+          REMOTE=$(git rev-parse FETCH_HEAD)
+          if ! git merge-base --is-ancestor "$BUILT_SHA" "$REMOTE"; then
+            echo "::error::origin/$BRANCH no longer contains the built commit $BUILT_SHA (history rewritten). Not pushing."
+            exit 1
+          fi
+          if ! git diff --quiet "$BUILT_SHA" "$REMOTE" -- "$SKETCH_DIR"; then
+            echo "::error::firmware sources on $BRANCH changed after $BUILT_SHA, so this binary does not match them. Not pushing; the run for the newer commit builds them."
+            exit 1
+          fi
+          if [ "$REMOTE" != "$BUILT_SHA" ]; then
+            # No merge strategy option: any conflict stops the job instead of picking one side.
+            if ! git rebase --onto "$REMOTE" "$BUILT_SHA"; then
+              git rebase --abort || true
+              echo "::error::the version/firmware commit does not apply cleanly on top of origin/$BRANCH. Not pushing."
+              exit 1
+            fi
+          fi
+          git push origin "HEAD:refs/heads/$BRANCH"

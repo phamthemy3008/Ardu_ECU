@@ -1,0 +1,99 @@
+{
+ "status": "done",
+ "summary": "All 10 work-order items for r2-fw-main are fixed in PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino and the host tests. For each item I reproduced the defect on the committed sketch first, made the smallest root-cause fix, and added a test that fails on the committed code (checked by running it there or with a mutant).\n(1) The supervisor no longer cuts on a button press while the loop is still servicing the button. Every sample is 4 reads, and it needs 2 LOW ticks in a row. There is no phantom hold after a supervisor cut.\n(2) An E03 trip is always treated as 'EGT invalid'. It prints EV:A03|EGT=ERR, or START raised to 1300, and runs the purge.\n(3) ESC calibration no longer sets outputsEverOn.\n(4) The OTA URL migration runs once per device (NVS key 'otamig') and only for the exact earlier default path.\n(5) An empty URL gives NO_URL before the WiFi check.\n(6) The SD log-name probe uses a local buffer.\n(7) EV:A03/A04 are now one write each, and the TX_ESS_RESERVE comment was corrected.\n(8) Tests were added for every listed gap (G5, G7, G13, G16, T2, E7, M5).\n(9) An EGT test now checks that the E03 UNCONFIRMED state stays latched.\n(10) The EGT replay now fails cleanly, naming the missing folder, when the log folders are absent; before, it crashed with SIGSEGV.\nBoth CI builds compile with 0 warnings. Default image: +584 B. Bench image: +576 B, 1,281,058 B, under the 1,290,000 B limit. tests/host/run.sh passes in full (egt, rpm, sim). Each UART sim run shows only the 3 known refusal failures. Firmware version stays 8.0, no protocol strings changed, and I did not touch RpmV2.h.",
+ "items": [
+  {
+   "id": "1",
+   "action": "fixed",
+   "what": "The supervisor no longer trips on the button while the loop is still servicing it. New supButtonLow() takes 4 reads 60 us apart and returns LOW only if all 4 are LOW; 2 LOW ticks in a row set an arm flag (supBtnArm). The supervisor cuts on that flag only when updateButton() has not run for more than BTN_DEBOUNCE_MS+10 ms (btnSvcMs). updateButton() clears the arm. After a supervisor cut, the first loop debounce no longer reports a second E-STOP. It back-dates the 3 s hold to the cut time only if the button was held the whole time since the cut. buttonSupervisorCut() no longer writes btnStable/btnRawLast, so there is no phantom hold. One refinement beyond the order: the arm stays set until updateButton() runs, so a press that starts just before a stall is not lost.",
+   "proof": "New scenario safety_button_interference, plus new subcases in safety_button_supervisor (tests/host/sim/scenarios_serial.inc).\nOn the committed sketch:\n- All 4 pulse trains (9970/500, 500.01/50, 9990/200, 10010/100 us; 20 s each, loop running) cut fuel.\n- 50 us and 100 us LOW pulses on the ticks during a stall cut.\n- 9970/500 pulses after a cut produced EV:A05 and cancelled the purge.\n- A 3.2 s hold starting in a stall gave no A05.\nWith the fix all pass:\n- No cut from the pulse trains.\n- A 100 ms press 20 ms before a 700 ms stall cuts within 150 ms with exactly one report (phases 1..46 ms).\n- 1 ms LOW on 2 consecutive ticks gives one E-STOP.\n- After a cut, 6 s of pulses give one EV:A03, no A05, and the purge is kept.\n- A press during a stall that is released and pressed again gives one report, no A05 at 2.9 s and A05 after 3.3 s.\n- A 3.2 s hold starting in a stall gives one A03 and one A05.\nMutants killed: nogate, noarm, b2, oneread, rawcopy2, dblreport, nobackdate, heldalways, bootheld."
+  },
+  {
+   "id": "2",
+   "action": "fixed",
+   "what": "In emergencyStop(), E03 uses thermalHistory() (outputsEverOn || egtSeenHot || reset reason != power-on) instead of the current EGT reading. The EGT value is not printed for E03, so it reports EV:A03|EGT=ERR, or EV:A03|START=1300 with the starter raised, and arms the purge.",
+   "proof": "New scenario egt_e03_unconfirmed_purge.\n- Low fault pair (FFFFFHLHLHLL) at a true 700 C: committed gives EV:A04 and no purge; fixed gives ERR:E03|EGT_INVALID|FAULT=UNCONFIRMED, EV:A03|EGT=ERR, and purge at 1300 us 20 s later.\n- High pair: committed gives EV:A03|EGT=700.0; fixed gives EGT=ERR.\n- Starter 1100 with the low pair: committed START=1100; fixed EV:A03|START=1300 with the purge armed.\nMutants noe03 and e03print killed."
+  },
+  {
+   "id": "3",
+   "action": "fixed",
+   "what": "applyOutputs() sets outputsEverOn only for tripFuelOn() || ignCmd. ESC calibration with the valves closed does not count as fuel.",
+   "proof": "New subcases in estop_table: thermocouple unplugged at power-on, esccal 6 s then estop, and estop during esccal.\n- Committed: starter pad max 1300 us and EV:A03|EGT=ERR.\n- Fixed: EV:A04, pad max <= 1002, outputsEverOn false.\nMutant esccalfuel killed."
+  },
+  {
+   "id": "4",
+   "action": "fixed",
+   "what": "New otaUrlOldDefault() matches only the exact earlier default (raw.githubusercontent.com, /Adru_ECU/ or /Ardu_ECU/, ending in /PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin).\n- validateConfig clears the URL only for an SD load, or for the one-shot NVS migration (NVS without the 'otamig' key).\n- loadConfigFromNvs writes otaurl and otamig=1 once.\n- saveConfigToNvs always writes otamig=1.\n- An operator 'set ota url' of the old default is kept.",
+   "proof": "New subcases in ota_url_typo and tel_cfg_repair.\n- Migration: cleared once with one notice and one 'NVS: Saved'; written back with otamig=1.\n- Old default with the key present: kept, no notice, not rewritten.\n- Another file on that host without the key: kept, key set.\n- loadcfg of both spellings: cleared; loadcfg of another file (test.bin): kept.\n- New device: 'set ota url <old default>' then 2 reboots: kept.\n- Old default in NVS with no key: cleared once, set again, kept after reboot.\nOn the committed sketch the written-back+key and reboot-keep checks fail.\nMutants migevery, notail, nosd, nokeysave, keyonlycleared killed."
+  },
+  {
+   "id": "5",
+   "action": "fixed",
+   "what": "otaPrecheck() checks for an empty URL (NO_URL) before WiFi (NO_WIFI).",
+   "proof": "ota_url_typo: empty URL with WiFi off and on, for both 'ota check' and 'ota confirm'.\n- Committed: WiFi off gives EV:OTA_ERR|NO_WIFI.\n- Fixed: EV:OTA_ERR|NO_URL in all 4 cases."
+  },
+  {
+   "id": "6",
+   "action": "fixed",
+   "what": "sdLogUsed() probes with a local char p[sizeof(sdLogPath)]. sdLogPath changes only when sdStartFile picks the file.",
+   "proof": "New shim hook simSdExistsHook (tests/host/sim/shim/SD.h). tel_sd_swap ('every log name used') and tel_logidx (ECU000..ECU149) check that sdLogPath stays unchanged during the name search.\n- Committed: 16 of 17 and 18 probes saw a probe name in sdLogPath.\n- Fixed: 0."
+  },
+  {
+   "id": "7",
+   "action": "fixed",
+   "what": "emergencyStop() prints the EV line with Serial.printf(\"%s\\r\\n\", ev), one write (bytes unchanged). The comment at TX_ESS_RESERVE now says what happens: one EV line per STOP line, so an abnormal flood can fill the ring and make a pass wait, bounded by RX_LINES_PER_PASS.",
+   "proof": "New scenario ser_stop_mixed: 4 floods x cold/hot x both availableForWrite models.\n- valve1 goes LOW 234 us after the first line, before its first serial write.\n- Fuel and ignition off; no E05, E04 or panic; longest pass <= 60 ms.\nLongest loop pass, committed -> fixed:\n- estop/alloff x750: cold 11.27 -> 10.62 ms, hot 26.14 -> 16.05 ms.\n- 5 STOP words x300: cold 30.37 -> 22.33 ms, hot 31.17 -> 30.39 ms.\n- estop/status x500: cold 39.73 -> 25.72 ms, hot 42.38 -> 26.81 ms.\n- estop/estop#00/coolstop x500: cold 13.64 -> 10.77 ms, hot 18.84 -> 15.54 ms.\nMutant G5 (no per-pass bound) gives a 945 ms pass and is killed."
+  },
+  {
+   "id": "8",
+   "action": "fixed",
+   "what": "Added tests for each listed gap:\n- G5: ser_stop_mixed.\n- G7: estop / starter 1300 / estop in one pass gives 2 EV lines.\n- G13: a pump raise while TX is busy is refused BUSY with the target unchanged; a reduction is executed.\n- G16: TX fill sweep 0..4000 B in 8 B steps; 'help' + 'estop' in one pass; the EV write never waits.\n- T2: direct tripEngine(3/5/6/7) while E02 is latched with starter 1200 gives one TRIP2 line each, no purge, starter kept.\n- E7: cold, starter 1600, button 100 ms gives EV:A03|START=1600, kept, PURGE=0.\n- M5: loadcfg alone opens no OTA window and gives one EV:OTA_CANCELED and OTA=OFF; a later 'ota confirm' flashes nothing.",
+   "proof": "Mutants G7, G13, G16 (44 of 501 fill states waited), T2, E7 and M5 are all killed by the new tests. All of these scenarios pass on the fixed sketch in both builds."
+  },
+  {
+   "id": "9",
+   "action": "fixed",
+   "what": "tests/host/egt/test_trips.cpp: after the unconfirmed trip, fuel stays on with 5 s of good 700 C frames. Checks: e03() true and e03Text() 'UNCONFIRMED' on all 500 calls, EGT valid again. With fuel off, e03() is false.",
+   "proof": "The verifier's mutant V6 is killed by the new test (the latch held only 35 of 500 calls). It survives the committed test file. The EGT suite shows 30 tests, 0 failed."
+  },
+  {
+   "id": "10",
+   "action": "fixed",
+   "what": "test_replay.cpp: if LogFileFromSD or PROJECT_CURRENT/Docs/BringUp_Logs is missing, the first replay test fails with one check per missing folder ('missing directory <path> (recorded logs needed for the replay)') and returns. The percentile note is guarded for an empty list. tests/host/egt/run.sh adds a second run against an empty root that must exit 1 and name the folder.",
+   "proof": "Committed binary with an empty root: SIGSEGV (rc 139).\nFixed: rc 1 with the folder named, both when both folders are missing and when only the telemetry folder is missing.\nIn the final run.sh: 'PASS  replay without the log folders: failed check naming the folder, exit 1'."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+  "/home/user/Ardu_ECU/tests/host/sim/harness.cpp",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_serial.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_egt.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_estop.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_ota.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/scenarios_telemetry.inc",
+  "/home/user/Ardu_ECU/tests/host/sim/shim/SD.h",
+  "/home/user/Ardu_ECU/tests/host/sim/README.md",
+  "/home/user/Ardu_ECU/tests/host/egt/test_trips.cpp",
+  "/home/user/Ardu_ECU/tests/host/egt/test_replay.cpp",
+  "/home/user/Ardu_ECU/tests/host/egt/run.sh"
+ ],
+ "behaviour_changes": [
+  "An E03 trip (EGT invalid) is always handled as 'EGT not known'. It prints EV:A03|EGT=ERR, or EV:A03|START=<us> with the starter raised to 1300 us, and runs the purge. It no longer prints EV:A04 or EV:A03|EGT=<value> from a reading that is in doubt.",
+  "An E-STOP after an ESC calibration alone (valves closed) gives EV:A04 with no purge, unless something else rules heat in (fuel or ignition was on, EGT was seen hot, or a reset other than power-on).",
+  "Button: the supervisor no longer cuts while the loop is servicing the button. A supervisor sample is 4 reads 60 us apart and needs 2 LOW ticks in a row. A press seen by the supervisor during a stall gives one E-STOP report. The 3 s ALL-OFF hold is timed from the supervisor cut only if the button was held the whole time. After a supervisor cut there is no phantom hold.",
+  "OTA URL migration: an NVS URL is cleared only once per device (NVS key 'otamig', written on the first boot together with otaurl), and only if it is the exact earlier default path. An SD config with that URL is still cleared. Any other URL on that host is kept. The notice text is unchanged.",
+  "'ota check' and 'ota confirm' with an empty URL report EV:OTA_ERR|NO_URL even when WiFi is off (was NO_WIFI).",
+  "EV:A03/EV:A04 lines are now one serial write each; the bytes are unchanged.",
+  "New one-time NVS writes at the first boot of the new firmware: otaurl and otamig.",
+  "Protocol strings: none changed.",
+  "Changed test expectations:\n- tel_cfg_repair subcase 1: the NVS URL is now the exact earlier default path (was .../someone/Adru_ECU/main/f.bin, which is now kept).\n- egt run.sh: also runs the replay without log folders and expects exit 1.\n- sim harness sim_advance_us: time no longer goes backwards when a timer callback itself advanced time."
+ ],
+ "open_issues": [
+  "Docs owner: during a real loop stall (updateButton not run for more than 40 ms), interference with LOW pulses longer than about 180 us that line up with two supervisor ticks in a row can still stop the engine. The arm flag also adds a short window: a second LOW tick in the first 40 ms of a stall can cut.",
+  "Docs owner: at the worst phase, a press detected by the supervisor needs 100 ms + 180 us. A press starting exactly on a tick gets only one full 4-read sample; the test sweeps phases 1..46 ms and a comment explains this.",
+  "Accepted: an abnormal flood of different STOP lines can make one loop pass take up to about 30 ms (bounded by RX_LINES_PER_PASS) and can lose RX bytes. The outputs are still switched off 234 us after the first line.",
+  "Changed test expectation to note in the docs: the tel_cfg_repair subcase-1 URL (see behaviour_changes).",
+  "RpmV2.h shows working-tree changes from the RPM engineer; I did not touch it. My compile-size figures use the committed RpmV2.h."
+ ],
+ "verification": "Every compile and test run below used nice -n 10, with at most 2 jobs at a time.\n\n1) CI-toolchain compile (toolchain/compile.sh: esp32:esp32:esp32, core 3.3.11, --warnings all), current sketch with the committed RpmV2.h and EgtGuard.h:\n- Default: exit 0, 0 warnings. 'Sketch uses 1227819 bytes (93%)', against committed 1,227,235 B: +584 B.\n- Bench (-DECU_ENABLE_ARDUINO_OTA=1 plus placeholder password): exit 0, 0 warnings. 'Sketch uses 1281058 bytes (97%)', against committed 1,280,482 B: +576 B, under the 1,290,000 B limit.\n\n2) Complete tests/host/run.sh in the repository: rc=0.\n- egt: '30 tests, 0 failed', 'PASS  replay without the log folders: failed check naming the folder, exit 1', '=== egt: PASS ==='.\n- rpm: 'RESULT: 49 PASS, 0 FAIL, 1 INFO' and 'RESULT: 66 PASS, 0 FAIL, 4 INFO', '=== rpm: PASS ==='.\n- sim: '112/112 scenarios passed' twice, '=== sim: PASS ==='.\n- Final line: 'Host tests: 3 suite(s) passed (egt rpm sim), 0 failed'.\n\n3) Sim built with the committed RpmV2.h: default 112/112, bench (OTA) 112/112.\n\n4) SIM_UART_ALL=1: default 109/112, bench 109/112. SIM_UART_ALL=1 SIM_UART_CAP=1: default 109/112, bench 109/112. In every run the only failures are the 3 known BUSY refusals: tel_help_cfg (ERR:REFUSED|BUSY|help), cmd_deferred_nvs (ERR:REFUSED|BUSY|set) and rpm_rpmfilter_clamp (ERR:REFUSED|BUSY|set). There are no new failures.\n\nNo rpm or RPM-related failures occurred, so no re-run was needed. I ran no git write commands, and the firmware version stays '8.0'."
+}

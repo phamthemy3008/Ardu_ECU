@@ -1,0 +1,146 @@
+{
+ "summary": "All 17 web-a items are FIXED. I found no high or medium defect, no delayed or lost STOP, no unasked energising command, and no hot or running engine shown as safe. Four new defects remain (2 low, 2 nit), and the fake ECU has several fidelity gaps.\n\nEvidence:\n- **Code under test.** index.html is identical at d722d6c, 8f08115, a6bb8ea and HEAD 62f131e. Firmware truth is a committed a6bb8ea export; the working tree was clean.\n- **Harness full run** (run first and alone, `nice -n -5`): 899 pass, 0 fail in 36 scenarios. This confirms lead fact (a) 899/0. I did not re-run the 765/0 at d722d6c, because a second full run would have overlapped the web-b verifier's run.\n- **Real firmware in the host sim, driving the real page:**\n  - i04: 11/0. A POWERON hot reboot gives the red banner and the cooling button; PANIC is unchanged.\n  - i_hot: 14/0. Covers ALL-OFF at 480 C, the converted E-STOP window, \"Tắt Bơm\", and the cooling button sending exactly one coolstop.\n  - i_busy: 4/0 on the real serial gate. The lowest free TX room was 2056 bytes (above the 1536 reserve); no line was dropped.\n  - i_link: 7/0. LINK_TO=0 gives LINK=OFF with the banner, chip and texts.\n- **Reviewer experiment x01** (4 OS signal models): the first reconnect click only warns; the second click connects. With a driver that pulses reset on open, the red banner appears.\n- **Mutation checks:** all 15 single-line mutants of the fix were killed, M1-M12 plus M13-M15 for the dual key and the W07 rate limit.\n\nLead facts:\n- **(b) The page cannot stop a driver pulsing reset on open:** agree. Web Serial `open()` has no option for the initial line state. The page's defences are the 2-click warning and the abnormal-boot banner, and both work.\n- **(d) Advanced command line:** agree, no bypass found. The firmware trims and lowercases, and the page's filter blocks every energising form it accepts except `esccal start`, which is allowed.\n- **(c) Fake-ECU fidelity:** no scenario passes only because the fake differs from the firmware. The gaps are:\n  - EV:BOOT after 300 ms in the fake; the real firmware is silent about 4.4 s. The sim's `delay()` also runs in virtual time.\n  - Purge threshold above 100 C in the fake, above 80 C in the firmware. The 80-100 C band is untested.\n  - Operator E-STOP while the starter is cranking cold: the fake sets PURGE=1, the firmware PURGE=0.\n  - hb with link time-out 0: the fake arms LINK=ARMED, the firmware reports LINK=OFF.\n  - CONFIG_DATA spacing and RPM_FILTER value differ.\n\n  Real-firmware runs covered all of these except the 80-100 C band.\n\nA15/A16 texts:\n- **Checked and fine:** E03 EGT=ERR text, NO_URL before NO_WIFI in the fake, one toast per [BUTTON] line, shape=PAIR console note.\n- **Nit (web-b hunk):** the AMBIG help text describes only a lasting double pulse.\n\nThe full report is at SCR/fix/review2/reverify-web-a.md.",
+ "items": [
+  {
+   "id": "regression-1 / web-sec-1 (1,2) / contract-2: DTR/RTS release order + 200 ms settle",
+   "verdict": "FIXED",
+   "reasoning": "How connectSerial now works:\n- The writer is created at once, so a STOP can be written during the wait.\n- It waits 200 ms (sleepTicked, which also wakes on the worker tick).\n- It checks that the port is still current.\n- Then it calls setSignals({requestToSend:false}), then setSignals({dataTerminalReady:false}).\n\nFrom the open state (DTR=1/RTS=1) the only intermediate state is DTR=1/RTS=0: IO0 goes low, EN stays high. The reset state DTR=0/RTS=1 never occurs.\n\nThe only other setSignals calls are the flasher's deliberate reset pulse (grep). Comments say 'all platforms', and the fake splits the two lines DTR first by default.\n\nEvidence:\n- s30 part A and s02 pass.\n- Mutant M1 (both lines in one call, no settle) fails 9 checks in s30 and 1 in s02.\n- Mutant M9 (tick waiters removed) makes connect time out under the 10 s hidden-tab timer clamp in s06.\n- Reviewer x01, all 4 OS signal models: no reset is caused by the page's own signal calls."
+  },
+  {
+   "id": "web-sec-1 (3): kept engine state + 2-click Connect / banner reconnect / flasher connect",
+   "verdict": "FIXED",
+   "reasoning": "The last engine state is kept in sessionStorage ('ecuLastState', valid 15 min) and updated on every real telemetry frame.\n\nIt counts as not cold when:\n- the engine is active (live, purge, fuel, igniter or starter on); or\n- EGT > 100; or\n- EGT is invalid after the engine was live in the session.\n\nIn that case Connect, the banner's reconnect button and the flasher's connect need a second click within 5 s. The warning is an inline toast with the binding text and the last state. There is no dialog, and E-STOP is untouched.\n\nEvidence:\n- s30 B/D, s23 and s28 pass.\n- Mutant M2 (never ask for confirmation) fails 3 checks in s30.\n- Reviewer x01 against the current page: in all 4 OS models the first click only warns ('Lần cuối: động cơ ĐANG HOẠT ĐỘNG (LIVE=1), EGT 650 °C').\n- My x01b variant: the second click connects."
+  },
+  {
+   "id": "contract-1 / web-sec-1 (4): abnormal-boot rule",
+   "verdict": "FIXED",
+   "reasoning": "handleBoot shows the red banner when any of these holds:\n- the reset reason is abnormal (PANIC, INT_WDT, TASK_WDT, WDT, BROWNOUT);\n- the kept state is active or has EGT > 100;\n- the first valid EGT after a normal EV:BOOT is above 100 (checkBootFirstTele).\n\nEGT invalid alone never raises it. The lost trip is named ('Chốt lỗi trước khi reset: E0x').\n\nEvidence:\n- Real-firmware integration i04 against the current page: 11/0. This case failed against the old page. A POWERON reboot while hot gives the red banner, 'trạng thái cuối trước khi reset: ... LIVE=1, EGT 480 °C', and the cooling button. PANIC is unchanged.\n- s30 B/C pass.\n- Mutants M3 (kept state ignored) and M3b (first-EGT check removed) are killed.\n- Fake-independent check (x01b, owner-log OS model): a reset on reopen gives the banner with the cooling button."
+  },
+  {
+   "id": "fw-boot-safety-2 / -3: hot-engine warning when nothing cools the engine",
+   "verdict": "FIXED",
+   "reasoning": "How it works:\n- The warning (HOT_EGT_C = 80, same as the firmware's PURGE_COOL_C) shows when LIVE=0, PURGE=0 and EGT > 80, or EGT is invalid after the engine was live.\n- It hides during a purge or when EGT is valid and below 80.\n- The cooling button sends coolstop only on click; nothing is sent automatically.\n- The A01/A02/A05 toasts add the hot hint.\n\nReal-firmware integration i_hot, 14/0:\n- ALL-OFF at 480 C: the firmware sends EV:A05 plus the WARNING line, PURGE=0. The page shows the banner and both toasts.\n- Space 1.5 s after ALL-OFF sends alloff; 1.1 s later it sends estop. The firmware answers EV:A03|EGT=480.0 with PURGE=1, and the banner goes.\n- 'Tắt Bơm' at 480 gives EV:A01 and the banner. The cooling button sends exactly one coolstop.\n- No banner after cooling.\n\nAlso: s31 passes, and mutant M4 (banner never shown) fails 4 checks in s31.\n\nOne nit (new defect 3): the hint wording when the starter still runs."
+  },
+  {
+   "id": "OTA_BUSY refusal text",
+   "verdict": "FIXED",
+   "reasoning": "REFUSE_TEXT.OTA_BUSY exists ('ECU đang nhận firmware qua mạng (ArduinoOTA) — không cho bật bơm / van / đánh lửa / đề trong lúc nạp.') and s31 checks it. The firmware uses refuse(\"OTA_BUSY\") in 2 places. All 10 firmware refusal reasons have page texts."
+  },
+  {
+   "id": "ERR:REFUSED|BUSY + EV:RX_BUSY handling and proof that the page's own queue never triggers it",
+   "verdict": "FIXED",
+   "reasoning": "Page side:\n- The BUSY text matches the binding wording.\n- EV:RX_BUSY gives a warning toast and a console line.\n- If a config check is pending, it re-reads the config.\n\nProof that the page's own queue never triggers BUSY:\n- Real gate (i_busy, SRV_TXMODEL serial model, real firmware): no ERR:REFUSED|BUSY and no EV:RX_BUSY from the page's sequences. Those were getcfg, 4 setters, savecfg, and both sliders at the maximum rate (31 pump and 32 starter commands). Lowest free TX room was 2056 bytes (reserve 1536), 0 lines dropped.\n- s31 negative control passes.\n- Host-test sim ser_dash_seq passes.\n\nResidue: new defect 1 (low). The dual-sync success toast can still appear for silently dropped commands inside an already-open episode."
+  },
+  {
+   "id": "web-control-1: the page promises the automatic stop (E04) only when LINK=ARMED",
+   "verdict": "FIXED",
+   "reasoning": "autoStopPromised() = port && !fatal && fresh && PROTO >= 2 && LINK === 'ARMED'. It drives the disconnect warning, the help line and the chip.\n- The chip turns bad after 1 s of LIVE=1 without ARMED.\n- A banner shows for LINK=OFF or CONFIG_DATA LINK_TO=0, including after 'Tải Config SD'.\n- PROTO-less telemetry for 3 s raises a notice, and the heartbeat is never stopped.\n\nReal-firmware i_link, 7/0:\n- set linktimeout 0: the firmware reports LINK=OFF. The page shows the banner, the help line 'KHÔNG tự dừng', a warn chip, then a bad chip 'ECU KHÔNG TỰ DỪNG' once LIVE=1.\n- The disconnect warning does not promise E04.\n- Back to 3000: ARMED, and the banner goes.\n\nAlso: s32 parts 1 and 1b pass, and mutant M6 fails 3 checks."
+  },
+  {
+   "id": "web-control-2: a converted E-STOP does not extend the ALL-OFF window",
+   "verdict": "FIXED",
+   "reasoning": "issueStop(cmd, {converted:true}) does not refresh txq.allOffAt; only an explicit ALL-OFF does.\n\nReal firmware (i_hot):\n- ALL-OFF at 480 C, then Space at +1.5 s sends alloff.\n- Space at +2.6 s sends estop; the firmware purges (EV:A03|EGT=480.0, PURGE=1).\n\nAlso: s32 part 2 and s04 pass. Mutant M8 (flag ignored) sends alloff three times and fails 2 checks."
+  },
+  {
+   "id": "web-control-3: navigation guard without a dialog while the engine runs",
+   "verdict": "FIXED",
+   "reasoning": "While a port is open and the engine may be live, the keydown handler cancels F5, Ctrl/Cmd+R, Alt+arrows and Browser back/forward, and mouse buttons 3/4 are blocked. A toast explains it; there is no dialog. The Space handler still runs first, and beforeunload stays as the last resort.\n\nEvidence:\n- s32 part 3 passes: no dialog and no hb gap while live; reload works normally when LIVE=0.\n- Mutant M12 fails it."
+  },
+  {
+   "id": "web-control MISSED-1: a read-only field must not swallow the Space E-STOP",
+   "verdict": "FIXED",
+   "reasoning": "isTextEntry returns false for read-only or disabled INPUT/TEXTAREA fields.\n\nEvidence:\n- s32 part 4 passes: Space in the firmware-offset field sends estop; WiFi name and token fields still type a space.\n- Mutant M11 fails it."
+  },
+  {
+   "id": "web-control MISSED-2: touch E-STOP fires at touch start",
+   "verdict": "FIXED",
+   "reasoning": "bindStopButton fires on pointerdown for touch or the left button. contextmenu and pointercancel are fallbacks, the 1 s de-dup prevents a double stop, and the CSS sets touch-action:none.\n\nEvidence:\n- s32 part 5 passes at 390x844 and 1366x768: a 2.5 s hold sends estop at touch start; a scroll that starts elsewhere sends nothing.\n- Mutant M10 sends at release and fails 2 checks."
+  },
+  {
+   "id": "web-control MISSED-3: silent telemetry with the port open",
+   "verdict": "FIXED",
+   "reasoning": "The banner text matches the binding text ('Không nhận được dữ liệu từ ECU - ECU có thể VẪN ĐANG CHẠY; nút DỪNG vẫn gửi lệnh; nếu không chắc hãy bấm nút dừng cứng'). The button becomes '🔌 Ngắt rồi kết nối lại', and the 2-click rule applies. The heartbeat continues. s32 part 6 passes.\n\nResidue: new defect 2 (low). With the real 4.4 s firmware boot, the banner shows on every connect that resets the board."
+  },
+  {
+   "id": "contract-3: second click for flash / OTA confirm / Tải Config SD while hot",
+   "verdict": "FIXED",
+   "reasoning": "When connected and the hot warning is active:\n- flashNeedsConfirm and confirmOtaCmd need a second click with the binding reason.\n- loadSdConfig always needs 2 clicks and adds the hot reason.\n\nIt is never a hard lock, so recovery flashing stays possible. The warning appears on EV:A05, because it is telemetry driven.\n\nEvidence:\n- s31 passes.\n- Mutant M5 fails 'USB flash while hot: first click only warns'."
+  },
+  {
+   "id": "contract-6: dual-sync key starter-only rule, success toast after confirmation, NO_ROTATION text, assistant rule",
+   "verdict": "FIXED",
+   "reasoning": "adjustDual raises only the starter when all of these hold: direction is +, the pump is at 1000 (slider and telemetry), the igniter is on, and telemetry START <= 1000. It then shows the binding toast. Lowering is never blocked.\n\nThe success toast appears only after 700 ms if no starter or pump refusal arrived. The NO_ROTATION text matches the binding text, and the assistant has the rule.\n\nEvidence:\n- s32 part 7 passes.\n- Mutants M13 (rule off) and M14 (refusal check off) fail it.\n\nResidue: new defect 1 (low, BUSY-episode silent drop)."
+  },
+  {
+   "id": "contract-8: ACK tooltip and toast during the purge",
+   "verdict": "FIXED",
+   "reasoning": "With PURGE=1 the ACK button stays disabled (LIVE=1). Its tooltip and the sendAck toast say 'Đợi thổi làm mát xong (PURGE=1) rồi mới xác nhận lỗi'. s32 part 8 passes."
+  },
+  {
+   "id": "regression-4: W07 rate limit + 'RPM chưa xác minh' chip",
+   "verdict": "FIXED",
+   "reasoning": "One W07 toast per fuel phase, then at most one per 30 s; every line still goes to the console. The #sbRpm chip shows while the condition lasts. The firmware rate is unchanged.\n\nEvidence:\n- s32 part 9 passes.\n- Mutant M15 (rate limit off) fails 2 checks."
+  },
+  {
+   "id": "regression MISSED-1: E06 noise hint from RNOISE / SIG",
+   "verdict": "FIXED",
+   "reasoning": "noteE06 records the last frame's RNOISE and SIG. When they are not CLEAN / OK, e06Hint adds 'Tín hiệu RPM không đáng tin - có thể do nhiễu, kiểm tra mạch RPM (RPM lúc ngắt ..., RNOISE=..., SIG=...)' to the banner and the toast. The assistant text mentions it. Nothing is relaxed.\n\nEvidence:\n- s32 part 9 passes.\n- Mutant M7 fails 2 checks."
+  },
+  {
+   "id": "extra: banner stack never covers the header (--bstack-h body padding)",
+   "verdict": "FIXED",
+   "reasoning": "s31 'header buttons not covered by the warning banner' passes. hotBanner was added to the s01 layout banner list, and s01 passes 56/56 in the full run."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "3068-3105 (adjustDual, success-toast timeout at 3102-3105), 2722-2731 (recentRefusals / handleRefused)",
+   "title": "Dual-sync 'Đã TĂNG' success toast for commands the ECU silently dropped inside an already-open BUSY episode",
+   "evidence": "The firmware answers only the FIRST dropped line of a BUSY episode. The success toast checks only for starter/pump refusals after t0.\n\nExperiment fix/review2/work/reverify-web-a/exp/xb_dual_busy.js (harness fake with the firmware gate, drain slowed):\n1. getcfg opens the episode: ERR:REFUSED|BUSY|getcfg.\n2. ']' sends 'starter 1310' and 'pump 1105'. Both are dropped silently; the ECU stays at 1300/1100.\n3. 700 ms later the page shows 'ℹ️⚡🌊 ĐỒNG BỘ: Đã TĂNG Đề (1310µs, +10) & Bơm (1105µs, +5)'.\n4. Only later: 'ECU đã bỏ qua 3 lệnh...'.\n\nThis breaks the section D lead decision 'must not show a pending command as done'.\n\nWith the real firmware the window is about 100 ms after a large output (help/status from the advanced line). The page's own traffic never opens an episode (i_busy: txmin 2056).",
+   "suggested_fix": "Keep a busyEpisode flag: set it on ERR:REFUSED|BUSY, clear it on EV:RX_BUSY. In adjustDual's timeout, skip the success toast if the flag was set at any time since t0. Optionally show 'ECU đang bận' instead."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "1269 (TELEMETRY_STALE_MS), 1580-1590 (safetyTick link-lost), 1776-1786 (showLinkLost button text); review-handoff/web/harness/lib.js 347-348",
+   "title": "Real 4.4 s firmware boot: every connect that resets the board shows the 'ECU có thể VẪN ĐANG CHẠY' banner + beep, and its 'Ngắt rồi kết nối lại' button repeats the reset",
+   "evidence": "The firmware runs setupDelay(400) + setupDelay(4000) before EV:BOOT and the first telemetry.\n\nReal-firmware integration i_bootsilence2: the board is silent for its setup time after the Connect click.\n- The link-lost banner shows from 2337 ms to 4376 ms ('chưa nhận được telemetry nào sau khi kết nối. Không nhận được dữ liệu từ ECU - ECU có thể VẪN ĐANG CHẠY ...', button '🔌 Ngắt rồi kết nối lại').\n- First telemetry arrives at 4632 ms.\n\nThe fake sends EV:BOOT after 300 ms, and the host sim's delay() runs in virtual time, so no harness scenario sees this. With a driver that resets on open, clicking the banner button resets the ECU again.\n\nThe page stays conservative (it never shows 'safe'), but this is a false alarm on each such connect.",
+   "suggested_fix": "If lines that belong to a boot have arrived since connect and there is still no telemetry ('rst:0x', 'NVS:', 'SD:', 'ECU Manual V1 booted', 'Boot EGT='), show 'ECU đang khởi động (~5 s)' and hide the reconnect button for about 6 s. Keep the heartbeat and the STOP path unchanged. Add a fake option bootMs: 4400 plus one scenario."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/web/harness/lib.js",
+   "lines": "130-136 (stopResponse), 186-191 (hb handler), 347-348 (EV:BOOT timing), cfgLine",
+   "title": "Fake-ECU fidelity gaps leave paths untested (no scenario found that passes only because of them)",
+   "evidence": "Differences from firmware a6bb8ea:\n- Purge threshold: the fake uses EGT > 100; the firmware uses PURGE_COOL_C 80, plus the EGT-invalid history and the E03 rule. The 80-100 C band is untested.\n- Operator E-STOP with the starter running and the engine cold: the fake sets PURGE=1; the firmware sets PURGE=0 and the starter keeps running.\n- hb with link time-out 0: the fake arms LINK=ARMED and emits EV:LINK|ARMED; the firmware reports LINK=OFF and never arms.\n- EV:BOOT timing: 300 ms in the fake, without the 'booted' / 'Boot EGT=' lines; about 4.4 s in the firmware.\n- CONFIG_DATA: no spaces and RPM_FILTER=60 in the fake; ' | ' and 40 in the firmware. EV:BOOT VER=8.1 in the fake, 8.0 in the firmware.\n\nThe real-firmware runs i_link, i_hot, i04 and i_busy cover all but the 80-100 C band, and the page handles the real formats.",
+   "suggested_fix": "Make the fake follow the firmware:\n- purge when EGT > 80, or when EGT is invalid after fuel or the igniter was on;\n- keep PURGE=0 for an operator stop while the starter is cranking cold;\n- do not arm the heartbeat when the link time-out is 0;\n- add an optional realistic bootMs and the boot lines.\n\nAdd one 80-100 C scenario."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "1864-1866 (hotHint), 2849-2850 (EV:A01/A02 toasts)",
+   "title": "(nit) EV:A01/A02 hot hint points to a cooling button 'trên cảnh báo' that is not shown while the starter still runs",
+   "evidence": "hotHint() depends only on the EGT. updateHotWarning hides the banner while LIVE=1, and the starter at 1250 us keeps LIVE=1.\n\nSo after 'Tắt Bơm' at a hot EGT with the starter running, the toast says 'Máy còn nóng (EGT 480 °C), chưa thổi nguội — bấm \"🌀 Thổi làm mát\" trên cảnh báo.' There is no such warning or button until the starter is stopped.\n\nNo safety impact: the starter airflow is cooling the engine.",
+   "suggested_fix": "Append the 'bấm ... trên cảnh báo' part only when the hot banner will show (starter off and PURGE=0). Otherwise use a shorter 'máy còn nóng' note."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "2742-2762 (handleBoot), 1824-1842 (showAbnormalBoot)",
+   "title": "(nit) After a deliberate reboot on a hot engine (USB flash after the hot 2-click, or 'ota confirm force'), the abnormal-boot banner names DTR/RTS / power / reset button as possible causes",
+   "evidence": "The flasher never clears the kept state. The EV:BOOT after the new firmware starts therefore has a kept state with EGT > 100, so showAbnormalBoot runs with the cause text 'mạch tự reset DTR/RTS khi kết nối lại, nguồn chập chờn, nút reset'. Found by code reading.\n\nThe safety outcome is correct: the red banner and the cooling button appear, and the engine is hot without a purge. Only the cause text is wrong.",
+   "suggested_fix": "Record a deliberate reboot (flash or OTA confirm) and name it as the cause in the banner. Keep the banner and the cooling button."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Tools/index.html",
+   "lines": "970 (help), 3356 (RNOISE chip title) - web-b hunk",
+   "title": "(nit) AMBIG described only as a lasting double-pulse shape with 'ECU vẫn ngắt quá tốc E06'",
+   "evidence": "Under SPEC A15 a / A17 c, a single AMBIG row can come from a short disturbance. At ppr 1 the first pair occurrence does not feed E06.\n\nThe help and chip text present AMBIG as a lasting signal shape on which E06 always acts. No safety impact: the page shows '---' and never claims a valid RPM.",
+   "suggested_fix": "Word it as: 'AMBIG: tín hiệu RPM mập mờ (xung đôi hoặc nhiễu ngắn) — số không hợp lệ; khi xung đôi kéo dài ECU ngắt quá tốc theo giá trị cặp xung.'"
+  }
+ ],
+ "suites": "- **Dashboard harness, full run** (first and alone, nice -5, my a6bb8ea export, 20:45:23-20:56:00 UTC, 637 s): TOTAL 899 pass, 0 fail in 36 scenarios, ALL PASS. The web-b verifier's later run gave the same 899/0.\n- **Single-scenario mutation runs:** all 15 mutants killed.\n  - M1: s30 9 F and s02 1 F.\n  - M2: s30 3 F.\n  - M3: s30 2 F.\n  - M3b: s30 1 F.\n  - M4: s31 4 F.\n  - M5: s31 1 F.\n  - M6: s32 parts 1/1b, 3 F.\n  - M7: s32 part 9, 2 F.\n  - M8: s32 part 2, 2 F.\n  - M9: s06, connect does not finish under the 10 s timer clamp.\n  - M10: s32 part 5, 2 F.\n  - M11: s32 part 4, 1 F.\n  - M12: s32 part 3, 1 F.\n  - M13: s32 part 7, 2 F.\n  - M14: s32 part 7, 1 F.\n  - M15: s32 part 9, 2 F.\n- **Firmware compile** (a6bb8ea export, CI toolchain, core 3.3.11, --warnings all, build dir fix/build/reverify-web-a): exit 0, 0 warnings, 1,228,547 B (93 %), under the CI budget of 1,290,000 B.\n- **Host tests** (tests/host/run.sh in the export): 3 suites passed.\n  - egt: 30 tests, 0 failed, plus replay PASS.\n  - rpm: 78 PASS, 0 FAIL, 4 INFO.\n  - sim: 118/118 in both availableForWrite models.\n- **Server check** (review-handoff/server/check.sh at HEAD 62f131e, localhost only, npm modules copied from a work dir with an identical lock): 445 passed, 0 failed.\n- **Real-firmware integration** (a6bb8ea in the host sim, bridged to the real page): i04 11/0, i_hot 14/0, i_busy 4/0, i_link 7/0, i_bootsilence 1/0, i_bootsilence2 1/0 (measurement).\n- **Reviewer experiments against the current page:** x01 4/4 (the first click only warns in all 4 OS models). x01b: the second click connects, and a driver reset on open gives the red banner and the cooling button.\n- **Defect proof** xb_dual_busy: 2 pass, 1 fail. The failing check is new defect 1."
+}

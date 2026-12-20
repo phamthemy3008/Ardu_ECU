@@ -1,0 +1,148 @@
+{
+ "summary": "I checked the v6-text-b texts at branch tip feb4640, read-only. Full report: SCR/fix/review2/reverify-v6-text-b.md.\n\nAll four items are PARTLY_FIXED. Nothing at high severity was found. Most numbers and code statements check out against the raw outputs, the logs and the code: compile sizes, suite counts, mutation counts, every section-3 interlock and command statement, every number in the old-vs-new table, the P18al/am/an/aj rows, and the round-5 sketch numbers.\n\nTwo medium defects:\n1. The conclusion drawn from the old-vs-new table is wrong. It says the new module is worse than the old only in one band (limit 60k, +20k RPM/s). This appears in report section 4, SPEC A24 e and carry-forward M.3. The same measurements show the new module is also worse at limit 100k with 30 % share: old 2 of 16 without a cut against new 7 of 16 at +20k RPM/s and 11 of 16 at +50k RPM/s. I reproduced the +50k cell. At limit 60k, +20k RPM/s, 100 % share it is old 1 against new 10, and at 20 % share the new module cuts much later. The report's own table row contradicts its text.\n2. Carry-forward M.1 gives the wrong number for noise that ended before the pulse loss. It says it is the same as loss alone up to 30 %. P18an shows 366 ms at 30 % against 177 ms for loss alone.\n\nThe low defects are imprecise wording:\n- \"17,400 RPM or more it does not leave the pair state\": 2 of 8 runs at 20,000 RPM do leave it.\n- \"35–40 ms in every experiment\": the measured worst case is 44 ms.\n- \"1 s after\": the acceleration starts 2 s after the noise starts.\n- \"256/256 E07\": that cell includes 2 E06 cuts.\n- P18aj is called a pinned test: it is an INFO row.\n- The cost of the round-4 rule omits the targeted 5,760-run family (10 runs later than 100 ms, worst 1.04 s).\n- Decision 1 option (a) does not state that W07 also covers VALID-but-untrusted readings.\n- \"mọi lỗi E0x\": E01 is a refusal, not a trip.\n- Mutation run time is about 80 min, not 70.\n- M.4 claims the assistant prompt carries the 1–2 s rule; it does not.\n- M.5's R02 note is stale.\n- M does not correct J.1 / B.4 a \"below half the limit 0\" at ppr 2.\n- README and RESUME commit labels are stale (bcb1068 / cb51cf5; feb4640 is not mentioned).\n\nT6 (missing limits) found only low gaps: the VALID reading lags during a fast rise (0.85 x at +50k RPM/s), and the P12i every-third-pulse-loss limit (E06 trips only at 1.5 x the limit).",
+ "items": [
+  {
+   "id": "T4",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "Final report BAO_CAO_CUOI.md. Most claims hold: sections 1 and 3 match the logs and the code (sizes 1,229,200 / 1,282,416 B, 102/0/13, mutate 174/0/13 and 46/0/13, harness 1008/0/37, server 467 then 466 quick; every interlock and command statement matches the code), and every number in the section-4 old-vs-new table matches summary.txt and cmp_old_new3.out.\n\nOne medium defect: the conclusion that the only regression is limit 60k at +20k RPM/s is contradicted by the table's own 100k row (2/16 vs 7/16) and by other cells (100k +50k at 30 %: 2 vs 11, reproduced; 60k +20k at 100 %: 1 vs 10).\n\nEleven low items:\n- '35–40 ms in every experiment': worst is 44 ms.\n- '1 s after': the acceleration starts 2 s after the noise.\n- 17,400 RPM threshold: 2 of 8 runs at 20k leave the state.\n- 256/256 attributed to E07: 254 E07 + 2 E06.\n- 'numbers now in the test suite': excludes 5 %, 75 % and the 2,560-run grid.\n- P18aj is an INFO row, not pinned.\n- 'about half': mixes two limits.\n- The round-4 cost omits the targeted 5,760-run family (10 runs later than 100 ms, worst 1.04 s).\n- Decision 1(a): W07 also covers untrusted VALID readings.\n- 'mọi lỗi E0x': E01 is a refusal.\n- Mutation run time is 80 min, not 70."
+  },
+  {
+   "id": "T5",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "SPEC A24 and carry-forward section M.\n\nNumbers that hold: A24 a, b, e (numbers), f, g, h; M.2, M.5 (mutants), M.6, M.7, M.8.\n\nTwo medium defects:\n- M.1 says noise that ended before the loss gives the same delays as loss alone up to 30 % loss. P18an gives 366 ms at 30 % with the acceleration 1 s later, against 177 ms for loss alone.\n- A24 e and M.3 claim only one band where the new module is worse. Their own listed numbers show limit 100k at 30 % share, and 60k at 100 % share, are also worse.\n\nLow items:\n- The 17,400 RPM threshold (A24 a, M.1).\n- M.4: the prompt carries no 1–2 s rule and has a narrower condition.\n- M.5: the R02 note is stale since feb4640.\n- M did not correct J.1 / B.4 a 'below half the limit 0' at ppr 2. The measured rate is 0.28/min at 0.35–0.49 x the limit."
+  },
+  {
+   "id": "T6",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "I checked open_issues and new_defects in every review-handoff/notes result file, the INFO rows, carry-forward A..M and SPEC A14..A24. Nothing of high or medium weight is missing from both the README and the report. Two low gaps:\n- VALID reading lag during a fast rise: 0.85 x the true speed at +50k RPM/s, 0.65 x at +150k RPM/s. The README states only the 40k RPM/s starter display lag.\n- P12i: losing every third pulse gives AMBIG and an E06 value of 2/3 x, so E06 trips only at 1.5 x the limit. This is covered by the SIG-not-OK operator rule, but neither text states it."
+  },
+  {
+   "id": "T8",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "The status facts in the hand-off README and in the RESUME table agree with the result files and logs: rounds and verdicts, 446, 899, 985, 1008, the archives, 102/0/13 (confirmed by my run.sh), sizes, 467 with --slow.\n\nLow items:\n- The README header says 'code at bcb1068, docs at cb51cf5'. The last code change was 527dabb, the last docs change 8489f45, and feb4640 is not mentioned.\n- The RESUME table is labelled bcb1068 but lists tip values (102/0/13, 467). At bcb1068 they were 101/0/10 and 463.\n- The README's 467 for e16f957 predates that commit's final wording, which got only the quick run (466/0)."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4 (A), lines 202-204; also section 0 point 2",
+   "title": "Old-vs-new conclusion 'only one band where new is worse' contradicts the measurements and the report's own table",
+   "evidence": "SCR/lead_noise/cmp_old_new3.out, 16 runs per line; I reproduced line 24 with estold/estn:\n- line 10: limit 100k, +20k RPM/s, share 30 %: old no cut 2, new 7.\n- line 24: limit 100k, +50k RPM/s, share 30 %: old 2, new 11.\n- line 6: limit 60k, +20k RPM/s, share 100 %: old 1, new 10.\n- share 20 %: worst delay new 1704/1815 ms against old 290/580 ms.\nThe report's own table row for limit 100k shows 2/16 vs 7/16.",
+   "suggested_fix": "Replace the sentence. Suggested text: 'Ở giới hạn mặc định bản cũ không bảo vệ gì. Với giới hạn đặt thấp hơn, dưới nhiễu thưa kéo dài khi động cơ chưa đạt chuẩn bản mới kém bản cũ ở nhiều ô: giới hạn 60.000 với tăng tốc 20.000 RPM/s (30–100 % số vòng), và giới hạn 100.000 ở 30 % số vòng với cả hai tốc độ tăng tốc (bản cũ không cắt 2/16, bản mới 7/16 và 11/16); ở 20 % cả hai đều cắt nhưng bản mới trễ tới 1,8 s (bản cũ 0,6 s).'"
+  },
+  {
+   "severity": "medium",
+   "file": "review-handoff/SPEC.md",
+   "lines": "A24 e, last paragraph (~line 680); also review-handoff/review2/docs-carry-forward.md M.3 lines 295-301",
+   "title": "Hand-off record repeats the wrong 'one band only' regression conclusion",
+   "evidence": "A24 e lists the per-limit numbers, including limit 100k at share 30 %: old 2 / new 7 and old 2 / new 11. It then concludes 'not a regression holds for every measured case except one band (60k, +20k RPM/s)'. M.3 repeats this. cmp_old_new3.out lines 6, 10 and 24 contradict the conclusion.",
+   "suggested_fix": "Reword A24 e and M.3. State that the new module is worse under long sparse noise with the engine not qualified, at a lowered limit: 60k at +20k RPM/s for shares 30–100 %, and 100k at 30 % share for both rates. At 20 % share the new module is later. The default limit is unaffected because the old module never trips there."
+  },
+  {
+   "severity": "medium",
+   "file": "review-handoff/review2/docs-carry-forward.md",
+   "lines": "M.1, lines 269-271",
+   "title": "M.1 understates E06 delay after noise that ended (177 ms vs measured 366 ms at 30 % loss)",
+   "evidence": "P18an row output (my run.sh at feb4640) and SCR/lead_noise/summary.txt section 1 (out_m2, p 0.30): after random-phase noise that ended, with the acceleration 1 s later, the worst delay is 366 ms. Loss alone gives 177 ms. M.1 says 'after noise that ended, the same up to 30 % loss'. The final report correctly says 0.37 s.",
+   "suggested_fix": "Replace with: 'loss alone: at most 43 / 100 / 177 / 691 ms; after random-phase noise that ended: at most 43 / 100 / 366 / 691 ms (acceleration 1 s after the noise); 1,493 ms and 2 of 192 without a cut at 40 % when the acceleration follows within 0.1 s'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 0 point 4",
+   "title": "'Clean signal: E06 cuts after 35–40 ms in every experiment' - measured worst is 44 ms",
+   "evidence": "summary.txt 9a/9b: new module, clean signal, +20k RPM/s: worst 44 ms. The report's own table gives 0.04 s. Other cells are 25–30 ms.",
+   "suggested_fix": "Write 'chậm nhất khoảng 45 ms sau khi vượt giới hạn'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4 (A), experiment description",
+   "title": "Acceleration starts 2 s after the noise starts, not 1 s",
+   "evidence": "policy_tests.cpp distRun: tA = t0 + D + q, with D = q = 1 s. The summary section 8 trace shows noise from 3.0 s and the rise from 5.0 s.",
+   "suggested_fix": "Write '2 s sau máy tăng tốc'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4 (B); same claim in SPEC A24 a, carry-forward M.1, hand-off README ppr-1 bullet, RpmV2.h header comment",
+   "title": "'From about 17,400 RPM or more it does not leave the pair state' - 2 of 8 runs at 20,000 RPM leave it",
+   "evidence": "pairq_q1.0_early.txt, L 100000, S0 0.20, offsets k0 and k7. I reproduced offset k0 with estn and a trace: VALID/UNTRUSTED from 5.2 s, then E06 34 ms after the crossing.",
+   "suggested_fix": "Write 'thường không thoát (ở 20.000 RPM: 6/8 lần không thoát)'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4 (A), qualified engine",
+   "title": "256/256 'cut by E07 before the crossing' at 100 % includes 2 E06 cuts",
+   "evidence": "The P18am row prints cuts before the crossing by E07 or E06. At 100 % share: E07 254, E06 2.",
+   "suggested_fix": "Write 'nhiên liệu bị cắt trước khi vượt (phần lớn bởi E07) ở 181/250/256 trên 256 lần'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4 (A) 'Các con số này nay nằm trong bộ test'; section 4 (B) 'Bộ test ghim'",
+   "title": "Overstates what is pinned in the test suite",
+   "evidence": "P18al covers shares 10/20/30/50/100 % only. The 5 % and 75 % figures and the 2,560-run grid exist only in the notes. P18aj is an INFO row and never fails.",
+   "suggested_fix": "Write 'phần lớn các con số (trừ 5 %, 75 % và lưới 2.560 lần)' and 'một dòng thông tin trong bộ test (P18aj)'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 0 point 2",
+   "title": "'Old algorithm cut about half the time' mixes two limits",
+   "evidence": "cmp_old_new3.out. At limit 60k, +20k RPM/s, the old algorithm cuts in 16 / 16 / 12 of 16 runs at 30 / 50 / 75 %. At limit 100k it does not cut at 50 % share or more. The lead's own log entry at 13/12 06:15Z notes the pooling.",
+   "suggested_fix": "State the numbers per limit."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 4, 'Cái giá của quy tắc vòng 4'",
+   "title": "Cost of the round-4 rule omits the targeted 5,760-run family (worst 35 ms to 1,044 ms)",
+   "evidence": "reverify-r4-fw-rpm.md lines 56-60: in the targeted family, 18 runs are later, 10 of them by more than 100 ms, worst 35 ms to 1,044 ms. The report quotes only 2 of 12,064. The hand-off README states the targeted figure. This is relevant to decision 8.",
+   "suggested_fix": "Add the targeted family figures next to 2 of 12,064."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 5, decision 1 option (a)",
+   "title": "Promoting W07 to a trip also stops on correct but untrusted VALID readings; cost not stated",
+   "evidence": "RpmV2.h line 902: the W07 condition is 'no TRUSTED VALID'. It is also true with SIG=OK / RNOISE=UNTRUSTED, for example after an ECU restart at speed, or after acquisition above 25k such as the exit from the pair state.",
+   "suggested_fix": "Add one sentence noting that this option would also stop on untrusted but correct readings unless the condition is limited to SIG other than OK."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/BAO_CAO_CUOI.md",
+   "lines": "section 3 point 4; section 1 mutation row",
+   "title": "'mọi lỗi E0x' includes E01 (a refusal); mutation run took about 80 min, not 70",
+   "evidence": "ECU_ManualV1.ino lines 2477-2481: E01 refuses the pump command and does not stop. final_suites.out: 05:38:59 to 06:59:11.",
+   "suggested_fix": "Write 'mọi trip E02…E07' and 'khoảng 80 phút'."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/review2/docs-carry-forward.md",
+   "lines": "M.4; M.5 (R02 note); B.4 a and J.1 not corrected by M",
+   "title": "M.4 misstates the prompt content; M.5 note stale; ppr-2 'below half the limit 0' left uncorrected",
+   "evidence": "server.js line 602 gives the rule only for W07 with SIG other than OK, with no 1–2 s. feb4640 removed R02. reverify-r3-fw-rpm 4.2 measured about 0.28 false E06 per minute at 0.35–0.49 x the limit.",
+   "suggested_fix": "Correct M.4's wording, mark the R02 note as done, and add an M entry overriding B.4 a and J.1."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/README.md",
+   "lines": "line 6 (status header); RESUME.md line 27",
+   "title": "Stale commit labels: 'code at bcb1068, docs at cb51cf5'; RESUME table labelled bcb1068 but lists tip values",
+   "evidence": "The last code change was 527dabb, the last docs change 8489f45, and feb4640 is not mentioned. At bcb1068 the values were 101/0/10 and 463 (carry-forward L.2, L.5). The table shows 102/0/13 and 467.",
+   "suggested_fix": "Update the labels to the tip commit and mention feb4640."
+  },
+  {
+   "severity": "low",
+   "file": "review-handoff/README.md",
+   "lines": "RPM limits section (also BAO_CAO_CUOI.md section 4)",
+   "title": "Missing: VALID reading lags during a fast rise; every-third-pulse loss trips E06 only at 1.5 x the limit",
+   "evidence": "fix/notes X-r6-fw-rpm and carry-forward M.5: the reading is 0.85 x the true speed at +50k RPM/s and 0.65 x at +150k RPM/s. policy_tests P12i: AMBIG, the E06 value is 2/3 x, so the trip comes at 1.5 x the limit. The README mentions only the 40k RPM/s starter display lag and a different 2-of-3 loss pattern.",
+   "suggested_fix": "Add one line to each of the README and the report's limits list."
+  }
+ ],
+ "suites": "- Ran tests/host/rpm/run.sh at feb4640 with nice 10. PASS: rpm_tests 49/0/1 INFO, policy_tests 102/0/13 INFO.\n- Reproduced single cells with the lead's estn/estold binaries:\n  - estn limit 100k, idle 0.20, pair then +50k RPM/s: output identical to the archive, plus a trace for offset k0.\n  - estold/estn limit 100k, +50k RPM/s, share 30 %, 16 runs: no cut OLD 2, NEW 11, matching cmp_old_new3.out line 24.\n- Not run, as the order says: dashboard harness, server check, mutate.sh, arduino-cli compile.\n- The lead's full run at the tip (SCR/tip2_suites.out) was still in the harness stage (s01..s36 passing) when I finished."
+}

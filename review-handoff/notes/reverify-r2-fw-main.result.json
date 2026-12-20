@@ -1,0 +1,82 @@
+{
+ "summary": "I checked commit 4d50432 against 8f08115 in my own export, read-only on the repository. The lead's fact (a) is confirmed exactly: both images, 0 warnings, run.sh rc 0, and the UART runs show only the 3 known failures. Items 2, 3, 5, 6, 7, 8, 9 and 10 are fixed, and their new tests fail on the 8f08115 sketch or kill the mutants. Two items are not clean. Item 1 meets the lead's spec but adds a regression in the stop path: updateButton() clears supBtnArm before the loop debounce has accepted the press. A real 100-139 ms press with fuel on can then be lost completely (no cut, no report) under certain loop timing followed by a stall; 8f08115 cut it at the second tick. I tested a one-line fix and it passes the full sim. Item 4 is partly fixed: a loadcfg file that does not contain otaurl still clears an earlier-default URL the operator set. Several non-equivalent mutants survive the suite (gate0, heldnoclear, win3000, nohost, norepo, nourlwrite, println_pair). Full report: SCR/fix/review2/reverify-r2-fw-main.md; experiments are in SCR/fix/review2/work/reverify-r2-fw-main/.",
+ "items": [
+  {
+   "id": "1",
+   "verdict": "FIX_INTRODUCED_DEFECT",
+   "reasoning": "The lead's decision is implemented:\n- 4 reads spread over 180 us.\n- 2 LOW ticks.\n- The gate now-btnSvcMs > 40 ms.\n- One report, and the raw level is no longer copied into btnStable.\n- A 300 ms same-press window, back-dating the hold only while the button is held.\nThe new tests fail on 8f08115 and pass now. With loop passes of 2/5/10/20 ms there are no supervisor cuts any more. There is no phantom hold, a 3.2 s hold that starts in a stall gives A05, and the button held at boot is ignored.\nRegression: updateButton() clears supBtnArm unconditionally, so a press can be lost entirely.\n- rv_lostpress: a 100 ms press with loop gaps of 23/29 ms, then a 700 ms stall, is never cut (EV:A0 0, fuel stays on). 8f08115 cuts it after 50.5 ms.\n- A 139 ms press with gaps of 81/15 ms, then a stall, is never cut. 8f08115 cuts it after 90 ms.\n- A random sweep lost 1 of 400 presses (base 0).\nA verified fix is under new_defects.\nNotes:\n- A second report appears only when the debounce accepts more than 300 ms after the supervisor report (two stalls), as defined by the lead.\n- While the loop runs, the cut comes from the debounce alone, about 110 ms at worst with passes just under 40 ms.\n- The loop debounce can alias with periodic interference; it does the same on 8f08115 (docs residual).\n- Surviving non-equivalent mutants: gate0 (the sim loop runs every 250 us), heldnoclear and win3000."
+  },
+  {
+   "id": "2",
+   "verdict": "FIXED",
+   "reasoning": "For E03, emergencyStop() uses thermalHistory(). It reports EV:A03|EGT=ERR, or START raised to 1300 when the starter runs.\n- E03 needs tripFuelOn() for at least 1000 ms, so outputsEverOn is always true and the purge is always armed.\n- The TRIP2 path (another trip latched) is unchanged.\n- A purge cannot be active while fuel is on (handover).\n- updatePurge() is untouched.\negt_e03_unconfirmed_purge fails on 8f08115 (EV:A04) and passes now. Mutants e03_no_rule and e03_starter_noraise are killed. The 'true' mutant survives but is equivalent."
+  },
+  {
+   "id": "3",
+   "verdict": "FIXED",
+   "reasoning": "outputsEverOn is now set from tripFuelOn() || ignCmd. All three paths that clear escCalActive (escCalEnd, emergencyStop, allOff) set the pump to 1000 us first. Fuel after a calibration therefore still sets the history.\nThe estop_table subcases fail on 8f08115 (pad max 1300) and pass now. Mutant esccal_fuel is killed."
+  },
+  {
+   "id": "4",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "Correct now:\n- Exact match on the earlier default.\n- The one-shot otamig key is written with the URL, URL first.\n- No NVS write when the key exists or there is no config.\n- 'set ota url' is kept across boots, and the deferred save runs once.\n- rv_url_powercut (power off right after setup) still has the URL cleared.\nThe tests fail on 8f08115.\nStill open: loadcfg of a file WITHOUT otaurl clears an earlier-default URL the operator set (rv_url_loadcfg_other: URL '' plus a CFG(SD) notice). The reason is that validateConfig(\"SD\") checks the URL in RAM. The lead's text clears it only 'in a file imported with loadcfg'.\nSurviving non-equivalent mutants: nohost, norepo, nourlwrite."
+  },
+  {
+   "id": "5",
+   "verdict": "FIXED",
+   "reasoning": "otaPrecheck() now checks NO_URL before NO_WIFI. The other refusals keep their order.\nota_url_typo fails on 8f08115 (NO_WIFI) and passes now. Mutant precheck_order is killed."
+  },
+  {
+   "id": "6",
+   "verdict": "FIXED",
+   "reasoning": "The probe uses a local buffer, which also covers the card-swap path in the SD task. tel_sd_swap and tel_logidx fail on 8f08115 (16/17 and 18 probes saw another name) and pass now. Mutant sdprobe_global is killed."
+  },
+  {
+   "id": "7",
+   "verdict": "FIXED",
+   "reasoning": "The EV line is one Serial.printf write with the same bytes, and the comment is corrected. ser_stop_mixed passes: longest pass at most 60 ms, outputs off before the first write.\nThe one-write change is not pinned by any test: mutant println_pair survives (low)."
+  },
+  {
+   "id": "8",
+   "verdict": "FIXED",
+   "reasoning": "The G5/G7/G13/G16/T2/E7/M5 tests are present and pass in both builds. They also pass on 8f08115, which is expected because the code there was already correct; they are pinned by the engineer's mutants."
+  },
+  {
+   "id": "9",
+   "verdict": "FIXED",
+   "reasoning": "With the V6 mutation applied to EgtGuard.h, the new test_trips fails ('held 35 of 500 calls'). The 8f08115 test file passes 30/0 against V6, so the mutant survived it."
+  },
+  {
+   "id": "10",
+   "verdict": "FIXED",
+   "reasoning": "New binary:\n- Empty root: rc 1, naming both folders.\n- Only the SD folder present: rc 1, naming the telemetry folder.\nThe 8f08115 binary crashes on an empty root (SIGSEGV, rc 139). run.sh prints 'PASS replay without the log folders'."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "high",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "2661 (updateButton: 'btnSvcMs = now; supBtnArm = false;'), 1877-1882 (supervisorTick arm/gate)",
+   "title": "E-stop press of 100-150 ms can be lost: updateButton() clears the supervisor arm before the loop debounce has accepted the press",
+   "evidence": "Mechanism:\n1. The loop's first LOW read comes late, because one pass is longer than about 20 ms.\n2. The next pass comes less than 30 ms later, so the debounce does not accept the press, but the pass clears supBtnArm that the second LOW tick had just set (at that tick now-btnSvcMs < 40 ms).\n3. A stall starts right after, and the button is released before the next tick. The count resets to 0, and after the stall the loop sees HIGH.\nResult: no cut, no report, fuel stays on.\nrv_lostpress (fix/review2/work/reverify-r2-fw-main/reverify.inc), on the 4d50432 sketch:\n- 100 ms press starting 0.5 ms before a tick, loop gaps of 23 then 29 ms, then a 700 ms stall: 'valve1 cut NEVER, EV:A0 0, BUTTON 0, fuelOn 1'.\n- 139 ms press, gaps of 81 then 15 ms, then a 700 ms stall: NEVER cut.\nThe 8f08115 sketch cuts both at the second tick (50.5 ms and 90 ms).\nrv_lostsweep, 400 random patterns: 1 lost on 4d50432 (101.6 ms press, gaps 44.7/25.7 ms, 386 ms stall), 0 on 8f08115.",
+   "suggested_fix": "Keep the arm until the loop debounce owns the press or sees the button released:\n- In updateButton(), keep only 'btnSvcMs = now;' at the top.\n- After the debounce block, add 'if (raw == HIGH || btnStable == LOW) supBtnArm = false;'.\nVerified as candidate 'cand':\n- rv_lostpress: cut at 100.5 ms and 140 ms, one report each.\n- rv_lostsweep: 0 of 400 lost.\n- Full default sim: 112/112.\n- safety_button, _supervisor, _interference, _stuck_boot and ser_deadlines pass.\nAlso add rv_lostpress as a sim test."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino",
+   "lines": "825-828 (validateConfig URL clear for src \"SD\"), 960-993 (loadcfg)",
+   "title": "loadcfg of a file without an otaurl line clears an earlier-default URL the operator set",
+   "evidence": "validateConfig(\"SD\") checks otaUrl in RAM, whether or not the imported file contained otaurl.\nrv_url_loadcfg_other:\n1. 'set ota url https://raw.githubusercontent.com/someone/Ardu_ECU/main/PROJECT_CURRENT/Firmware/ECU_ManualV1/firmware.bin'.\n2. /ECUCFG.TXT contains only 'pegtmax=740'.\n3. 'loadcfg' leaves otaUrl='' and prints the notice 'CFG(SD): otaurl old repository default'.\nThe lead decision (item 4) and SPEC A15 d clear the URL only in an imported file and keep a URL the operator set.",
+   "suggested_fix": "In loadConfigFromSd, remember whether the file contained an otaurl key (a flag like otaUrlMigrate, set when key == \"otaurl\"). In validateConfig, clear the URL for src \"SD\" only when that flag is set. Add a test: set ota url <earlier default>, loadcfg of a file without otaurl, URL kept."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/sim/scenarios_serial.inc, scenarios_ota.inc, scenarios_telemetry.inc",
+   "lines": "sc_safety_button_interference, sc_safety_button_supervisor, sc_ota_url_typo, sc_tel_cfg_repair, sc_ser_stop_mixed",
+   "title": "Non-equivalent mutants of this round's code survive the whole sim",
+   "evidence": "mut_result.txt and mut2_result.txt in fix/review2/work/reverify-r2-fw-main/.\n- gate0 (now-btnSvcMs > 0): test (i) runs the loop every 250 us. Killed by rv_interf_loop (2 ms passes, 9970/500 us train -> 1 cut).\n- heldnoclear ('if (raw == HIGH) supBtnHeld = false;' removed): ALL-OFF about 2.35 s into a new press made within 300 ms of the report. Killed by rv_heldclear.\n- win3000 (same-press window 3 s): nothing pins the 300 ms upper bound.\n- nohost and norepo: host and repository-name parts of the earlier-default match are not pinned.\n- nourlwrite (migration writes only the key): a power cut before the deferred save brings the earlier default back. Killed by rv_url_powercut.\n- println_pair (EV:A03/A04 as two writes): the one-write change is not pinned.",
+   "suggested_fix": "Copy the verifier scenarios into the suite:\n- rv_interf_loop: pulse trains with loop passes of 2-5 ms; expect no supervisor cut. Use only trains the loop debounce does not alias with.\n- rv_heldclear: held at the stall end, released before the debounce accepts, pressed again within 300 ms; expect no ALL-OFF before 3 s of the new press.\n- rv_url_powercut: first boot powered off right after setup.\nAlso add:\n- A re-press 0.4 s after a supervisor report: must give a new E-STOP.\n- loadcfg / NVS URLs on another host, and another repository name with the same tail: kept.\n- A chunk-log check that EV:A03/A04 is one write."
+  }
+ ],
+ "suites": "Firmware compile, CI toolchain core 3.3.11, --warnings all, on the export of 4d50432 (committed RpmV2.h):\n- default: exit 0, 0 warnings, 1,227,819 B\n- bench (-DECU_ENABLE_ARDUINO_OTA=1 + placeholder password): exit 0, 0 warnings, 1,281,058 B (limit 1,290,000)\n\ntests/host/run.sh on the export: rc 0, 'Host tests: 3 suite(s) passed'.\n- egt: 30 tests, 0 failed, plus 'PASS replay without the log folders'\n- rpm: 49 PASS / 0 FAIL and 66 PASS / 0 FAIL\n- sim: 112/112 default and 112/112 bench\n\nSim with SIM_UART_ALL=1: default 109/112, bench 109/112. With SIM_UART_ALL=1 SIM_UART_CAP=1: default 109/112, bench 109/112. In all four runs the only failures are tel_help_cfg, cmd_deferred_nvs and rpm_rpmfilter_clamp.\n\nThe new item 1-6 scenarios run against the 8f08115 sketch all FAIL (button 15 and 4 failed checks, egt purge 7, estop_table 4, ota_url_typo 14, tel_cfg_repair 8, tel_sd_swap 2, tel_logidx 2).\n\nMutants: 30 of my own; 17 killed, 7 survive as non-equivalent, the rest are equivalent. The candidate fix for the lost press runs the full default sim plus the verifier scenarios: 114/114.\n\nNot run, as the lead instructed: dashboard harness (shared machine) and server check.sh (no server or dashboard file in this work order)."
+}

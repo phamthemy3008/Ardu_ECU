@@ -1,0 +1,68 @@
+{
+ "summary": "Re-verification of r2-fw-rpm (b0bfdd4: RpmV2.h + tests/host/rpm). Verdicts: N1 PARTLY_FIXED, N1 rule-3/H7-after-pair FIXED, item-6 mid-period RIGHTLY_REJECTED, N2 RIGHTLY_REJECTED. The full report is at SCR/fix/review2/reverify-r2-fw-rpm.md.\n\nWhat I confirmed:\n- Suites are green. CI compile sizes match the lead's numbers.\n- The engineer's fuzz claims match exactly, and the v1/v5/v7/v9e grids are byte-identical to ed96678.\n- Only P13c changed, and the new P18 tests fail on ed96678.\n- Short bursts with a regular extra pulse are fixed: in a 33,600-run grid, new is clean outside the mid-period zone ph 0.46..0.54.\n\nWhat is still open:\n- The N1 lock-in can still be reached. If the VALID reference is older than about 0.97 v / 150k RPM/s when the pair candidate first appears, the pair counts as a plausible step instead of a contradiction. The reference then goes to 2x and E07 follows. This happens when the burst starts with random-phase noise or a mid-period part, or with the natural narrow ppr 2 pulse at 0.49 L.\n- Bursts of 300..600 ms in total cause a false E07 at 0.30..0.49 L. Examples: 300 ms mid-period + 300 ms off-phase gives E07 20/20; ed96678^ gives 0.\n- Prototype p2 removes most of this at a small cost.\n\nOther new defects:\n- The isolated-occurrence blind spot from lead rules 2-3 (E06 never fires).\n- Later E06 during fast acceleration (one evaluation).\n- A wrong VALID at 2x when a mid-period train follows an established pair.\n- A test gap: 16 of my 25 mutants survive. M18 alone gives a false E07 on a legitimate deceleration that no test catches.\n\nH09 and H19 are harmless on every grid. I re-confirmed their acceptance.",
+ "items": [
+  {
+   "id": "N1",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "FIXED part: acceptance tests (a)-(e) pass. The short-burst grid (33,600 runs: ppr 1/2, 21 phases, 0.30/0.55/0.66/0.90 L, 10-80 ms, 40 offsets) has 0 bad runs outside ph 0.46..0.54, and VALID returns within 0.21 s. ed96678 fails at nearly every phase. The long-burst grid below L/2 (22,400 runs) is clean apart from one natural case.\n\nOPEN part: contradicts() (RpmV2.h 633-637) needs !plausibleStep at DRPM_MAX 150k RPM/s. If the VALID reference is not refreshed for >= ~0.97 v/150k s (0.30 s at 0.30 L) before the pair shows up, rule 1 applies: refV_ = 2v, refValid_ = 0, then STEP x2 lock-in and E07 (or E06 above L/2).\n\nTrace, ppr 1, 0.30 L: 200 ms of random-phase extra pulse then 100 ms of a regular one. Pair at 4218 ms with refAge 300, refV 91211, E07 at 5.60 s.\n\nE07 per 40 offsets for 300-600 ms bursts:\n- ppr 1, 0.30 L: 32-37\n- ppr 2, 0.30 L: 35-37\n- 0.40 L (longer bursts): 27-39\n- 0.49 L (D >= 500 ms): 23-37\n- ed96678^: 0; ed96678: 36-40\n\nAbove L/2: false E06 (ppr 2, 0.55 L, 40/40).\n\nSame mechanism in other inputs:\n- Natural case, ppr 2, 0.49 L, ph 0.15 narrow pulse: E07 3/40 at 500-600 ms. The pulse merges at the floor, then the pair appears at refAge 502 ms.\n- Mid-period lead-in: 300 ms at ph 0.5 then 300 ms at ph 0.35, ppr 2, 0.30 L: E07 20/20 (150+150 ms: 9/20). Each half alone gives 0/20; ed96678^ gives 0/20.\n\nThis breaks order (b): no E07 for 300 ms bursts, and bursts up to 600 ms are meant to be released before LOSS_MS. Prototype p2 (ratio 1.8..2.2 always a contradiction) cuts noise-grid E07 from 466 to 7 and E06 from 164 to 106. It passes policy 78/0/4 including P18h, and fz10 is identical."
+  },
+  {
+   "id": "N1-rule3-H7-after-pair",
+   "verdict": "FIXED",
+   "reasoning": "- P18f fails on ed96678 (14 VALID rows at half speed after a pair episode) and passes on b0bfdd4. H17 is killed.\n- The new release path (RpmV2.h 740-743) and the kr check against keptV_ (750) were exercised on the noise, short, long and nb families, fuzz 240/2400, and a millis/micros wrap at 4050-4900 ms. They give no VALID below 0.75x apart from the rule 4 release cases, which the lead's rule allows. The wrap results are identical to no wrap.\n- The H7 exemption is unchanged: P12g is identical on both headers.\n- One caveat goes to the test gap, not to this item: the stale-keptV_ guard is right in code but unpinned. Mutant M18 survives and causes a false E07."
+  },
+  {
+   "id": "N1-item6-mid-period",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "- The order lets the engineer describe it under open_issues if the same mechanism does not cover it with a small change.\n- The bad zone is ph 0.46..0.54, the same as ed96678^.\n- At ppr 2 the zone edges are slightly worse than ed96678^, because the pair flag forces ambiguity while cand is the self-consistent 2x train. Fine scan at 0.46/0.465/0.535/0.54: new 117/131/130/110 vs orig 113/121/121/105 bad runs of 480.\n- The interaction with an established pair is reported separately as new defect 4."
+  },
+  {
+   "id": "N2",
+   "verdict": "RIGHTLY_REJECTED",
+   "reasoning": "- The lead decided to accept it as conservative, with no code change. RpmV2.h has no N2 change.\n- P13d is now a FAIL-able pin and passes: 60k/80k at 42/50 us read AMBIG every time, VALID 0, E06 value = pair value (2x), ramp trip at 0.507 L.\n- The open_issues line for the docs owner is present."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "633-637 (contradicts) with 732-739",
+   "title": "Pair lock-in (N1) still reachable when the VALID reference has aged past the DRPM_MAX envelope before the pair appears: false E07/E06 from 300-600 ms bursts",
+   "evidence": "exp/rb.cpp with NOISEMS. 200-500 ms of one extra pulse per period at a random phase (NOISY, no reference refresh), then 100 ms of a regular extra pulse.\n- Trace, ppr 1, 0.30 L, k=4: pair at 4218 ms with refAge 300, so plausibleStep at 150k RPM/s is true and there is no contradiction. refV 91211, refValid_ 0, AMBIG/STEP e06 ~91200 for the rest of the run, E07 at 5.60 s.\n- new E07 per 40 offsets at 0.30-0.49 L for 300-600 ms bursts: 23-37. ed96678^: 0. ed96678: 36-40.\n- Above L/2: false E06, e.g. ppr 2, 0.55 L: 40/40.\n- Noise grid totals over 1200 runs: E06 164, E07 466.\n- Natural case: ppr 2, 0.49 L, ph 0.15 narrow pulse, 500-600 ms: E07 3/40 each (orig 0).\n- Mid-period lead-in (exp/wv2.cpp, ppr 2, 0.30 L): 300 ms ph 0.5 + 300 ms ph 0.35. The pair arrives at refAge 401 ms, refV 91203, E07 20/20. With 150+150 ms: 9/20. ed96678^: 0/20.",
+   "suggested_fix": "Count a pair candidate whose ratio to a VALID-derived reference is 1.8..2.2 as a contradiction regardless of the reference age (prototype p2):\n`return (k >= 1.8f && k <= 2.2f) || (k >= 1.6f && k <= 2.5f && !plausibleStep(v, refV_, nowMs - refMs_));`\n\nResults with p2:\n- policy_tests 78/0/4, including P18h (1.197 L)\n- noise-grid E07 466 -> 7, E06 164 -> 106\n- short and long grids: 0 bad runs (natural case 0/40)\n- fz10: identical to new\n- nb family: E06 688 -> 682\n- mid-period lead-in cases: 0/20\n\nAlternative: measure plausibility from the last clean reference refresh, with a capped age."
+  },
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "732-739",
+   "title": "Isolated real pair occurrences more than PAIR_HOLD_MS apart never reach E06 (blind over-speed while the display reads VALID at half speed)",
+   "evidence": "exp/blind.cpp mode 1. ppr 2: train A alone reads VALID at 0.5x. B is visible only in windows of <= ~100 ms every >= 700 ms. Ramps at 20k/40k RPM/s, windows 30/60/90 ms, periods 750/900/1300 ms, start 0.35/0.45 L.\n- new: E06 never in 360/360 runs. The truth reaches 1.51 L and the engine is blind for 1.4-3.3 s until the end of the run, with the display at VALID 0.5x.\n- ed96678: trips in 304/360 at <= 1.18 L. ed96678^: never.\n- With windows >= 110 ms or a period < 700 ms, new trips again.\n\nThis is a consequence of lead rules 2-3: a single occurrence never acts, and the hypothesis expires after PAIR_HOLD_MS (line 732).",
+   "suggested_fix": "Lead decision needed. Options:\n- Keep occurrence memory for the E06 decision over LOSS_MS, not PAIR_HOLD_MS, when the pair value is >= 0.85 L.\n- Let an occurrence with a pair value >= 0.85 L arm the fast path.\n\nAdd a FAIL-able test for occurrences every 750-900 ms with a pair value above L."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "733-737",
+   "title": "First occurrence never feeds E06: real persistent pair during fast acceleration trips one evaluation late, beyond 1.05 L where ed96678 was within",
+   "evidence": "exp/blind.cpp mode 3. ppr 2, A alone VALID at 0.5x, B persistent from x·L, 20k-150k RPM/s, 600 cases.\n\nWide B: no E06 missing, delay <= 0.11 s. But 96 cases trip beyond 1.05 L where old was within, e.g. 1.095 vs 1.033 L at 150k RPM/s and 1.070 vs 1.036 L at 50k RPM/s.\n\n| Rate | new worst trip | old worst trip |\n|---|---|---|\n| 20k RPM/s | 1.088 L | 1.074 L |\n| 50k RPM/s | 1.134 L | 1.103 L |\n| 100k RPM/s | 1.216 L | 1.151 L |\n| 150k RPM/s | 1.298 L | 1.195 L |\n\nNarrow B (filtered above ~180k, visible in one evaluation): 48/600 E06 missing where old trips at <= 1.15 L. After the release, a wrong VALID at 0.5x appears with the truth at 1.51 L.",
+   "suggested_fix": "Let the first occurrence count for E06 (window and fast path) when the pair value is >= L, or when it is a plausible step from the reference at STEP2X_RPM_PS. Pin this with a 50k-150k RPM/s acceleration test that requires E06 at <= 1.05 L."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "750, 807",
+   "title": "After an established pair, a self-consistent 2x train within PAIR_HOLD_MS reads VALID at 2x, then E07",
+   "evidence": "exp/wv.cpp, ppr 2. Burst 1 at ph 0.2/0.35 for 300 ms establishes the pair, so refV_ = pair value. Gap 0.1/0.4 s, then 0.5 s of an extra pulse at ph 0.48/0.50 (a self-consistent 2x train). That train reads SAME against refV_ and becomes VALID; line 807 clears pairHyp_.\n\nGrid of 64 cases x 20 runs (VALID >= 1.5x of the truth):\n\n| Header | VALID >= 1.5x rows | Cases affected | Low-speed E07 |\n|---|---|---|---|\n| new | 3224 | 32/64 | 640/640 |\n| old | 6268 | 64/64 | 1248 |\n| orig | 0 | 0/64 | 0 |\n\nExample, 60k: 300 ms ph 0.2, gap 0.5 s, 1.5 s ph 0.48. Trace: VALID at 120k from 5.1 s to 6.4 s, then STEP and E07, 20/20. Each part alone gives 0/20 and 1/20.\n\nThis breaks the order's top priority ('never a wrong VALID') and the (b) clause 'recurring bursts ... pin that no wrong VALID appears'. p2 does not fix it.",
+   "suggested_fix": "While pairHyp_ == 2, treat a single-train reading whose ratio to keptV_ is 1.6..2.5 as a pair occurrence: refresh pairOccMs_, stay ambiguous, never VALID. Only a reading that agrees with keptV_ (0.625..1.6) may end the hypothesis. Add a FAIL-able test for 'established pair, then mid-period train within PAIR_HOLD_MS'."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/policy_tests.cpp, tests/host/rpm/mutate.sh",
+   "lines": "P18* block; mutate.sh new H-mutant list",
+   "title": "16 of 25 verifier mutants of the new pair-hypothesis logic survive; stale-keptV_ guard (M18) unpinned and its removal causes a false E07",
+   "evidence": "My mutants M01-M25 ran with the repository machinery (MUTATE_JOBS=2, log work/reverify-r2-fw-rpm/mutate_own.log).\n\nKilled: M05, M08, M09, M10, M13, M15, M19, M20, M23.\n\nSurvived:\n- M01: live-reference check removed\n- M02 / M03 / M04: band 1.3x / 4x / 1.9x\n- M06: first occurrence on train a\n- M07: hypothesis kept when the reference dies\n- M11: kept reference only at the first occurrence\n- M12: keptMs_ = now\n- M14: release band up to 2.5x\n- M16: release does not refresh refMs_\n- M17: kr at one occurrence\n- M18: kr always, with a stale keptV_\n- M21: VALID-derived band 0.9..1.1\n- M22: hold 690\n- M24 / M25: fact span 1000 / 600\n\nM18 proof (exp/later.cpp): a 300 ms burst at 60k, then a legitimate deceleration to 30k at 10k RPM/s from 6 s. new: 0 non-VALID rows, no trip. M18: 36 non-VALID rows and a false E07 at 9.83 s.",
+   "suggested_fix": "Add FAIL-able pins for:\n- the later deceleration after a pair episode (kills M18 / M17)\n- the contradiction band edges at 1.55/1.65x and 2.45/2.55x (kills M02 / M03 / M04)\n- the release-band edge (kills M14)\n- the fact span edges at 750/850 ms (kills M24 / M25)\n- the hypothesis being dropped when the reference dies (kills M07)\n- a VALID-derived continuation at 0.7x / 1.4x (kills M21)\n\nAdd the remaining survivors to ACCEPTED with reasons."
+  }
+ ],
+ "suites": "- Host tests/host/run.sh on the b0bfdd4 export (nice 10): 3/3 suites. egt 30/0; rpm_tests 49 PASS / 0 FAIL / 1 INFO; policy_tests 78 PASS / 0 FAIL / 4 INFO (P11, P12i, P15e, P18i); sim 112/112 in both builds; 73.5 s.\n- CI-toolchain compile (esp32 core 3.3.11, --warnings all):\n  - default: rc 0, 1,228,455 B, 0 warnings\n  - bench (-DECU_ENABLE_ARDUINO_OTA=1, placeholder password): rc 0, 1,281,750 B (<= 1,290,000), 0 warnings\n- Mutation with my own M01-M25 plus H09/H19 re-run (MUTATE_JOBS=2): 9 killed, 16 survived. H09/H19 survive and are re-confirmed as harmless on every grid.\n- Differential experiments, new vs ed96678 vs ed96678^:\n  - fuzz 240: matches the engineer's numbers exactly\n  - fuzz 2400: 0 E06 missing where the truth reaches L\n  - nb 1200\n  - v1/v5/v7/v9e: byte-identical\n  - short-burst grid: 33,600 runs\n  - long-burst grid: 22,400 runs\n  - noise lead-in grid: 1200 runs\n  - isolated-occurrence: 360 runs\n  - acceleration: 600 runs\n  - burst + mid-period train: 1280 runs\n  - millis/micros wrap set: identical to no wrap\n- Not run: the dashboard harness (excluded by the lead) and server checks (firmware-only group)."
+}

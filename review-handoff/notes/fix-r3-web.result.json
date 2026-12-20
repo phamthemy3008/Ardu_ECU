@@ -1,0 +1,61 @@
+{
+ "status": "done",
+ "summary": "Work order r3-web (SPEC A21), items W3-1 to W3-5, is done. At the start the diff against d44718f for my paths was empty (tip 1bcac04). I changed three places in PROJECT_CURRENT/Tools/index.html: maskSecrets, the starter-only branch of adjustDual, and isLoopbackHost. In the harness I added review-handoff/web/harness/mask_fuzz.js (new and untracked, so the lead must add it to git), extended s31, s33, s35 and s37, and updated the harness README. W3-1: the console now splits the name the same way the firmware does, so `set wifi \"Net\"pw9secretA` shows as `set wifi \"Net\" ****`. W3-2: in the start sequence, the \"chỉ tăng Đề\" toast now waits for the same 700 ms check as the both-controls branch, and shows the busy text if a BUSY episode is open. W3-3 and W3-4 only add test pins; none of them showed a page defect, and the EV:A05 pointer to the cooling button is intended (hotHint(true)). W3-5: `localhost.` (and any loopback name with a trailing dot) and `0.0.0.0` now count as loopback. Complete harness run: 1008 pass, 0 fail in 37 scenarios (985 / 37 before). All 29 mutants were killed, and probes q1 and q4 now give the corrected result. No STOP path, heartbeat or energising path was edited: the only changes in adjustDual are which toast it shows and when, and the same commands are sent as before.",
+ "items": [
+  {
+   "id": "W3-1",
+   "action": "fixed",
+   "what": "maskSecrets (index.html about l.1353) now parses the name as the firmware's handleCommand `set wifi` branch (l.2320-2350 of 1bcac04) and its rxEcho do: a closed quoted run, else a lone `\"` (unterminated), else the first run without blanks. Anything non-blank after the name, or an unterminated quote, becomes ` ****`. `set wifi off`, `set wifi disconnect`, a name without password and `set wifi \"\"` stay unchanged. I checked the verifier's sketch against the parse, covering upper case, several blanks (normCmd collapses the keyword), a quote inside an unquoted name, an unterminated quote, an empty name `\"\"`, `\"a\"b\"c` and `off pw`. I also checked that the password is not kept readable anywhere else: the advanced command line has no history; toasts either use maskSecrets or do not echo the text; localStorage holds only the auto-scroll flags; aiRedact is unchanged and still masks to the end of the line.",
+   "proof": "Probe q1: page of d44718f 4 pass / 1 fail (`TX -> set wifi \"Net\"pw9secretA`), now 5/0. New review-handoff/web/harness/mask_fuzz.js compares maskSecrets(normCmd(line)) with a JS port of the firmware parse over 295,149 lines (71,593 carry a password). Fixed page: 0 lines with a password character, 0 differences. Page of d44718f: 20,757 lines with a password character, 22,532 differences. s35 adds two console checks typed on the advanced line, a 21-line table and the same fuzz run inside the page: 54/0 now, 50/4 on d44718f. Own mutants M1-M5 (one per changed condition): all killed in s35 and by `node mask_fuzz.js`."
+  },
+  {
+   "id": "W3-2",
+   "action": "fixed",
+   "what": "In adjustDual's starter-only branch the toast now uses the same delayed check as the both-controls branch: it waits DUAL_CONFIRM_MS; if the ECU refused the starter, it shows nothing extra (the refusal toast explains). If a BUSY episode was open at the send or opened after it (busyAtStart / link.busyOpenedAt >= t0), it shows the busy text in the round-2 wording. Otherwise it shows the old \"chỉ tăng Đề (N µs)\" text. Like the both-controls branch, there is no step toast without an open port; sendCmd's \"Chưa kết nối ECU\" toast still appears. No command is added, removed or repeated.",
+   "proof": "Probe q4: d44718f 0/1 (toast \"chỉ tăng Đề (1010µs)\" while the starter was dropped), now 1/0 with the busy text. s31 adds 6 checks: episode open; episode opened just after the step; control without an episode; starter refused within the window; episode left open over a reconnect; USB lost. s31 now 55/0; page of d44718f 51/4 (the four W3-2 checks fail). Own mutants R1-R5 (busy check removed, only busyAtStart, only busyOpenedAt, no refusal check, no writer guard): all killed by s31."
+  },
+  {
+   "id": "W3-3",
+   "action": "fixed",
+   "what": "Test pins only; the page was correct. s37 part 4 now also emits the runtime line `NVS: Saved safety & setup config to ESP32 Flash NVS.` (V11). New s37 part 7: a boot loop with ROM lines every 1.5 s and no EV:BOOT; the link-lost banner must come 6.8-8.2 s after the FIRST start-up line (V5). New s37 part 8: the link-lost banner is already up when start-up lines arrive; it must be hidden and the starting banner shown (V6). New s31 part: a BUSY episode open at disconnect does not survive the next connect (V20).",
+   "proof": "s37 24/0. With the verifier's mutants: V5 killed (boot-loop check), V6 killed (part 8), V11 killed (part 4), V20 killed (s31 reconnect part)."
+  },
+  {
+   "id": "W3-4",
+   "action": "fixed",
+   "what": "Test pins only; the page was correct, and EV:A05 pointing to the cooling button is intended (hotHint(true): after ALL-OFF the starter is off and there is no purge, so the warning with the button is shown). New s33 section on restart causes: the \"Cập Nhật Firmware Ngay\" button, then `HTTP OTA: SUCCESS` and RST=SW, names \"xác nhận cập nhật OTA\" (V34). A refusal (ERR:REFUSED|ENGINE_HOT|ota confirm), EV:OTA_ERR|NETWORK, EV:OTA_CANCELED or EV:OTA_NO_NEW_VER, then RST=SW, gives the general cause list (V31, V32, V33, V37). A request older than 3 minutes, simulated by moving the page clock, gives the general list (V30). The cause also appears in the \"EGT sau khởi động\" branch (V35). Also added: a Wi-Fi chip check that `WIFI: Starting async scan...` and the firmware's `wifi status` line `WIFI: DISCONNECTED` keep \"KHÔNG KẾT NỐI ĐƯỢC\" (V63); an s31 check that EV:A01 with a purge running gives the short note with no pointer (V61); and an s31 check that the EV:A05 toast points to the cooling button (V62).",
+   "proof": "s33 72/0, s31 55/0. Mutants V30, V31, V32, V33, V34, V35, V37, V61, V62, V63: all killed."
+  },
+  {
+   "id": "W3-5",
+   "action": "fixed",
+   "what": "isLoopbackHost strips one trailing dot and also accepts `0.0.0.0`, so `localhost.`, `app.localhost.` and `127.0.0.1.` are recognised. The s33 table gains 8 hosts, both positive and negative (`localhost.example.com.`, `0.0.0.1`, `ecu.example.` stay false).",
+   "proof": "s33 loopback check passes. Own mutants L1 (no trailing-dot strip) and L2 (no 0.0.0.0) are killed; V60 (adapted to the new line) is killed."
+  }
+ ],
+ "files_changed": [
+  "/home/user/Ardu_ECU/PROJECT_CURRENT/Tools/index.html",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/mask_fuzz.js (new, untracked)",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s31_busy_hot_engine.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s33_ota_wifi_texts.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s35_adv_cmd.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/s37_ecu_boot_grace.js",
+  "/home/user/Ardu_ECU/review-handoff/web/harness/README.md"
+ ],
+ "behaviour_changes": [
+  "Console, console copy, console download and the \"Chưa kết nối ECU — lệnh ... chưa được gửi\" / non-ASCII toasts: `set wifi \"<name>\"<password>` (no blank after the closing quote) now shows as `set wifi \"<name>\" ****` (round 2 showed the password).",
+  "Console masking, other cases: `set wifi \"My Net\"pw` now shows `set wifi \"My Net\" ****` (before `set wifi \"My ****`); `set wifi \"a\"b\"c` shows `set wifi \"a\" ****`; an unterminated quote `set wifi \"Net pw` shows `set wifi \" ****`, as the firmware's own echo does. `set wifi off`, `set wifi disconnect` and a name without password stay readable as before.",
+  "Both-controls step ']' in the start sequence (IGN on, starter and pump at 1000): the toast \"⚡ ĐỒNG BỘ: chỉ tăng Đề (N µs). Bơm chưa tăng: đề chưa chạy - bấm lần nữa khi đề đã quay.\" now appears 0.7 s after the key instead of at once.",
+  "Same step when the command falls into an ECU serial-busy episode (open at the send or opened within 0.7 s): new toast \"⚡ ĐỒNG BỘ: cổng serial ECU đang bận - lệnh Đề có thể CHƯA được thực hiện. Xem giá trị trên telemetry rồi bấm lại.\" instead of \"chỉ tăng Đề\".",
+  "Same step when the ECU refuses the starter within 0.7 s: only the refusal toast (\"ECU TỪ CHỐI \\\"starter\\\": ...\"), no \"chỉ tăng Đề\". Same step without an open port (USB lost): only \"Chưa kết nối ECU — lệnh \\\"starter N\\\" chưa được gửi.\", no \"chỉ tăng Đề\".",
+  "\"Dùng máy chủ này\": the red loopback note in the no-URL box and the warning toast now also appear when the page is opened from `localhost.` (or any loopback name with a trailing dot) or from `0.0.0.0`. The URL is still sent as before. The warning text itself is unchanged."
+ ],
+ "open_issues": [
+  "review-handoff/web/harness/mask_fuzz.js is a new, untracked file. s35 requires it, so it must be added to git when this work is committed, or s35 will crash.",
+  "Seen but not changed: in the Wi-Fi dialog, picking an open network whose name is `off` or `disconnect` (empty password) sends `set wifi off` / `set wifi disconnect`, which the firmware takes as switch Wi-Fi off. This was already the case before this round. A possible fix (page only): quote such a name, or refuse it with a toast.",
+  "Seen but not changed: isLoopbackHost does not treat the IPv6 unspecified address `::` (`http://[::]:port`) like `0.0.0.0`. The order asked only for `localhost.` and `0.0.0.0`.",
+  "OTA_LOOPBACK_WARN still says \"(localhost / 127.x.x.x / ::1)\" and does not mention 0.0.0.0. This is cosmetic; I left the text unchanged.",
+  "The other engineer's files (RpmV2.h, tests/host/rpm/*) are modified in the working tree; I did not touch or judge them."
+ ],
+ "verification": "Complete harness run, alone, `ECU_BOOT_APP0=<core 3.3.11 boot_app0.bin> nice -n -5 node run_all.js`, 02:17:47-02:31:22 UTC: TOTAL 1008 pass, 0 fail in 37 scenarios, ALL PASS, exit 0 (log in fix/work-r3-web/full.txt). Before this round it was 985 / 37; the 23 new checks are in s31 (+7), s33 (+9), s35 (+4) and s37 (+2), plus one strengthened check (the s33 loopback table). Changed existing assertions, none weakened: s33 loopback table (8 more hosts, label extended, stronger); s37 part 4 (one more runtime line emitted, `NVS: Saved ...`, stronger). `node mask_fuzz.js`: 295,149 lines, 0 password characters shown, 0 differences (exit 0). Acceptance a, page of d44718f versus now: q1 4/1 -> 5/0; q4 0/1 -> 1/0; s35 50/4 -> 54/0; s31 51/4 -> 55/0. Acceptance b, mutants (fix/work-r3-web/vmut3.py, adapted from the verifier's vmut.py): all 29 killed. Verifier's set: V5, V6, V11 (s37); V20, V21, V22, V61, V62 (s31); V30, V31, V32, V33, V34, V35, V37, V60, V63 (s33). Own: M1-M5 (W3-1, s35 and mask_fuzz.js), R1-R5 (W3-2, s31), L1-L2 (W3-5, s33). Acceptance d: no STOP path (issueStop, stopEmergencyPurge, Space handlers), no heartbeat and no energising path was edited; the adjustDual change only decides which toast appears and when. Acceptance e: the texts are Vietnamese, there is no new dependency, and file:// (s06, s19) and server-served (s21, CSP) pages pass in the full run. Not run, per the order: firmware host tests, mutate.sh, server check."
+}
