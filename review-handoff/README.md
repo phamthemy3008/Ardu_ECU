@@ -43,7 +43,7 @@ commit riêng.
 - Bốn bộ kiểm tra chạy cùng lúc trong clone sạch, hai lần: ở `feb4640` (dashboard 1008 / 0; server 467 / 0; test
   host qua, RPM 49 + 102; hai bản compile 1.229.200 / 1.282.416 byte, 0 cảnh báo; đột biến đầy đủ 187 bản = 174 bị bắt / 0 lọt / 13 chấp nhận) và ở
   `7e12dfd` (dashboard 1009 / 0; server 469 / 0; test host qua, RPM 49 + 105; hai bản compile như trên; lượt đột biến bị lead dừng giữa chừng vì file test sắp đổi). Sau `7e12dfd` chỉ còn `e8e619d` đổi file test RPM, chú thích `RpmV2.h` và README:
-  bốn bộ chạy lại lần ba trong clone sạch ở `77fdba6` (dashboard 1009 / 0; server 469 / 0; test host qua, RPM 49 + 105 với 20 dòng INFO; hai bản compile không đổi kích thước; đột biến đầy đủ đang chạy khi viết đoạn này). Log: `review2/work-experiments-rpm-r7.zip` (`final_logs/`).
+  bốn bộ chạy lại lần ba trong clone sạch ở `77fdba6` (dashboard 1009 / 0; server 469 / 0; test host qua, RPM 49 + 105 với 20 dòng INFO; hai bản compile không đổi kích thước; đột biến đầy đủ 200 bản = 186 bị bắt / 0 lọt / 14 chấp nhận). Log: `review2/work-experiments-rpm-r7.zip` (`final_logs/`).
 - Kiểm chứng độc lập cho chính các bản sửa của 20/12: vòng 7 của module RPM đã kiểm chứng độc lập (`review2/reverify-v7-rpm.md`: 5 điểm, sửa ở `e8e619d`); còn `e8e619d` / `77fdba6`, bốn câu prompt (`d285ce0`), kiểm tra mới của dashboard (`0d8420f`), các đoạn README (`e57f29d`, `6a295c1`) và báo cáo cuối: **chỉ có lượt kiểm tra của lead**.
 - **Giới hạn quan trọng nhất** (thay cho câu cuối của mục module RPM bên dưới): ở `set ppr 1`, (1) nhiễu kéo dài khi
   động cơ chưa đạt chuẩn làm E06 không có giá trị để xét (xung thừa ở 50 % số chu kỳ: không cắt trong 10 s ở mọi lần

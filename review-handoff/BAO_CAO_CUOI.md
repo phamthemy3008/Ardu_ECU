@@ -74,7 +74,7 @@ commit `77fdba6` (sau đó chỉ còn `98bf85a`, sửa bộ mô phỏng của te
 |---|---|---|
 | Biên dịch firmware, ESP32 core 3.3.11 (đúng bản CI ghim), `--warnings all` | Đạt, 0 cảnh báo, 1.229.200 byte | bản bench có ArduinoOTA: 1.282.416 byte, 0 cảnh báo; giới hạn flash 1.310.720 byte — **chỉ còn khoảng 2 % cho bản bench** |
 | `tests/host/run.sh` (EGT, RPM, mô phỏng toàn bộ firmware) | Đạt: EGT 30 test / 0 lỗi; RPM 49 + 105 kiểm tra / 0 lỗi (21 dòng INFO, phần lớn ghi giới hạn đã biết); mô phỏng 118/118 | mô phỏng 118 kịch bản × 2 bản build |
-| Đột biến module RPM (`tests/host/rpm/mutate.sh`) | **Đang chạy khi viết bản này** (200 bản lỗi cấy thử). Đã chạy riêng 19 bản quanh hai quy tắc E07: 18 bị bắt, 1 (`L13`) được chấp nhận có lý do — mục 7, điểm 10. Lượt đầy đủ gần nhất (ở `feb4640`, 187 bản): 174 bị bắt / 0 lọt / 13 chấp nhận | chạy khoảng 80 phút |
+| Đột biến module RPM (`tests/host/rpm/mutate.sh`) | Đạt: 200 bản lỗi cấy thử = 186 bị bắt / 0 lọt / 14 được chấp nhận có lý do (lý do ghi trong script) | chạy khoảng 80 phút |
 | Dashboard, Chromium không giao diện (`review-handoff/web/harness`) | Đạt: 1009 kiểm tra / 0 lỗi trong 37 kịch bản | trang thật + Web Serial giả + ECU giả |
 | Server (`review-handoff/server/check.sh --slow`, chỉ localhost) | Đạt: 469 kiểm tra / 0 lỗi, 1 mục bỏ qua vì máy thử không có IPv6 | dịch vụ AI thay bằng bản giả |
 
@@ -527,4 +527,4 @@ Mình ghi lại để bạn biết độ tin cậy của kết quả, không ph�
   `review-handoff/review2/work-experiments-rpm-r6.zip`: công cụ và số liệu thô của phép đo ở mục 4 A–C (kể cả bản
   chuyển thuật toán cũ); `review-handoff/review2/work-experiments-rpm-r7.zip`: công cụ, cấu hình lưới và số liệu thô
   của các người kiểm chứng RPM ngày 20/12 (ba lượt), cùng công cụ của phép đo nhanh cho cách (c) ở quyết định số 1.
-- 65 commit trên nhánh (06/12 → 20/12), 326 file thay đổi, khoảng 56.000 dòng thêm / 3.200 dòng bớt so với `main` trước khi merge (hơn một nửa số dòng thêm là hồ sơ review trong `review-handoff/`).
+- 66 commit trên nhánh (06/12 → 20/12), 327 file thay đổi, khoảng 56.000 dòng thêm / 3.200 dòng bớt so với `main` trước khi merge (hơn một nửa số dòng thêm là hồ sơ review trong `review-handoff/`).

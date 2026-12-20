@@ -491,7 +491,7 @@ N.13 End state of 20/12: the complete runs at the last code commit, who verified
       passed, 0 failed (1 skipped: the test host has no IPv6); `tests/host/run.sh` passed (EGT 30 tests,
       `rpm_tests` 49 PASS / 0 FAIL / 1 INFO, `policy_tests` 105 PASS / 0 FAIL / 20 INFO, sequence simulation
       118 / 118 in both builds); both compiles with core 3.3.11 without warnings (1,229,200 B; bench build with
-      ArduinoOTA 1,282,416 B); the complete `tests/host/rpm/mutate.sh`: still running when this entry was written (200 mutants; the result is added below when it is in). The 19 mutants around the two E07 rules were run separately before: 18 killed, L13 accepted (N.12).
+      ArduinoOTA 1,282,416 B); the complete `tests/host/rpm/mutate.sh`: 200 mutants = 186 killed / 0 survived / 14 accepted with their reasons.
    b. The state `main` gets from the automatic version bump was checked before the merge (clone of the branch tip +
       `scripts/bump-version.js`, 8.0 -> 8.1). First result: dashboard harness 1009 / 0, server check 469 / 0, default
       compile without warnings and with the same image size - but 5 of the 118 simulation scenarios of the host tests
