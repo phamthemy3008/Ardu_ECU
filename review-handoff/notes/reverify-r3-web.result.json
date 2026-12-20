@@ -1,0 +1,41 @@
+{
+ "summary": "Independent re-verification of dashboard round 3 (commit cc260c8; feb4640 holds the same files, working tree clean, mask_fuzz.js is tracked). I made no changes to the repository. All 5 work-order items hold. I re-ran the original proofs: probe q1 now 5/0 (4/1 on the d44718f page) and probe q4 now 1/0 (0/1 on d44718f). The new s35 / s31 checks fail on the d44718f page (50/4 and 51/4) and pass now (54/0 and 55/0). For W3-1 I wrote my own fuzz (node/mask_diff.js) with independent ports of the firmware's rxEcho and handleCommand 'set wifi' parse. Over 400,000 lines the current page shows 0 password characters and never differs from the firmware's own echo; the d44718f page leaks on 11,844 lines. The harness's own mask_fuzz.js gives 0/0 (exit 0) now and 20,757 leaks / 22,532 differences on d44718f. Mutants: I re-ran 12 of the round-2 verifier's mutants (V5, V6, V11, V20, V30, V31, V34, V35, V61, V62, V63) and added 7 of my own (XA..XG); all are killed except XD. XD makes the starter-only branch read the busy state when the toast fires instead of when the command is sent, and it survives s31. My probe x1 (an episode open at the send and closed before the toast) passes 3/3 on the current page and fails 3/3 on XD. So the page is correct, but the harness has a small gap (one low-severity new finding). No STOP, heartbeat or energising path was edited. Only maskSecrets, the toast part of adjustDual's starter-only branch and isLoopbackHost changed, and the commands sent are unchanged. No existing assertion was weakened: the s33 loopback table and the s37 part-4 line list were extended. Complete dashboard harness: 1008 pass, 0 fail in 37 scenarios. Report: SCR/fix/review2/reverify-r3-web.md ; experiments in SCR/fix/review2/work/reverify-r3-web/.",
+ "items": [
+  {
+   "id": "W3-1",
+   "verdict": "FIXED",
+   "reasoning": "maskSecrets now uses /^(set wifi +)(\"[^\"]*\"|\"|[^\\s\"]\\S*)([\\s\\S]*)$/i and masks when anything non-blank follows the name or the name is a lone quote. I checked this against the sketch. handleCommand trims the line; cmdArg needs a blank after 'set wifi'; off/disconnect are compared on the lower-cased argument; a quoted name ends at the next quote and the password may follow without a blank; an unquoted name ends at the first blank; leading blanks of the password are removed. rxEcho handles a closed quoted run, a lone quote, or a run without blanks. Every page path receives normCmd output, so there is always exactly one blank after the keyword. My own differential fuzz (independent ports of rxEcho and handleCommand, 400,000 lines covering upper case, several blanks, tabs, off/disconnect fragments, quotes inside names and an empty \"\") gives 0 leaks and 0 differences from the firmware echo; the d44718f page leaks on 11,844 lines. Harness mask_fuzz.js: 0/0 now, 20,757/22,532 on d44718f. Probe q1: 5/0 now, 4/1 on d44718f. s35: 54/0 now, 50/4 on d44718f. Mutants XA (always mask), XB (case-sensitive) and XC (first 3 password characters shown) are killed by s35. Other places, read: every console, toast and SIM path that shows a typed command goes through maskSecrets. The advanced line has no history and clears the field after sending. localStorage holds only the two auto-scroll flags. aiRedact is unchanged, and q1's assistant-payload check passes."
+  },
+  {
+   "id": "W3-2",
+   "verdict": "FIXED",
+   "reasoning": "The starter-only branch sends exactly as before (updateStarterFromSlider is untouched); only the toast moved into a DUAL_CONFIRM_MS timer. A starter refusal shows no extra toast. If an episode was open at the send (busyAtStartS) or opened after t0, the toast uses the round-2 busy wording. No toast is shown without a writer, because sendCmd already shows 'Chưa kết nối ECU'. No command is added, removed or repeated, and no STOP or energising path changed. Probe q4: 1/0 now (busy text shown), 0/1 on d44718f. s31 on the d44718f page fails exactly the four W3-2 checks (51/4); now 55/0. My mutants XE (0 ms timer) and XF (refusal check on pump) are killed. Residual test gap: mutant XD (reads link.busyOpen when the toast fires instead of busyAtStartS) survives s31. My probe x1 shows the current page is correct (3/3) and XD is wrong (0/3). This is reported as a new low-severity test gap; the page fix itself is complete."
+  },
+  {
+   "id": "W3-3",
+   "verdict": "FIXED",
+   "reasoning": "Pins only; the page was already correct. I re-ran the verifier's mutants against the current scenarios. V5 (start-up time taken from every line) is killed by s37 part 7, the boot loop (23/1). V6 (link-lost banner not hidden) is killed by part 8 (23/1). V11 (any 'NVS: ' line counts as start-up) is killed by part 4 with the runtime 'NVS: Saved ...' line (22/2). V20 (BUSY episode survives a reconnect) is killed by the s31 reconnect part (54/1). The old page passes the V20 check, as expected for a conservative mutant. These parts passed the complete run under load."
+  },
+  {
+   "id": "W3-4",
+   "verdict": "FIXED",
+   "reasoning": "Pins only. I re-ran V30 (no 3-minute limit), V31 (refusal does not drop the request), V34 (update button does not note the request), V35 (cause missing in the 'EGT sau khởi động' branch) and V63 (any WIFI: line ends the time-out state) against s33, and V61 (hint ignores a running purge) and V62 (A05 short hint) against s31. All are killed. The EV:A05 pointer is intended: hotHint(true) after alloff, where the starter and IGN are off and no purge runs, so the hot-engine warning with the cooling button will be shown. The pin matches the code. I did not repeat the engineer's V32/V33/V37 runs (reported killed)."
+  },
+  {
+   "id": "W3-5",
+   "verdict": "FIXED",
+   "reasoning": "isLoopbackHost strips one trailing dot and accepts 0.0.0.0. Its only callers are the warning box and the warning toast of 'Dùng máy chủ này'; the URL is still sent and nothing is refused. The s33 table keeps the 12 old rows with the same expected values and adds 8 rows, including the negatives localhost.example.com., 0.0.0.1 and ecu.example. My mutant XG (/^0\\./ treated as loopback) is killed (71/1). PROJECT_CURRENT/README.md already documents the new names."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "low",
+   "file": "review-handoff/web/harness/s31_busy_hot_engine.js",
+   "lines": "148-225 (start-sequence part added in cc260c8)",
+   "title": "s31 does not pin that the starter-only step reads the BUSY state at the send (busyAtStartS)",
+   "evidence": "Mutant XD replaces 'if (busyAtStartS || link.busyOpenedAt >= t0)' in adjustDual's starter-only branch (index.html about l.3162) with 'if (link.busyOpen || link.busyOpenedAt >= t0)'. s31 still passes 55/0 (mutout/XD_starter_busy_live.txt). With XD, a 'starter N' command dropped in a BUSY episode that EV:RX_BUSY closes within 0.7 s would be reported as 'chỉ tăng Đề (N µs)'. Probe probes/x1_starter_only_short_episode.js covers that case: an episode open at the send, closed before the toast, starter stays 1000, rx ERR:REFUSED|BUSY|getcfg then EV:RX_BUSY. It passes 3/3 on the current page and fails 3/3 on XD. The page is correct; only the test is missing. s31 has this case (part A) for the both-controls branch only.",
+   "suggested_fix": "Harness only: add to s31, for the start sequence (IGN on, starter and pump at 1000), the twin of part A. Set gate.used = 2560 + 11.52*500, call sendCmd('getcfg'), then call adjustDual(1) after 60 ms. Expect: starter unchanged, ERR:REFUSED|BUSY|getcfg followed by EV:RX_BUSY, no 'chỉ tăng Đề', and the busy text for the starter. Copy it from probes/x1_starter_only_short_episode.js."
+  }
+ ],
+ "suites": "Dashboard harness, complete run from a copy of the harness (ECU_REPO = repository at feb4640, ECU_BOOT_APP0 = core 3.3.11 boot_app0.bin, nice -n 10, 12:09:31-12:25:26 UTC, with a mutant runner in parallel): TOTAL 1008 pass, 0 fail in 37 scenarios, ALL PASS, exit 0 (985 / 37 before the round). node mask_fuzz.js: exit 0 (295,149 lines, 0 leaks, 0 differences). Extra runs: probes q1 5/0 and q4 1/0 (d44718f: 4/1 and 0/1); probe x1 3/3; s31 and s35 on the d44718f page 51/4 and 50/4; 19 mutant runs, 18 killed, XD survives. Firmware compile, host tests and server check were not run, per the lead's note (r3-web needs none, and no firmware or server file changed in this round)."
+}

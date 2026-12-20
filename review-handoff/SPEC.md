@@ -705,3 +705,47 @@ h. The final independent verification planned in c (round 6, the lead's measurem
    algorithm, the wording of README / assistant prompt / final report) was NOT run: the owner asked on 13/12 to stop
    spending on further rounds. Its orders exist (orders/order-v6-measure.md, orders/order-v6-text.md). The final
    report says which statements have only the lead's check.
+
+### A25 (20/12) - outcome of the independent verification of the last rounds; round 7 (comments and tests only)
+
+a. Verified independently at `feb4640` (reports `fix/review2/reverify-r6-fw-rpm.md`, `reverify-v6-lead-measure.md`,
+   `reverify-v6-text-a.md`, `reverify-v6-text-b.md`, `reverify-r3-web.md`): RPM rounds 5 and 6 are comment-only in
+   the header and additions-only in the tests, the pins can fail; the lead's measurement tool reproduces to the line
+   and the port of the original algorithm is faithful for the modelled case; dashboard round 3 holds (5 of 5). No
+   code defect was found. Wrong or too optimistic were statements in the header comment, the README, the assistant
+   prompt, the final report, addendum A24 and the pull-request description - see b.
+b. Corrected facts (they replace the corresponding sentences of A24 a, A24 e and of carry-forward section M):
+   1. Qualified engine under continuing noise: always cut by E07 or E06, but up to 1.86 s after the crossing
+      (185,792 runs; later than 1.5 s mainly when the noise starts during a rise of 100k..150k RPM/s), not "at most
+      about 1.5 s".
+   2. Established pair + pulse loss: "up to about 2 s late or absent" was the length of the measurement window. With
+      6..10 s: 20 % loss up to 3.7 s late; 30 % up to 6.2 s late, none within 6 s in 10 of 768; 40 % none within 6 s
+      in 238 of 768 (within 10 s: 18 of the 23 "none" runs of the 32-run cell cut 3.2..10.1 s late, 5 never).
+   3. Noise that ended before the loss: usually as pulse loss alone, but in rare runs several seconds late or
+      absent (40 % loss: worst 5.75 s, none within 6 s in 4 of 3,456) - random-phase noise can itself establish a
+      pair or stretch the reference.
+   4. Continuing noise, not qualified, 30 % share: of the 21 of 32 runs with no E06 within 2 s, 16 cut 2.4..8.1 s
+      late and 5 never (10 s window); at 50 % all 32 never.
+   5. State after an established pair at +50k RPM/s: persists in every run from about 22,500 RPM, at 20,000 RPM in
+      38 of 48 (lead: 6 of 8), at 17,000..17,400 RPM in 1 of 8; "17,400 RPM or more" was wrong.
+   6. Old versus new: the statement "worse than the original in one band only (limit 60k, +20k RPM/s)" was wrong.
+      Under a continuing sparse random-phase extra pulse while the engine is not qualified, the original algorithm
+      (in its most favourable case: starter off for more than 2 s) cut in many runs where the new module does not,
+      or much earlier: limits 40k..100k, accelerations 10k..30k RPM/s (and +50k at 80k..100k), from about 30 % of
+      the periods (20 % when pulse loss is added, or for latency) up to 100 %. The row "dense noise: new cuts, old
+      does not" was an artifact of the tool (noise pulses 4 % of the period fall below the 40 us minimum pulse width
+      above 60,000 RPM): with a realistic width both are blind (no cut in 15..16 of 16). Unchanged: at the original
+      default limit (160,000) the original can never trip; the new module is better under pulse loss, after a pair,
+      under bursts and at fast accelerations from a low idle. With the starter on or in its 2 s transition the
+      original is worse than in the modelled case.
+   7. Operator rule: when the noise starts together with the throttle opening, at +50k RPM/s the reading is not OK
+      only 0.7..1.5 s and `W07` 0.8..1.6 s before the crossing. The rule therefore is: with fuel on, if `SIG` is not
+      `OK` or `EV:W07` appears DURING AN ACCELERATION, close the throttle or stop at once; at steady speed do not
+      open the throttle and stop if it lasts longer than 1-2 s.
+c. Round 7 (`fix/orders/order-r7-fw-rpm.md`): header comment corrected to b, presentation of P18al / P18am, new rows
+   for b.1 (with a check: a qualified engine is cut within 2.5 s), b.2, b.3, b.7 and for dense noise with a fixed
+   pulse width. No functional change. Functional options (how STALE evaluations count for E07; a trip or a throttle
+   interlock while the reading is unverified) stay with the owner.
+d. Dashboard: one check added to scenario s31 (start sequence, BUSY episode open at the step and closed before the
+   message): passes on the page, fails on the mutant that reads the BUSY state when the message is shown.
+

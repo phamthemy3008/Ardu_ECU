@@ -335,3 +335,69 @@ M.8 Open decisions for the owner (final report, section 5; replaces L.6): (1) a 
    ppr-1 rule (A22 a); (3) the update path behind an authenticating proxy; (4) refusing energising commands while
    the stop-button pin is LOW; (5) version bump and merge; (6) where the dashboard harness and the server check
    should live if `review-handoff/` is removed; (7) flash headroom of the bench build.
+
+## N. State after the independent verification of 20/12 (newest: wins over M, L, K, J and B where they differ)
+
+N.1 What was verified on 20/12 (reports `reverify-r6-fw-rpm.md`, `reverify-v6-lead-measure.md`, `reverify-r3-web.md`,
+   `reverify-v6-text-a.md`, `reverify-v6-text-b.md`; structured results `notes/reverify-*.result.json`): RPM rounds 5
+   and 6 and the removal of R02 from the accepted table; the lead's measurement tool and the port of the original
+   algorithm; dashboard round 3; the README, the assistant prompt, the PR description, the final report, SPEC A24
+   and section M. Result: NO defect in the code of the firmware, the dashboard or the server. 35 findings in texts,
+   numbers and test presentation (10 medium, 25 low; some found by more than one verifier) and one missing dashboard
+   check. M.7 is therefore closed. Decision: SPEC A25.
+N.2 Correction of M.2, qualified engine: every qualified run is cut by E07 or E06, but up to 1.86 s after the
+   crossing, not "at most about 1.5 s" (185,792 runs; later than 1.5 s in 15 of 66,240 runs with the noise before
+   the rise, in 891 of 51,072 and 8,033 of 68,480 runs when the noise sets in during a rise of 100k..150k RPM/s).
+   Cause: the last VALID value lags below 85 % of the limit (the fast E07 rule is not armed), STALE evaluations do
+   not count for the 1.5 s run, and a sporadic VALID evaluation restarts it. "Cut before the crossing in 181 / 250 /
+   256 of 256" counts E07 or E06 (at 100 %: 254 E07, 2 E06).
+N.3 Correction of M.2, engine not qualified: "no E06 within 2 s" must keep its window. In a 10 s window: share 30 % -
+   of the 21 runs 16 are cut 2.4..8.1 s late and 5 not at all; 50 % - 32 not at all; 75 % - 8 later, 24 not; 100 % -
+   15 later, 6 not. Dense noise (three extra pulses per period) with a realistic pulse width (8 % of the period, or
+   a fixed 60 / 100 us): no E06 in 15..16 of 16 runs.
+N.4 Correction of M.1, after an established pair: the state survives a rise of +50k RPM/s in every run from about
+   22,500 RPM, at 20,000 RPM in 38 of 48 runs, at 17,500 RPM in 9 of 48, and not at 16,000 RPM or below ("17,400 RPM
+   or more" was wrong); +100k RPM/s from 35k..40k RPM stays in it in 58 of 96 runs - what ends it is the relative
+   step (more than about 25 % per 100 ms). Pair + random loss: "up to about 2 s late or absent" was the length of the
+   window: 30 % loss - the 8 runs are cut 2.8..4.3 s late; 40 % - of the 23 runs 18 are cut 3.2..10.1 s late, 5 not
+   within 10 s; on a wider grid (768 runs per level, 6 s window): 20 % - up to 3.7 s, none missing; 30 % - up to
+   6.2 s, later than 2 s in 145, none within 6 s in 10; 40 % - none within 6 s in 238. Without loss: at most 40 ms
+   (27..40 ms; 14 of 32 runs trip early at about half the limit); at most 91 ms on a grid of 2,112 runs.
+N.5 Correction of M.1, noise that ended before the loss: on the test grid "the same up to 30 % loss" is not exact
+   (366 ms against 177 ms for loss alone at 30 % loss with the rise 1 s after the noise). On a wider grid (3,456
+   runs per level, 6 s window) it is usually close to loss alone but not always: 40 % loss - 17 runs later than 1 s
+   (worst 5.75 s), no E06 within 6 s in 4; 30 % - worst 2.77 s; 20 % - worst 1.01 s. Loss alone on the same grid
+   (1,152 runs at 40 %): worst 691 ms, none missing. Mechanisms: one random-phase extra pulse per period can itself
+   establish a pair; an ambiguous noise value can leave a reference 1.8 x too high (the clean train then reads as
+   a halving); or no candidate at all for more than 2.5 s after the noise.
+N.6 Correction of M.3, comparison with the original algorithm. The port is faithful (nine deviations, none changes
+   a result). It models the most favourable case for the original: starter off for more than 2 s; with the starter
+   on, the original cuts in none of the cells tried. "ONE band" is wrong: under a continuing sparse random-phase
+   extra pulse while the engine is not qualified, the original cut in many runs where the new module does not, or
+   much earlier - limits 40k..100k, +10k..+30k RPM/s (and +50k RPM/s at limits 80k..100k), shares from about 30 %
+   (20 % with random pulse loss, or for the latency: 1704 ms against 290 ms) up to 100 % (at limit 100k with the
+   original 450 us filter: 30 % only; with a filter of 100 / 250 us also 50..100 %). "Dense continuing noise: the
+   new module cuts, the original does not" was an artifact of the lead's tool (a noise pulse 4 % of the period wide
+   falls below the 40 us minimum width above 60,000 RPM): with a realistic width both are blind. Still true: at the
+   original default limit the original can never trip; the new module is better under pulse loss, after a pair,
+   under noise bursts and at fast accelerations from a low idle.
+N.7 Correction of M.4, operator rule and remedies. When the noise starts together with the throttle opening, at
+   +50k RPM/s `SIG` other than `OK` precedes the crossing by only 0.7..1.5 s and `EV:W07` by 0.8..1.6 s (+20k RPM/s:
+   2.0..3.9 s and 2.1..4.0 s). Rule now in the README, the assistant prompt and the final report: with fuel on and
+   `SIG` other than `OK`, or `EV:W07` - while accelerating: throttle back or stop at once; at steady speed: do not
+   open the throttle, stop if it lasts longer than 1-2 s. A cost of remedy (1) of M.4 that M.4 does not state: the
+   W07 condition is also true with a correct but untrusted reading (after an ECU restart while the rotor spins; an
+   episode acquired above 25,000 RPM), so promoting it unchanged would stop the engine on such readings. Further
+   candidates named to the owner (no measurement of their cost yet): counting STALE evaluations for the 1.5 s of
+   E07 and not letting a single sporadic VALID evaluation restart it; refusing a pump increase while the RPM is
+   unverified.
+N.8 Other corrections: clean-signal E06 latency worst 44 ms (not "35..40 ms in every experiment"); the cost of the
+   ppr-1 near-doubling rule after a gap is 2 s only while the train at the new speed stays ambiguous - a clean
+   train is VALID 0.87..1.1 s after the last VALID at 15k RPM, about 1.3 s at 25k, about 2 s at 40k (the general
+   step check); the rare case of P18ai reads VALID at 2 x for about 0.2 s only, then not VALID with the E06 value
+   at 2 x; the ppr-2 statement "below half the limit: no E06" (B.4 a, J.1) holds at 0.30 x the limit only - at
+   0.35..0.49 x with dense bursts about 0.3 false E06 per minute (K, L and the README have it right); a regular
+   loss of every third pulse is never VALID and trips E06 only at 1.5 x the limit (P12i); keeping one of every
+   m >= 3 pulses reads 1/m with `SIG=OK`; a VALID reading lags the true speed during a fast rise (M.5) - now in the
+   README; the stop-button exception applies to any start of the ECU, not only to power-on; R02 was removed from
+   the accepted table (`feb4640`), so the note in M.5 is done.

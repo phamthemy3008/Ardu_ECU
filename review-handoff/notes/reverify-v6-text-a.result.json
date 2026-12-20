@@ -1,0 +1,115 @@
+{
+ "summary": "Independent text check v6-text-a at feb4640 (repository read-only, no git writes). Every factual claim of the README ppr-1 bullet, the NOISY note, the \"Giới hạn đã biết\" bullets, the test totals, the assistant prompt (0776669..feb4640) and the published PR description was traced to policy_tests rows (re-run at the tip: 49/0/1 and 102/0/13), the lead's raw estn outputs, the round-4/round-5 verification reports and firmware/dashboard code. Own experiments (exp/gapstep.cpp, the lead's estn.cpp rebuilt against the tip header) confirm E07 1.5..1.6 s after a pair starts on a qualified engine and measure where the post-pair state survives a +50k RPM/s rise. No text makes the protection look better than measured. Findings: one medium completeness problem in the PR (\"two cases\" where the RPM chain cannot cut fuel; README and final report list more), one medium consistency error (final report and SPEC A24 a say 17,400 RPM where the measurement and README/header support about 20,000), and several low imprecisions: the 2 s cost of a real doubling after a disturbance is overstated in README and prompt; \"38..40 ms\" is a range of worst values; \"E07 cut before the crossing\" includes E06; the boot-time button wording in the PR and final report; the INFO count, the qualification definition and the link-loss sentence in the PR; the prompt's narrower operator rule and an overstated NOISY sentence. The test-number tables are reproduced by the lead's clean-clone run at feb4640 (fast part finished during this check; mutate.sh still running). Full report: SCR/fix/review2/reverify-v6-text-a.md. About 65 tool calls used. Not checked: the round-4 experiments behind 960 / 720 / 5760 / 12,064 (taken from that verification report) and the CI/server feature bullets of the PR.",
+ "items": [
+  {
+   "id": "T1a",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "README ppr-1 bullet. CONFIRMED: idle E07 0/960 (627/601), 499/492 of 720, 122/114 of 180, 18/5760 (10 >100 ms), 61/12,064 (6 earlier); post-pair state rules (RpmV2.h 806, 864-867); escape from 12-15k (0/8 stay); E07 1.5 s after pair start on a qualified engine (my estn run 7.53-7.63 s for a 6.0 s pair start); pair+loss 0.27 s / 1.3 s none 1 / 2.0 s none 8 / none 23 (summary sec. 1); P18aj 21/7/3 and 19/6/3 (A23 b); loss alone 0.04/0.10/0.18/0.69 s over 96 runs (P18an); ended noise 0.37/0.69 s, 1.5 s once, none 2/192; continuing noise 0.4 s/1.3 s/21/32/20+5 (P18al: 100 % none 23, 3 after early E06); qualified 1476 ms, 16/1280 (P18am); rare 3/96 (P18ai); W07 condition (RpmV2.h 900-903). LOW imprecisions: (1) the 2 s cost of a real 1.8..2.2x step after a gap or noise is too general. With a clean train after the disturbance the step becomes VALID once it is plausible at 20k RPM/s against the reference age: gapstep gives 0.87-1.1 s after the last VALID at 15k, about 1.3 s at 25k, about 2 s at 40k. (2) 'không mất xung — 38..40 ms' is the range of three worst-case values; the real range is 27..40 ms, and 14/32 runs tripped early. (3) '181/250/256 E07 cut before the crossing' counts E07 or E06. (4) 'số đọc giữ như vậy' in the rare case: P18ai has about 2 VALID 2x rows per run, then no VALID. All are pessimistic or neutral; none is unsafe."
+  },
+  {
+   "id": "T1b",
+   "verdict": "FIXED",
+   "reasoning": "NOISY = LOST_NOISY without ambiguity (RpmV2.h 240-246), RPM 0 (825-837); the E06 value is 0 only without a candidate (853-860), so 'có thể không có giá trị nào để xét E06' is right (trace sec. 7: NOISY with value 20,531; sec. 8: NOISY with 0)."
+  },
+  {
+   "id": "T1c",
+   "verdict": "FIXED",
+   "reasoning": "RPM bullet matches P18al (30 %: no E06 in 21/32) and the round-4 report (E07 about 2.0 s after the last pulse); the 'untrusted after a high-speed acquisition' sentence matches TRUST_MAX 25k. Stop button matches supButtonLow (reads at 0/60/99/177 us), the cut on 2 consecutive LOW samples 50 ms apart with fuel or igniter on, LOW-at-boot ignored (supBtnLow=-1, initButtonState), and the release-bounce second report (reverify-r5-fw-main new defect 1: loop stalled, supervisor cut, nothing re-energised). 'Dừng' matches allOffReport without purge for alloff/stop/off/shutdown."
+  },
+  {
+   "id": "T1d",
+   "verdict": "FIXED",
+   "reasoning": "All numbers in both tables match the logs: 49/0/1 and 102/0/13 (my run at the tip); 118/118 in both builds, 1,229,200 / 1,282,416 B, 1008/37 and 187 mutants (final_suites at 1ef4325, verify_r6rpm); 467/0 with 1 skip (server5_check, --slow); 115/118 with SIM_UART_ALL. The header 'results at the current commit (clean clone)' was ahead of the evidence when committed. The lead's clean-clone run at feb4640 (tip2_suites.out) finished its fast part during this check and reproduces every number: 1008/0/37, 467/0, 30, 49/0/1, 102/0/13, 118/118 x2, both image sizes. mutate.sh was still running; the README quotes only the count, 187, which is unchanged in mutate.sh."
+  },
+  {
+   "id": "T2",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "(i) Only two neutral comment lines and prompt text changed; no route, header, limit, handler or constant. (iii) check.sh only adds checks (memory-alive, health probe after the floods, 19 has/hasnt) and makes two has-strings stricter; nothing was removed, and every new check fails if its sentence changes. Server check not run, per the order; the lead's log shows 467/0. (ii) Confirmed against code: ack (2537 / sendAck), E06 at ppr 2 (pairV / osPair_ 877-883, occV 787/860), E07 wording, button at any boot, asked-restart banner (ASKED_REBOOT_RST, 'Nguyên nhân: khởi động lại theo yêu cầu'), 7 s boot banner, W07, AMBIG 0.4..0.625 and 1.6..2.5 at 20k RPM/s (806-808), established pair (793), 0.8 s (PAIR_FACT_MS), 'up to about 2 s or never', AMBIG > 1.5 s -> E07 (891-893), OTA second click and RST=SW, typed second submit within 5 s (index.html 1704-1708), ppr 2 half speed. LOW: 'luôn bị coi là xung thừa ... chỉ được tin khi tham chiếu cũ hết hạn (khoảng 2 s)' is too general (gapstep); the NOISY 'tức là không có bảo vệ quá tốc nào' is stated as certain; the operator rule 'W07 mà SIG khác OK' is narrower than the README's 'SIG khác OK hoặc W07'; the 'bất kể nhanh hay chậm' wording omits the 2 s reference age."
+  },
+  {
+   "id": "T3",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "The header, README, prompt, PR and final report give the same numbers for pair+loss, continuing noise, the qualified engine, loss alone, ended noise and E07 1.5 s. Differences: (1) the start speed from which the post-pair state survives +50k RPM/s. The header says 20,000 or more, the README about 20,000, the final report (B) and SPEC A24 a 17,400. Measured staying runs: 17,000 1/8, 17,400 1/8, 18-19k 3/8, 20k 6/8, 25k 8/8 (lead data 20k 6/8, 25k 8/8). So the README is right, 17,400 is wrong, and the header's 'from 20,000 or more' is slightly too sharp (2/8 escape at 20k). (2) '38..40 ms without loss' in header, README and report is really 27..40 ms with 14/32 early trips. (3) Button LOW at start: README and prompt say any boot (correct, per supBtnLow=-1 and initButtonState at every start); the PR and final report say 'từ lúc cấp nguồn'."
+  },
+  {
+   "id": "T7",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "CONFIRMED: compile sizes and warnings, EGT 30, RPM 49+102, sim 118 x2, mutate 187/174/0/13 at 1ef4325, 1008/37, 467/0/1 skip with --slow, 'last complete clean-clone run at 1ef4325', 21/32 and 32/32, 8/32 at 30 %, about 40 ms on a clean signal, E07 at most about 1.5 s, the operator rule, that the order files exist, the bench image at 97 %. The list of lead-only parts is complete (cc260c8, the three prompt commits, bcb1068/527dabb, README 8489f45, the old-firmware port; eab9704 has an independent report). MEDIUM: 'Hai trường hợp nó không tự cắt được nhiên liệu' leaves out documented cases: a dominant tone (P11, amplitude 1.5: no E06 through 160k), 2-of-3 and 1-of-3 pulse loss (P12i: E06 at 1.5x the limit), and a restart at high speed (never trusted, no E07). LOW: 'LOW ngay từ lúc cấp nguồn' should say any boot; '14 dòng INFO ghi giới hạn đã biết' is 13 known-limit rows plus P18i; the qualification definition omits 'trusted' (acquired at <= 25k); link loss cuts fuel only with LINK=ARMED."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "pull-request description (SCR/pr44_body_final.md, section 'Giới hạn đã biết')",
+   "lines": "bullet 'Đo RPM — bảo vệ quá tốc khi tín hiệu xấu'",
+   "title": "PR presents two cases as the ones where the RPM chain cannot cut fuel; README and final report list more",
+   "evidence": "PR: 'Hai trường hợp nó không tự cắt được nhiên liệu: (1) ... (2) ...'. PROJECT_CURRENT/README.md 'Giới hạn đã biết' (RPM bullet) and review-handoff/BAO_CAO_CUOI.md section 4 (D) also list: noise that dominates the pickup signal (policy_tests P11: tone amplitude 1.5, no E06 on a ramp through 160k), a train losing 2 of 3 pulses reads 1/3, every 3rd pulse lost reads 2/3 (P12i: E06 at 1.5x the limit), and after an ECU restart at high speed the reading is never trusted, so there is no E07 and pulse loss near the limit is not cut.",
+   "suggested_fix": "'Hai trường hợp chính ... (danh sách đầy đủ — gồm nhiễu lấn át tín hiệu, chuỗi mất 1 trong 3 / 2 trong 3 xung, ECU khởi động lại lúc đang quay nhanh — ở README mục Giới hạn đã biết)'."
+  },
+  {
+   "severity": "medium",
+   "file": "review-handoff/BAO_CAO_CUOI.md (and SPEC addendum A24 a)",
+   "lines": "section 4 (B), line 209",
+   "title": "Final report gives 17,400 RPM as the start speed above which the post-pair state survives +50k RPM/s; measurement and README/header support about 20,000",
+   "evidence": "Report: '50.000 RPM/s từ 12.000–15.000 RPM thì thoát, từ khoảng 17.400 RPM trở lên thì không'. Lead's raw data (lead_noise/pairq_q1.0_early.txt, p 0.00): 12k 0/8, 15k 0/8, 20k 6/8, 25k 8/8 runs stay (early E06 at half the limit). Own run (work/reverify-v6-text-a/exp/pair_threshold.out, estn, limit 80k): 16k 0/8, 17k 1/8, 17.4k 1/8, 18k 3/8, 19k 3/8, 20k 6/8. README says 'từ khoảng 20 000 RPM trở lên', the header 'from 20,000 RPM or more'.",
+   "suggested_fix": "'... từ 12.000–16.000 RPM thì thoát; từ 17.000 đến 20.000 RPM tùy pha (1–6 trên 8 lần còn ở trong trạng thái đó); từ 25.000 RPM trở lên thì không'. Use the same wording in SPEC A24 a; in the header write 'from about 20,000 RPM'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/README.md; server.js (assistant prompt)",
+   "lines": "README ppr-1 first sub-bullet 'Cái giá của quy tắc đó'; prompt RNOISE line 'Với ppr 1, giá trị ứng viên khoảng gấp đôi ...'",
+   "title": "The 2 s cost of a real 1.8..2.2x step after a gap or noise is stated too generally",
+   "evidence": "work/reverify-v6-text-a/exp/gapstep.cpp (tip header): a clean 2x train after a gap, random-phase noise or 30 % loss becomes VALID at 2x 0.10-0.90 s after the disturbance at 15k (about 0.87-1.1 s after the last VALID), 1.1-1.4 s at 25k, about 2 s at 40k. The reason is the 1.6..2.5x / 20k RPM/s plausibility check on a measured value (RpmV2.h 807); the near-doubling rule acts only on candidates without a measurement (783-792). The 2 s holds when the train at the new speed stays ambiguous (round-4 report, gap.cpp).",
+   "suggested_fix": "'... không được tin ngay: số đọc không hợp lệ cho tới khi bước tăng hợp lý ở 20 000 RPM/s so với tuổi của tham chiếu (khoảng 0,7 s ở 15 000 RPM, tới 2 s ở 40 000 RPM trở lên), hoặc tới khi tham chiếu hết hạn (2 s) nếu chuỗi xung ở tốc độ mới vẫn còn nhiễu'. Apply the same wording in the prompt."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/README.md; PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h; review-handoff/BAO_CAO_CUOI.md",
+   "lines": "README 'Sau một cặp xung đã xác lập' ('không mất xung — 38..40 ms'); RpmV2.h header line 47; report section 4 (B)",
+   "title": "'Without loss 38..40 ms' is the range of three worst values, not the latency range",
+   "evidence": "lead_noise/pairq_q1.0_early.txt p 0.00: the 18 runs without an early trip have latencies 27..40 ms; 14 of 32 runs tripped at about half the limit before the crossing (cleared by the tool). 38/39/40 are the worst values of the q = 2/3/1 s cells (summary sec. 3).",
+   "suggested_fix": "'không mất xung — E06 sau tối đa 40 ms (14 / 32 lần đã cắt sớm ở khoảng nửa giới hạn)'; in the header: 'without loss at most 40 ms'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/README.md; review-handoff/BAO_CAO_CUOI.md",
+   "lines": "README '... đa số lần E07 cắt trước khi vượt (181 / 250 / 256 ...)'; report section 4 (A)",
+   "title": "Cuts before the crossing are attributed to E07 but include E06",
+   "evidence": "P18am counts 'before the crossing' for any cut; at 100 %: by E07 254, by E06 2, before the crossing 256.",
+   "suggested_fix": "'đa số lần E07 (đôi khi E06) cắt trước khi vượt'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/README.md",
+   "lines": "ppr-1 sub-bullet 'Hiếm (3 / 96 lần chạy ...)'",
+   "title": "'số đọc giữ như vậy' overstates how long the wrong 2x VALID reading lasts",
+   "evidence": "P18ai: 3 runs with VALID > 1.25x the true speed in 6 rows (about 0.2 s per run); the 'lock' counter (policy_tests.cpp 2244-2262) counts runs without a VALID row in the last 1.5 s, so after the short VALID 2x the reading is not VALID (2x kept as the reference and E06 value).",
+   "suggested_fix": "'... được đọc là hợp lệ ở gấp đôi tốc độ thật trong khoảng 0,2 s, sau đó số đọc không hợp lệ và E06 vẫn xét trên giá trị gấp đôi (E06 ở khoảng nửa giới hạn ...)'."
+  },
+  {
+   "severity": "low",
+   "file": "pull-request description (SCR/pr44_body_final.md); review-handoff/BAO_CAO_CUOI.md",
+   "lines": "PR 'Nút dừng' bullet; report lines 155, 265, decision 4",
+   "title": "Button LOW at start is described as 'from power-on' only",
+   "evidence": "ECU_ManualV1.ino: supBtnLow starts at -1 and initButtonState() runs at every start, so this holds after any restart. README item 5 and the prompt (check.sh has-string) say 'bật nguồn hoặc bất kỳ lần khởi động lại nào'.",
+   "suggested_fix": "'nếu chân nút ở mức LOW ngay từ lúc ECU khởi động (cấp nguồn hoặc khởi động lại) ...'."
+  },
+  {
+   "severity": "low",
+   "file": "pull-request description (SCR/pr44_body_final.md)",
+   "lines": "Kiểm tra table row tests/host/run.sh; RPM bullet '(chưa có 2 s RPM hợp lệ từ 30.000 trở lên)'; 'Mất liên kết với trình duyệt ... là cắt nhiên liệu'",
+   "title": "PR: INFO-row count, qualification definition and link-loss sentence are imprecise",
+   "evidence": "14 INFO rows, of which 13 are '[known limit]' (P18i records E06 times of random cases). Qualification needs a valid AND trusted reading ≥ 30,000 for 2 s (RpmV2.h 886; trusted = acquired at ≤ 25,000). E04 only with LINK=ARMED (ECU_ManualV1.ino 258-285; README item 6).",
+   "suggested_fix": "'14 dòng INFO (13 ghi giới hạn đã biết)'; '(chưa có 2 s RPM hợp lệ và đáng tin từ 30.000 trở lên)'; 'Khi dashboard đang kết nối (LINK=ARMED), mất liên kết quá linktimeout (mặc định 3 s) lúc có nhiên liệu là cắt nhiên liệu'."
+  },
+  {
+   "severity": "low",
+   "file": "server.js (assistant prompt)",
+   "lines": "EV:W07 line and RNOISE NOISY sentence",
+   "title": "Prompt operator rule narrower than the README; NOISY 'no over-speed protection active' stated as certain",
+   "evidence": "The prompt says 'Khi có W07 mà SIG khác OK ... dừng nếu kéo dài', the README says 'SIG khác OK hoặc có EV:W07'. NOISY can carry an E06 value (RpmV2.h 853-860; lead summary trace sec. 7 at 7.2 s: NOISY with e06v 20531), yet the prompt says 'tức là không có bảo vệ quá tốc nào đang hoạt động'.",
+   "suggested_fix": "Change to 'Khi có nhiên liệu mà SIG khác OK hoặc có W07 ...' and '... thì có thể không có bảo vệ quá tốc nào đang hoạt động'."
+  }
+ ],
+ "suites": "Run by me at feb4640: tests/host/rpm/run.sh gave rpm_tests 49 PASS / 0 FAIL / 1 INFO and policy_tests 102 PASS / 0 FAIL / 13 INFO, all RPM host tests passed (work/reverify-v6-text-a/rpm_run.out). Own experiments built against the tip RpmV2.h: exp/gapstep.cpp (gapstep.out), the lead's estn.cpp on the qualified-pair E07 timing, and the post-pair threshold (pair_threshold.out). As the order says, I did not run the dashboard harness, the server check, mutate.sh or an arduino-cli compile. Quoted logs: the lead's clean-clone run at feb4640 (SCR/tip2_suites.out) finished its fast part during this check with harness 1008 pass / 0 fail in 37 scenarios, server 467/0 (1 IPv6 skip), host tests 3 suites passed (EGT 30, 49/0/1, 102/0/13, sim 118/118 in both builds), and compile 1,229,200 / 1,282,416 B with exit 0. Its mutate.sh was still running. Earlier logs: final_suites.out at 1ef4325 (mutate 187 / 174 / 0 / 13) and server5_check.out (467/0)."
+}

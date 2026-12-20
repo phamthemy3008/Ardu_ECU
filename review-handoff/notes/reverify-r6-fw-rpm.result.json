@@ -1,0 +1,86 @@
+{
+ "summary": "I verified the RPM rounds 5 and 6 and the R02 change at the tip feb4640, with the repository read-only. Both rounds changed only comments in the firmware header and only added tests. The RpmV2.h code is the same at 85a7fe9, bcb1068, 527dabb and feb4640, and the tip header is byte-identical to 527dabb. I showed this two ways: the comment-free clang token stream has the same md5 (cae8766a…), and the test object files built against each header are byte-identical. A negative control with one constant changed differs in exactly that token.\n\nEvery row that existed before keeps the same text, status and detail; the rounds only add rows (107, then 111, then 115 rows).\n\nThe pins work:\n- P18ah fails on B06 and on my own mutant VV2.\n- P18ao fails on VV5 and VV6.\n- All 10 mutants of the targeted run, my 9 and B06, are killed by the suite.\n- R02 still applies and is killed by P18m, so removing it from the accepted list is right.\n\nThe new rows print exactly the numbers that the header, the README and the notes quote.\n\nOn wider grids three statements in the new comment text (and repeated in the README and the final report) are too optimistic:\n1. **Qualified engine:** fuel is always cut, but up to 1.86 s after the crossing (185,792 runs), not \"at most about 1.5 s\".\n2. **After an established pair with pulse loss:** E06 is several seconds late or absent, not \"up to about 2 s\". The 2 s is only the length of the measurement window; with 6 s, E06 comes up to 6.2 s late.\n3. **Noise that ended before the loss:** it does not always behave like pulse loss alone. At 40 % loss E06 was up to 5.75 s late, and absent within 6 s in 4 of 3,456 runs. Random-phase noise can itself establish a pair.\n\nSome smaller imprecisions are on the safe side:\n- the examples for the state after a pair (the 20,000 RPM boundary, \"a faster rise ends it\", \"VALID again above 2.5 x\");\n- the incomplete list of evaluations with E06 value 0;\n- two presentation points in P18al and P18am.\n\nReport: SCR/fix/review2/reverify-r6-fw-rpm.md. Experiments: SCR/fix/review2/work/reverify-r6-fw-rpm/.",
+ "items": [
+  {
+   "id": "V6-0",
+   "verdict": "FIXED",
+   "reasoning": "(a) The round-5 header change touches comments only. Comment-free clang raw-token stream: md5 cae8766a… for both 85a7fe9 and bcb1068. Object files of rpm_tests and policy_tests built against each header: byte-identical.\n(b) The round-5 policy_tests change only adds rows: groups doubledLead (P18ah, P18ai) and ppr1Limits (P18aj, P18ak), plus a longer group table. I ran the old and new binaries. All 107 rows of 85a7fe9 appear in bcb1068 (111 rows) with identical id, status, name and detail. The order named no change to an existing row.\n(c) My own mutants of the code that P18ah guards (MUTATE_ALL=1, so every failing row is listed):\n- VV2 (the doubled train slows the reference aging): P18ah fails.\n- VV4 (up-step band capped at 1.95 x): P18ah fails, together with P04g, P18m and P18m2.\n- VV1 (the reference lives 1.5 s longer): P18ah does not fail; P15d, P18u and P18z do. After 2+ s the clean 2.144 x train becomes a plausible step and is VALID at the true speed.\n- VV3 (an expired reference is not taken over): P18ah does not fail; P03a, P03c, P12b, P12c2, P12c3, P13d, P18k and P18g do.\nThe INFO rows P18ai, P18aj and P18ak measure what their text says, and their numbers match the README (3/96; 21/7/3; E07 122/180).\n(d) The four lines removed from mutate.sh are the ACCEPTED entry of B06. B06 is killed by P18ah alone, so the removal is right."
+  },
+  {
+   "id": "V6-1",
+   "verdict": "FIXED",
+   "reasoning": "I used two methods of my own; neither is the lead's comment-stripping script nor the engineer's checksum.\n1. Clang raw-token dump parsed without comments or whitespace: md5 cae8766a17879d139cc35a9e9e561db5, 8,909 code tokens, for 85a7fe9, bcb1068, 527dabb and feb4640. The negative control (PAIR_FACT_MS 801) differs only in that token.\n2. Object code: rpm_tests.o and policy_tests.o are byte-identical across the three headers. The header has no __LINE__ or assert, so line shifts cannot change them.\nThe tip header is cmp-identical to the 527dabb one (md5 d969de6f…)."
+  },
+  {
+   "id": "V6-2",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "(a) The traced mechanism is right. pairHyp_ stays 2 because the occurrence span is ≥ 800 ms. refV_ is 2 x and is renewed by every ambiguous evaluation. The single train reads as 0.4..0.625 x refV_, which is the SH_STEP halving with mul 2. So the condition 'each value 0.8..1.25 x the one before' is correct.\nThree examples need correcting (own grid, 2,112 runs; all on the fail-safe side):\n- At +50k RPM/s the state holds from 22.5k RPM in every run, but at 20k only in 38/48 runs.\n- 'A faster rise ends it' is not general: at +100k RPM/s from 35k..40k it stays in 58/96 runs.\n- 'VALID again at the latest above 2.5 x kept': the first VALID came up to 6.4 x the kept reference (8.3 x true), because of the up-step check and acquisition during the rise.\nE06 in the held runs trips at 0.50..0.56 x L, and E06 is never more than 91 ms late without loss.\n(b) Pair + loss numbers reproduced exactly: 20 % 1256 ms, none 1; 30 % 2045 ms, none 8; 40 % none 23; no loss worst 40 ms. 'up to about 2 s late or absent' is an artifact of the 2 s window: with 6 s, E06 is up to 6.2 s late.\n(c) The list of evaluations with E06 value 0 omits the storm case and the ppr-1 first occurrence of a contradicting pair. The P18al numbers in the comment match.\n(d) A qualified engine is always cut, but up to 1.86 s after the crossing (185,792 runs; > 1.5 s in up to 12 % of runs when the noise starts during a 100k..150k RPM/s rise). Mechanism:\n- the last VALID lags the truth during the fast rise and stays below 85 % of the limit;\n- the STALE evaluations after it do not count for the 1.5 s loss run;\n- the trip comes at the first evaluation after 1.5 s;\n- a sporadic VALID evaluation restarts the run.\n(e) The wording is neutral.\nAlso, the sentence about noise that ended is too optimistic: at 40 % loss E06 was up to 5.75 s late and absent in 4 of 3,456 runs."
+  },
+  {
+   "id": "V6-3",
+   "verdict": "FIXED",
+   "reasoning": "(a) The diff only adds rows; all 111 bcb1068 rows are unchanged in my runs.\n(b) Own mutants against P18ao:\n- VV5 (VALID at 2 x): P18ao fails.\n- VV6 (E06 value 0 in the state): P18ao fails.\n- VV7 (persistence removed), VV8 (kept reference = pair value) and VV9 (state ends at once): P18ao passes, which its text allows; other rows kill them.\nNo mutant survives the suite.\n(c) P18al, P18am, P18an and P18ao print exactly the numbers that the header, the README and the notes quote. One README imprecision: the 181/250/256 'cut before the crossing' counts include E06 cuts (2 at 100 %).\n(d) The generators match their texts: share, phase range and width, noise continuing to the end, the crossing time, clearing of an early E06, qualification at about 3.3 s. Two low presentation points:\n- P18al says 'not qualified', but at 10 % share the engine qualifies during the run (E07 in 16 runs).\n- P18al prints 'worst -1000 ms' when no run has an E06.\nP18am's E07 description also omits that STALE evaluations do not count.\n(e) Run time with 2 threads: bcb1068 21.9 s wall / 41.5 s user against 527dabb 25.3 s wall / 46.2 s user, so +3.4 s wall."
+  },
+  {
+   "id": "V6-6",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "- 'Loss alone: E06 at most about 0.7 s late at 40 %, never missing' holds on a wider grid: 1,152 runs, limits 60k..152k, 6 s window, worst 691 ms, none missing.\n- 'E06 blind under continuing noise when not qualified' agrees with my P18al run.\n- 'Qualified: cut at the latest about 1.5 s after the crossing' is too optimistic: worst 1.86 s.\n- 'After an established pair + loss: up to about 2 s late or absent' is a window artifact. Up to 3.7 s at 20 % loss and 6.2 s at 30 %; none within 6 s in 10/768 runs at 30 % and 238/768 at 40 %.\n- The README and final-report claim that random noise which ended 'leaves almost nothing behind' fails in rare runs: up to 5.75 s late, none in 4/3,456 at 40 % loss."
+  },
+  {
+   "id": "V6-7",
+   "verdict": "FIXED",
+   "reasoning": "git diff 527dabb feb4640 -- tests/host/rpm/ removes only the 3 lines of the R02 entry in ACCEPTED; the mutant definition stays. Command run: MUTATE_ALL=1 nice -n 10 mutate.sh R02 (192 s). The edit still applies (not INVALID), and R02 is KILLED by P18m only; exit 0. There is no reason to keep it: the ACCEPTED table only relabels survivors, its justification ('reads the same value') is contradicted by P18m, and P18m uses fixed seeds with an empty TIMING set."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "83-84 (also PROJECT_CURRENT/README.md 454; review-handoff/BAO_CAO_CUOI.md 15-16, 183-185)",
+   "title": "The claim 'qualified engine: fuel cut by E07 or E06 at most about 1.5 s after the crossing' is too optimistic: up to 1.86 s measured",
+   "evidence": "Own grids, all runs qualified and all cut:\n- noise before the rise (as in P18am): 66,240 runs, worst 1653 ms;\n- noise starting during the rise at 0.6..0.95 x L: 51,072 + 68,480 runs, worst 1862 ms. More than 1.5 s in 8,033 of 68,480 runs at 100k..150k RPM/s.\nReproducer: qtrace2_feb4640 60000 31000 0.25 150000 0.10 0.08 21 0.8.\n- The last VALID reads 32,393 at -66 ms while the truth is 50,063 (window lag), below 0.85 L, so the fast E07 rule is not armed.\n- Two STALE evaluations follow; they are not counted by the E07 loss run.\n- A sporadic VALID at +1734 ms restarts the loss run.\n- E07 comes at +1862 ms.",
+   "suggested_fix": "State 'at most about 1.9 s (worst 1.86 s; mainly with 100k..150k RPM/s rises)' in the comment, the README and the report. Functional option for the lead: count STALE evaluations with continuing edges for the E07 loss run, or do not restart the run on a VALID below 85 % of the limit while the rise continues."
+  },
+  {
+   "severity": "medium",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "47-49 (also PROJECT_CURRENT/README.md 444-447; review-handoff/BAO_CAO_CUOI.md 219-225)",
+   "title": "The claim that noise which ended before the loss gives 'about the latencies of pulse loss alone' fails on a wider grid",
+   "evidence": "lat.cpp grid: limits 60k/100k/152k, idle 0.15..0.30 x L, noise modes 1..3, rise 0/0.1/1 s after the noise, 32 offsets, 6 s window, 3,456 runs per level.\n- 40 % loss: worst 5749 ms, more than 1 s late in 17 runs, none within 6 s in 4.\n- 30 % loss: 2766 ms.\n- Loss alone on the same grid: worst 691 ms.\nTraces:\n(i) One extra pulse per period at a random phase establishes a pair (the neighbour sums equal one period whatever the phase; span 801..1002 ms). Then E06 is 5.75 s late.\n(ii) A noise value extended the step reference to 1.8 x. The clean train then reads as a halving with no pair, the anchor expires, and 40 % loss leaves only the 8-loss-free-period acquisition. E06 is 5.34 s late, although the rise started 1 s after the noise ended.",
+   "suggested_fix": "Reword: 'usually about the latencies of pulse loss alone; in rare runs (about 0.5 % at 40 % loss) several seconds late or absent; random-phase noise can establish a pair itself'. Correct the README and the report sentence 'Nhiễu ngẫu nhiên đã kết thúc gần như không để lại gì'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "45-47 (also PROJECT_CURRENT/README.md 437)",
+   "title": "'E06 up to about 2 s late or absent' after an established pair with loss: the 2 s is only the measurement window",
+   "evidence": "6 s window, 768 runs per level (limits 60k..152k, idle 0.15..0.30 x L, rise 1 or 3 s after the pair):\n- 20 % loss: up to 2.9 / 3.7 s late, never absent;\n- 30 %: up to 6.2 s, more than 2 s in 145 runs, none in 10;\n- 40 %: none in 238.\nThe one 20 % run that the 2 s window counts as 'none' has its E06 2.17 s after the crossing. 'Without loss 38..40 ms' is only the worst case: the range is 0..40 ms, and 14 of 32 runs trip early at about half the limit.",
+   "suggested_fix": "'E06 several seconds late (measured up to 6 s) or absent'; 'without loss at most 40 ms (or an early trip at about half the limit)'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "41-43 (also PROJECT_CURRENT/README.md 433-436)",
+   "title": "Examples for the state after an established pair are imprecise (all on the fail-safe side)",
+   "evidence": "pairstate grid, 2,112 runs:\n- At +50k RPM/s the state holds from 22.5k RPM in every run, but at 20k only in 38 of 48.\n- +100k RPM/s from 35k/37.5k/40k stays in the state in 10/17/31 of 32 runs, so 'a faster rise ends it' is not general.\n- The first VALID after the state ended came at up to 6.4 x the kept reference (truth 8.3 x). Cause: the up-step check against the extended reference and train (b) not self-consistent during the fast rise (ptrace).\n- E06 is never more than 91 ms late without loss.",
+   "suggested_fix": "'from about 22,000 RPM'; 'a rise of more than about 25 % per 100 ms ends it'; 'the pair rule releases above 2.5 x the kept reference; VALID can come later while the E06 value follows the measurement'."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "77-79",
+   "title": "The 'Limit:' paragraph's list of evaluations with E06 value 0 is incomplete",
+   "evidence": "evaluate() lines 853-860: e06v_ stays 0 in three more cases.\n- In a stormed evaluation (more than 60,000 edges/s), even with a self-consistent train.\n- At ppr 1, in the first occurrence of a pair that contradicts a VALID reference: cand is replaced by the single train, which is 0 because at ppr 1 the pair is only considered when no train is self-consistent.\n- When the only self-consistent train is above PLAUSIBLE_MAX_RPM.\nFreshness (newest pulse at most 3 periods old) is also part of 'self-consistent'.",
+   "suggested_fix": "Add the storm case and the ppr-1 first occurrence (one evaluation) to the list."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/policy_tests.cpp",
+   "lines": "2400-2402, 2422 (also PROJECT_CURRENT/README.md 455)",
+   "title": "Presentation of P18al / P18am: 'not qualified' with E07 in 16 runs, 'worst -1000 ms', E07 rule text omits STALE",
+   "evidence": "- P18al at 10 % share reports E07 16 of 32, so the engine qualifies during the run, but the text says 'not qualified'.\n- At 50 % share, where no run has an E06 after the crossing, the -1 sentinel is printed as 'worst -1000 ms'.\n- P18am's text says 'E07 after 1.5 s without a VALID evaluation', but STALE evaluations do not count for the loss run, and the trip comes at the next evaluation after more than 1.5 s (traces: 1.6..1.9 s after the last VALID).\n- The README's 'E07 cắt trước khi vượt (181/250/256)' counts E06 cuts too (the row shows 2 E06 cuts at 100 %).",
+   "suggested_fix": "Print 'n/a' when there is no E06; say 'not qualified at the start'; describe the E07 loss rule precisely; in the README say 'E07 or E06'."
+  }
+ ],
+ "suites": "- **tests/host/run.sh at feb4640** (taskset 2 CPUs, nice 10, TMPDIR in the work directory): exit 0, 2 min 20 s. Result: \"Host tests: 3 suite(s) passed (egt rpm sim), 0 failed\".\n- **RPM part** (equivalent to tests/host/rpm/run.sh): C01 PASS, C01b INFO; rpm_tests 49 PASS / 0 FAIL / 1 INFO; policy_tests 102 PASS / 0 FAIL / 13 INFO; \"ALL RPM HOST TESTS PASSED\".\n- **sim:** 118/118 scenarios in both builds. **egt:** PASS.\n- **Old policy_tests versions:** 85a7fe9 100/0/7, bcb1068 101/0/10, 527dabb 102/0/13.\n- **mutate.sh R02** (repository script, MUTATE_ALL=1): KILLED by P18m, exit 0, 192 s.\n- **Own mutants in a scratch copy of mutate.sh:** VV1..VV9 plus B06, 10 killed / 0 survived / 0 invalid, exit 0.\n\nNot run, as the order says: arduino-cli compile, the complete mutate.sh, the dashboard harness, the server check."
+}
