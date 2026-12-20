@@ -24,7 +24,7 @@ bash review-handoff/tools/restore_workdir.sh "$W"
 
 Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`, `g++`, Node.js 22 và Playwright (Chromium).
 
-### Kiểm tra mốc xuất phát (code tại `bcb1068`)
+### Kiểm tra mốc xuất phát (đỉnh nhánh sau các commit của 20/12/2026; code tại `e8e619d`)
 
 | Lệnh | Kết quả đúng |
 |---|---|
@@ -53,14 +53,15 @@ Mỗi bước là một lần chạy script điều phối với tham số lấy
 | 7 | `DOCS` | `tools/wf_docs.js` | các `README.md`, CHANGELOG, `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md` | code đã chốt | xử lý `mismatches` của người kiểm tra |
 | 8 | — | — | — | 7 | chạy lại toàn bộ bốn bộ kiểm tra ở mục 1, viết báo cáo cuối, cập nhật mô tả PR |
 
-**Tình trạng tại `bcb1068` (13/12/2026): cả 8 bước đã xong.** Bước 1-5 đã commit, kèm các vòng sửa bổ sung cho
+**Tình trạng (cập nhật 20/12/2026): cả 8 bước đã xong.** Bước 1-5 đã commit, kèm các vòng sửa bổ sung cho
 firmware, dashboard và server (phiếu `orders/order-r2-fw-rpm.md`, `order-r2-fw-main.md`, `order-r3-fw-main.md`,
 `order-r4-lead.md`, `order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`,
 `order-r4-fw-rpm.md`, `order-r3-web.md`, `order-r5-fw-rpm.md`; các vòng này không có khóa trong `args.json` — tham
 số khởi chạy có dạng như các khóa `X*` / `VERIFY_*`, với `stages` trỏ tới phiếu tương ứng). Bước 6: mọi phần đã
-kiểm chứng; chỉ có lượt kiểm tra của lead (không có người kiểm chứng riêng): dashboard vòng 3 (`cc260c8`), hai bản
-chỉnh prompt server (`9764ee5`, `918bbd8`), module RPM vòng 5 (`bcb1068`, chỉ test + chú thích) và hai đoạn số đo
-lead thêm vào README (`1ef4325`, `cb51cf5`). Bước 7 xong (`54583d1`). Bước 8 xong (kết quả: `README.md` cùng thư
+kiểm chứng, kể cả các phần trước đó chỉ có lượt kiểm tra của lead (dashboard vòng 3, các bản chỉnh prompt server,
+module RPM vòng 5 và 6, các đoạn số đo trong README, công cụ đo của lead và bản chuyển thuật toán RPM cũ) - kiểm chứng
+ngày 20/12 với các phiếu `orders/order-v6-*.md` và `order-r3-web.md`; các bản sửa sau đó (module RPM vòng 7 và 8, câu chữ):
+vòng 7 đã kiểm chứng độc lập (`review2/reverify-v7-rpm.md`); vòng 8 và câu chữ: chỉ có lượt kiểm tra của lead. Bước 7 xong (`54583d1`). Bước 8 xong (kết quả: `README.md` cùng thư
 mục). Việc còn lại là của chủ repo: checklist chạy thử trên bàn, các quyết định mở, tăng version và merge.
 
 Sau MỖI lần chạy script:

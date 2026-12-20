@@ -3,7 +3,46 @@
 Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` và danh sách sửa đã chốt, để
 không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; trước khi merge vào `main` có thể xoá.
 
-## Trạng thái của nhánh (code tại `bcb1068`, tài liệu tại `cb51cf5`, 13/12/2026)
+## Trạng thái của nhánh (cập nhật 20/12/2026; code tại `e8e619d`)
+
+**Cập nhật 20/12/2026 — đoạn này thắng các gạch đầu dòng phía dưới (viết ngày 13/12) ở chỗ khác nhau:**
+
+- Lượt kiểm chứng độc lập cuối — mục "Chưa làm" trong danh sách dưới — **đã chạy** ở `feb4640` (phiếu
+  `orders/order-v6-rpm.md`, `order-v6-lead-measure.md`, `order-v6-text-a.md`, `order-v6-text-b.md`, và
+  `order-r3-web.md` ở chế độ `verify`; báo cáo `review2/reverify-r6-fw-rpm.md`, `reverify-v6-lead-measure.md`,
+  `reverify-v6-text-a.md`, `reverify-v6-text-b.md`, `reverify-r3-web.md`). Kết quả: **không có lỗi code** trong
+  firmware, dashboard, server; 35 điểm sai / thiếu trong câu chữ, con số và cách trình bày dòng test (10 mức trung
+  bình, 25 mức thấp) và một chỗ thiếu test của dashboard. Quyết định xử lý: `SPEC.md` phụ lục A25. Các con số đã sửa:
+  `review2/docs-carry-forward.md` mục N (**mục N thắng mục M**).
+- Các commit của 20/12 (không commit nào đổi hành vi của firmware, dashboard hay server):
+  - `feb4640`: `tests/host/rpm/mutate.sh` bỏ một mục cũ khỏi bảng "chấp nhận" (bản đột biến đó vốn bị một test bắt).
+  - `c905b9d`: module RPM vòng 7 (`orders/order-r7-fw-rpm.md`, ghi chú `notes/X-r7-fw-rpm.md`): chỉ chú thích trong
+    `RpmV2.h` (header bỏ chú thích giống hệt `feb4640`) và dòng test (`policy_tests` khi đó 105 qua / 0 lỗi /
+    19 dòng INFO): chú thích ghi các số đo trên lưới rộng (mục N.9), 9 hàng test mới, 7 bản lỗi cấy thử `L01`-`L07`. Đã được kiểm chứng độc lập lần hai (`review2/reverify-v7-rpm.md`): không lỗi code, 5 điểm về test và chú thích, sửa ở `e8e619d`.
+  - `e8e619d` (+ README `77fdba6`): sửa theo lượt kiểm chứng thứ hai của vòng 7 (phiếu `orders/order-v7-rpm.md`, báo cáo
+    `review2/reverify-v7-rpm.md`; lead tự làm, không qua kỹ sư): hai hàng ghim quy tắc E07 (`P07c`, `P07d`) viết lại
+    theo đúng từng lần đánh giá của module (bộ mô phỏng có thêm một điểm quan sát sau mỗi `update()`), chạy cả với vòng
+    lặp lệch nhịp, thêm cặp kiểm sát ngưỡng 85 %; hàng mới `P18aw`; `P18aq` siết còn 2,0 s trên ba lưới; 6 bản lỗi cấy
+    thử mới `L08`-`L13` (tổng 200; `L13` lọt qua bộ test và được ghi là "chấp nhận" kèm lý do); chú thích `RpmV2.h` và README ghi con số theo từng lưới đo (`policy_tests`
+    105 qua / 0 lỗi / 20 dòng INFO). Chi tiết: `review2/docs-carry-forward.md` mục N.12, `SPEC.md` A26.
+  - `0d8420f`: bộ test dashboard thêm một kiểm tra trong kịch bản `s31` (1009 kiểm tra / 37 kịch bản).
+  - `d285ce0`: bốn câu trong prompt trợ lý của server + chuỗi ghim tương ứng trong `server/check.sh`
+    (469 qua / 0 lỗi với `--slow`).
+  - `e57f29d`, `6a295c1`, `77fdba6`: `PROJECT_CURRENT/README.md` — đoạn `ppr 1` theo số đo đã kiểm chứng, **quy tắc vận hành mới**.
+  - Báo cáo cuối `BAO_CAO_CUOI.md` (bản cập nhật 20/12), hồ sơ này, mô tả PR.
+- Bốn bộ kiểm tra chạy cùng lúc trong clone sạch, hai lần: ở `feb4640` (dashboard 1008 / 0; server 467 / 0; test
+  host qua, RPM 49 + 102; hai bản compile 1.229.200 / 1.282.416 byte, 0 cảnh báo; đột biến đầy đủ 187 bản = 174 bị bắt / 0 lọt / 13 chấp nhận) và ở
+  `7e12dfd` (dashboard 1009 / 0; server 469 / 0; test host qua, RPM 49 + 105; hai bản compile như trên; lượt đột biến bị lead dừng giữa chừng vì file test sắp đổi). Sau `7e12dfd` chỉ còn `e8e619d` đổi file test RPM, chú thích `RpmV2.h` và README:
+  bốn bộ chạy lại lần ba trong clone sạch ở `77fdba6` (dashboard 1009 / 0; server 469 / 0; test host qua, RPM 49 + 105 với 20 dòng INFO; hai bản compile không đổi kích thước; đột biến đầy đủ đang chạy khi viết đoạn này). Log: `review2/work-experiments-rpm-r7.zip` (`final_logs/`).
+- Kiểm chứng độc lập cho chính các bản sửa của 20/12: vòng 7 của module RPM đã kiểm chứng độc lập (`review2/reverify-v7-rpm.md`: 5 điểm, sửa ở `e8e619d`); còn `e8e619d` / `77fdba6`, bốn câu prompt (`d285ce0`), kiểm tra mới của dashboard (`0d8420f`), các đoạn README (`e57f29d`, `6a295c1`) và báo cáo cuối: **chỉ có lượt kiểm tra của lead**.
+- **Giới hạn quan trọng nhất** (thay cho câu cuối của mục module RPM bên dưới): ở `set ppr 1`, (1) nhiễu kéo dài khi
+  động cơ chưa đạt chuẩn làm E06 không có giá trị để xét (xung thừa ở 50 % số chu kỳ: không cắt trong 10 s ở mọi lần
+  chạy mô phỏng); (2) sau một đợt xung đôi đã xác lập mà tín hiệu còn mất xung ngẫu nhiên, E06 trễ **nhiều giây** hoặc
+  không đến; (3) động cơ đã đạt chuẩn thì bị cắt ở mọi lần chạy mô phỏng, nhưng muộn tới khoảng 1,9 s; (4) dưới nhiễu thưa kéo dài khi
+  chưa đạt chuẩn, thuật toán RPM cũ cắt được trong nhiều trường hợp mà module mới không cắt. Tín hiệu sạch: E06 chậm
+  nhất khoảng 45 ms. Quy tắc vận hành: `PROJECT_CURRENT/README.md`; quyết định mở: `BAO_CAO_CUOI.md` mục 5.
+
+**Trạng thái ghi ngày 13/12/2026** (code khi đó tại `527dabb`, tài liệu tại `8489f45`):
 
 - Các bản sửa theo vòng review cuối **đã được thực hiện** và commit theo từng phần, mỗi phần được chạy lại trong một
   bản clone sạch trước khi commit: module RPM và EGT, sketch chính (cổng serial không chặn vòng lặp, nút dừng, bảng
@@ -55,8 +94,8 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
     `review2/docs-carry-forward.md` mục M): ở `set ppr 1`, (1) nhiễu KÉO DÀI trong lúc tăng tốc (một xung thừa ở pha
     ngẫu nhiên trong khoảng 30 % số chu kỳ trở lên) khi động cơ chưa đạt chuẩn làm E06 không có giá trị để xét -
     không có gì tự cắt nhiên liệu, chỉ còn `EV:W07`; (2) sau một đợt xung đôi đã xác lập mà tín hiệu lại mất ngẫu
-    nhiên từ khoảng 20 % số xung, E06 có thể đến trễ tới khoảng 2 s hoặc không đến. Chỉ mất xung thì trễ nhiều nhất
-    khoảng 0,2 s tới mức mất 30 % (0,7 s ở 40 %); tín hiệu sạch 38-40 ms. Quy tắc vận hành đã ghi trong
+    nhiên từ khoảng 20 % số xung, E06 có thể đến trễ nhiều giây hoặc không đến (xem đoạn cập nhật 20/12 ở trên). Chỉ
+    mất xung thì trễ nhiều nhất khoảng 0,2 s tới mức mất 30 % (0,7 s ở 40 %); tín hiệu sạch: chậm nhất khoảng 45 ms. Quy tắc vận hành đã ghi trong
     `PROJECT_CURRENT/README.md`.
   - Server (`71bb7e6`): kiểm chứng xong (`review2/reverify-server.md`), các mục đều đạt; sáu điểm mức thấp về câu
     chữ của prompt và về bộ kiểm tra đã được sửa ở `0776669` (`orders/order-server2-lead.md`,
@@ -99,24 +138,24 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
     động cơ chưa đạt chuẩn làm E06 không có giá trị để xét**), ghi chú `NOISY`, giới hạn nút dừng. Chỉ lead kiểm.
 - Kiểm chứng độc lập thay đổi nút dừng `eab9704`: **đạt** (`review2/reverify-r5-fw-main.md`); một điểm mức thấp có từ
   trước (một lần nhấn có thể được báo hai lần khi tiếp điểm rung lúc nhả) được ghi thành giới hạn, không sửa code.
-- **Chưa làm (chủ repo yêu cầu dừng chi thêm cho kiểm chứng):** lượt kiểm chứng độc lập cuối cho vòng 6, cho công cụ
+- **Chưa làm tính tới 13/12 — đã làm ngày 20/12 (xem đoạn cập nhật ở trên):** lượt kiểm chứng độc lập cuối cho vòng 6, cho công cụ
   đo của lead (`estn.cpp`), cho bản chuyển thuật toán RPM cũ (`estold.cpp`) và bảng so sánh cũ / mới, và cho câu chữ
   README / prompt / báo cáo cuối. Hai phiếu đã soạn sẵn, chạy được ngay bằng chế độ `verify` của `tools/wf_orders.js`:
   `orders/order-v6-measure.md` (key `r6-fw-rpm`) và `orders/order-v6-text.md` (key `v6-text`, bản đồ nguồn
   `notes/X-v6-text.md`). Tóm tắt số đo và quyết định: `review2/docs-carry-forward.md` mục M.
-- Báo cáo cuối cho chủ repo: `BAO_CAO_CUOI.md` trong thư mục này (viết khi nhánh ở `7a54a8e`; commit thêm sau đó chỉ
-  đưa file báo cáo vào repo, không đổi code). Version chưa tăng.
+- Báo cáo cuối cho chủ repo: `BAO_CAO_CUOI.md` trong thư mục này (bản 13/12 viết khi nhánh ở `7a54a8e`; **cập nhật
+  20/12** sau các lượt kiểm chứng độc lập, code khi đó ở `e8e619d`). Version chưa tăng.
 - Chưa có thay đổi nào được chạy trên ECU thật hay động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu
   với firmware của nhánh này** cho tới khi làm xong checklist chạy thử trên bàn
   (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) và chủ repo trả lời các quyết định mở
-  (`review2/docs-carry-forward.md` mục M.8; quyết định số 1: cách xử lý việc E06 không cắt được khi tín hiệu RPM
-  nhiễu kéo dài lúc động cơ chưa đạt chuẩn).
+  (`BAO_CAO_CUOI.md` mục 5; bản ghi tiếng Anh: `review2/docs-carry-forward.md` mục M.8 và N.7; quyết định số 1: cách
+  xử lý việc E06 không cắt được khi tín hiệu RPM nhiễu kéo dài lúc động cơ chưa đạt chuẩn).
 
 ## Nội dung
 
 | Đường dẫn | Là gì |
 |---|---|
-| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A24 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
+| `SPEC.md` | Đặc tả sửa lỗi và hợp đồng giao thức firmware ↔ dashboard; các phụ lục A14-A26 là những quyết định mới nhất (phụ lục sau thắng phụ lục trước) |
 | `review2/<nhánh>.md`, `<nhánh>.verify.md` | Báo cáo của người review và của người kiểm chứng độc lập (bằng chứng, hướng sửa) |
 | `review2/curated-final-fw.md`, `-web.md`, `-server.md`, `-docs.md` | **Danh sách sửa đã chốt** cho firmware, dashboard, server, tài liệu |
 | `review2/curated-mod-*.md`, `curated-docs.md` | Quyết định của các vòng review trước (RPM, EGT, tài liệu) |
@@ -135,6 +174,7 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
 | `review2/work-experiments-rpm-r4-verify.zip`, `-rpm-r5.zip` | Thí nghiệm của lượt kiểm chứng module RPM tại `85a7fe9`; của kỹ sư và của lead ở vòng 5 (`work-r5-rpm/`, `lead_r5rpm/` - có phép đo tách "mất xung" khỏi "xung đôi rồi mất xung"), file kiểm tra của lead cho bản chỉnh prompt server `918bbd8` và cho tài liệu (`lead_server4/`, `lead_docs/`), log của lượt chạy cuối (`lead_final/`) |
 | `review2/work-experiments-web-r2.zip`, `-web-r2-verify.zip`, `-web-r3.zip` | Thí nghiệm của dashboard vòng 2, của lượt kiểm chứng vòng 2 và của vòng 3; file kiểm tra của lead cho dashboard vòng 3 và cho bản chỉnh prompt server (`lead_r3web/`, `lead_server3/`) |
 | `review2/work-experiments-server2-verify.zip` | Thí nghiệm của lượt kiểm chứng bản chỉnh prompt server tại `0776669` |
+| `review2/work-experiments-rpm-r6.zip`, `-rpm-r7.zip` | Công cụ đo và số liệu thô của lead cho các giới hạn ở `set ppr 1` và bản chuyển thuật toán RPM cũ (`lead_noise/`), log của lượt chạy cuối ngày 13/12; của ba lượt kiểm chứng RPM và các lượt kiểm chứng khác ngày 20/12, của kỹ sư vòng 7, công cụ của lead cho vòng 8 và cho phép đo nhanh của quyết định số 1 (c), script sửa tài liệu của lead và log của các lượt chạy bộ kiểm tra ngày 20/12 (`final_logs/`) |
 | `RESUME.md`, `tools/` | **Cách làm tiếp từ một môi trường mới**: cài toolchain, dựng lại thư mục làm việc, script điều phối và theo dõi |
 
 Ghi chú khi đọc:
@@ -149,15 +189,16 @@ Ghi chú khi đọc:
 Đã xong: các phiếu `order-fw-rpm.md`, `order-fw-egt.md`, `order-fw-main-a.md`, `order-fw-main-b.md`, `order-web-a.md`,
 `order-web-b.md`, `order-server.md` và các vòng bổ sung `order-r2-fw-*.md`, `order-r3-fw-main.md`, `order-r4-lead.md`,
 `order-r5-fw-main.md`, `order-server2-lead.md`, `order-r3-fw-rpm.md`, `order-r2-web.md`, `order-r4-fw-rpm.md`,
-`order-r3-web.md`, `order-r5-fw-rpm.md`, hai bản chỉnh prompt server của lead (`9764ee5`, `918bbd8`), tài liệu
-(`tools/wf_docs.js`), lượt chạy cuối của bốn bộ kiểm tra và báo cáo cuối.
+`order-r3-web.md`, `order-r5-fw-rpm.md`, `order-r6-fw-rpm.md`, `order-r7-fw-rpm.md`, các bản chỉnh prompt server của lead,
+tài liệu (`tools/wf_docs.js`), các lượt kiểm chứng cuối (`order-v6-*.md`, `order-v7-*.md`), lượt chạy cuối của bốn bộ kiểm
+tra và báo cáo cuối.
 
 Còn lại (việc của chủ repo):
 
 1. Sửa mạch RPM theo trình tự đo trước (`PROJECT_CURRENT/Docs/RPM_FRONTEND_REWORK.md`), rồi làm checklist chạy thử
    trên bàn không nhiên liệu (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) - chưa ai làm thử checklist này
    trên bo thật.
-2. Trả lời các quyết định mở (`review2/docs-carry-forward.md` mục M.8).
+2. Trả lời các quyết định mở (`BAO_CAO_CUOI.md` mục 5).
 3. Sau đó mới xét tăng version và merge.
 
 ## Chạy bộ test dashboard
