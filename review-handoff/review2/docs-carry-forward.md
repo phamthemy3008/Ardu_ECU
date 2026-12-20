@@ -482,3 +482,46 @@ N.12 Verification of N.9 (report `reverify-v7-rpm.md`, state `7e12dfd`) and the 
       outside the script: `>=`, +50 ms and -50 ms on the loss run fail P07d; 85.3 %, 87.4 % and 84.7 % on the fast rule
       fail P07c; 85.1 % and 84.9 % pass (they lie inside the boundary pair 0.852 / 0.848). A later independent
       verification of this follow-up, if one ran, is recorded in N.13.
+
+N.13 End state of 20/12: the complete runs at the last code commit, who verified what, and the owner's decision to
+     merge and release (newest: wins over the status lines above where they differ):
+   a. The four check suites, run together in a clean clone at `77fdba6` (the last commit that touches the firmware,
+      the dashboard, the server or their documentation; the only later change outside this folder is `98bf85a`,
+      b below): dashboard harness 1009 checks in 37 scenarios, 0 failed; server check (`--slow`) 469
+      passed, 0 failed (1 skipped: the test host has no IPv6); `tests/host/run.sh` passed (EGT 30 tests,
+      `rpm_tests` 49 PASS / 0 FAIL / 1 INFO, `policy_tests` 105 PASS / 0 FAIL / 20 INFO, sequence simulation
+      118 / 118 in both builds); both compiles with core 3.3.11 without warnings (1,229,200 B; bench build with
+      ArduinoOTA 1,282,416 B); the complete `tests/host/rpm/mutate.sh`: still running when this entry was written (200 mutants; the result is added below when it is in). The 19 mutants around the two E07 rules were run separately before: 18 killed, L13 accepted (N.12).
+   b. The state `main` gets from the automatic version bump was checked before the merge (clone of the branch tip +
+      `scripts/bump-version.js`, 8.0 -> 8.1). First result: dashboard harness 1009 / 0, server check 469 / 0, default
+      compile without warnings and with the same image size - but 5 of the 118 simulation scenarios of the host tests
+      failed: they named `VER=8.0` (8 places in `tests/host/sim/`). The CI of the merge itself would still have passed
+      (it runs the host tests before it bumps the version); every later push to `main` would have failed at the host
+      tests. Fixed in `98bf85a`: the scenarios compare every printed VER= field with the version the sketch
+      defines (ECU_FW_VERSION), and a static_assert keeps its form X.Y. Lead check in a clean clone: the complete
+      `tests/host/run.sh` passes at 8.0 and, after the bump, at 8.1; four firmware variants fail as they must (the
+      boot line, the telemetry line or showcfg printing a fixed version; a version that is not of the form X.Y).
+      The dashboard harness uses the version strings of its own simulated ECU and server ("8.0"), not the real one.
+   c. Independent verification. The last one that produced a report is `reverify-v7-rpm.md` (N.12). A verification
+      of the follow-up of N.12 (`e8e619d`, `77fdba6`) and of the texts rewritten on 20/12 was started with the order
+      `orders/order-v8-final.md` and was stopped after about 7 minutes, before any report; it was not run again.
+      Checked by the lead only, therefore: the follow-up of N.12 (tests, comments, README numbers), the README
+      passages of 20/12, the four sentences of the server prompt (`d285ce0`), the dashboard check of `0d8420f`, the
+      quick measurement of N.10, the 20/12 updates of the final report and of this hand-off (SPEC A25 / A26,
+      section N), and the fix of the simulation scenarios (`98bf85a`, b above). The order can be run as it is
+      against `88b7662`.
+   d. Decision of the owner on 20/12: merge PR 44 into `main`, publish a release, delete the other branches. The
+      order the final report had recommended (dry bench checklist first, merge afterwards) was therefore not kept.
+      The safety recommendation is unchanged: this firmware has not run on real hardware, and the dry bench checklist
+      (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) has to be done before it is used with fuel. The merge keeps
+      the commits of the branch (no squash), so the commits named in these documents stay in the history of `main`. Every push to `main`
+      runs the CI: host tests, version bump (8.0 -> 8.1 for this merge), build of `firmware.bin`, then the deploy
+      of the server on the owner's runner; without ADMIN_TOKEN (repository secret or `.env`) the firmware upload
+      and the AI analysis of the server answer 503.
+   e. The firmware that was on `main` before the merge (8.0) does not install another image by itself: after a boot
+      with WiFi it asks the stored OTA address once and flashes only after `ota confirm` or one short press of the
+      button within 30 s of the notice; otherwise the offer is cancelled. Its built-in default address answers 404.
+   f. Open decisions of the owner, unchanged (final report section 5; N.7): what to do about E06 not cutting under
+      lasting noise before the engine is qualified; `ppr`; OTA or USB only; refusing energising commands while the
+      stop-button pin is LOW; this folder (it can be removed from `main` by a separate commit - the dashboard
+      harness and the server check live in it); flash headroom; the rule of round 4 at ppr 1.

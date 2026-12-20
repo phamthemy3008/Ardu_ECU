@@ -1,7 +1,7 @@
-# Báo cáo cuối — đợt sửa ECU (nhánh `claude/focused-goldberg-me13z8`, PR nháp số 44)
+# Báo cáo cuối — đợt sửa ECU (PR số 44, nhánh `claude/focused-goldberg-me13z8`; merge vào `main` ngày 20/12/2026)
 
 Ngày: 13/12/2026; **cập nhật 20/12/2026** (xem khung ngay dưới). Người viết: Claude (điều phối). Code tham chiếu:
-commit `77fdba6`.
+commit `77fdba6` (sau đó chỉ còn `98bf85a`, sửa bộ mô phỏng của test host — ghi chú dưới bảng ở mục 1).
 
 > **Cập nhật 20/12/2026 — khác gì so với bản 13/12.** Phần việc bị cắt hôm 13/12 đã được chạy: (1) bốn bộ kiểm tra
 > chạy cùng lúc trong một clone sạch ở đỉnh nhánh — đạt cả bốn (mục 1); (2) năm lượt kiểm chứng độc lập cho những
@@ -12,11 +12,25 @@ commit `77fdba6`.
 > `RpmV2.h`, báo cáo này), dòng test mới ghi lại các số đo trên lưới rộng, test ghim chặt hơn cho hai quy tắc E07,
 > và một kiểm tra mới cho dashboard — **không đổi hành vi** của firmware, dashboard hay server. Sau đó vòng 7 của module RPM được kiểm chứng độc lập lần hai: vẫn không có lỗi code, nhưng lại ra 5 điểm ở test và chú thích do mình viết (mục 7, điểm 10), đã sửa ở vòng 8; **vòng 8 và các câu chữ viết lại sau cùng chỉ có mình tự kiểm**.
 
+> **Quyết định của chủ repo ngày 20/12/2026 — merge và phát hành.** Sau bản cập nhật trên, chủ repo yêu cầu merge PR 44
+> vào `main`, tạo bản phát hành và xoá các nhánh khác. Hệ quả cho người đọc báo cáo này:
+> (1) thứ tự mà các bản trước khuyến nghị — làm checklist trên bàn rồi mới merge — **không được giữ**; khuyến nghị an
+> toàn thì không đổi: **firmware trên `main` kể từ lần merge này chưa từng chạy trên ECU thật; phải làm checklist chạy
+> thử trên bàn KHÔNG nhiên liệu trước khi dùng nó với nhiên liệu**;
+> (2) mọi push vào `main` kích hoạt CI: test host → tăng version (lần này 8.0 → 8.1) → build `firmware.bin` → deploy lại
+> server trên runner của chủ repo (chưa đặt `ADMIN_TOKEN` thì upload firmware và phân tích AI trả 503 cho tới khi đặt);
+> (3) lượt kiểm chứng độc lập cuối cùng — cho vòng 8 của module RPM và các câu chữ viết lại ngày 20/12, phiếu
+> `review-handoff/orders/order-v8-final.md` — đã được khởi động nhưng bị dừng sau khoảng 7 phút, chưa có báo cáo, và không
+> được chạy lại: các phần đó vẫn **chỉ có mình tự kiểm** (danh sách: mục 7, điểm 10);
+> (4) merge giữ nguyên các commit của nhánh (không squash), nên mọi commit được nhắc trong báo cáo này vẫn nằm trong lịch sử
+> của `main`.
+
 ## 0. Kết luận ngắn (đọc phần này trước)
 
 1. **Chưa có dòng code nào của đợt sửa này được chạy trên ECU thật hay động cơ thật.** Mọi con số dưới đây đến từ
    biên dịch, mô phỏng trên máy tính, test tự động và trình duyệt không giao diện. Việc đầu tiên bạn phải làm là
-   checklist chạy thử trên bàn KHÔNG nhiên liệu (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`), không phải merge.
+   checklist chạy thử trên bàn KHÔNG nhiên liệu (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`); việc PR đã được merge vào `main` (khung ở đầu báo cáo) không
+   thay cho bước này.
 2. **Điều quan trọng nhất phải biết trước khi chạy có nhiên liệu:** bảo vệ quá tốc E06 **bị mù** khi tín hiệu RPM có
    nhiễu kéo dài (một xung thừa ở vị trí ngẫu nhiên trong khoảng 30 % số vòng quay trở lên) trong lúc động cơ **chưa
    "đạt chuẩn"** — tức là chưa có 2 s liền RPM hợp lệ, đáng tin từ 30.000 trở lên khi có nhiên liệu: toàn bộ giai đoạn
@@ -47,8 +61,12 @@ commit `77fdba6`.
 5. Dùng `set ppr 1`. Theo tính toán mạch thì kỳ vọng nam châm cho 1 chu kỳ/vòng, nhưng **đây là con số phải đo** (bước
    M0 của tài liệu mạch RPM), chưa ai đo. `set ppr 2` chỉ khi máy hiện sóng cho thấy hai xung gần bằng nhau, cách
    đều, ở nhiều tốc độ — nếu không, ppr 2 vừa dễ dừng nhầm vừa có nguy cơ đọc nửa tốc độ (khi đó E06 mù).
-6. Chưa tăng version, chưa merge, chưa đụng `main`, server đang chạy thật vẫn là code cũ. Các việc đó chờ bạn quyết
-   (mục 5).
+6. Theo quyết định của bạn ngày 20/12, PR 44 được merge vào `main` và phát hành (khung ở đầu báo cáo). Việc đó kích
+   hoạt CI: tăng version lên 8.1, build `firmware.bin` mới và deploy lại server của bạn (kết quả của lượt CI đó: ghi chú
+   của bản phát hành); chưa đặt `ADMIN_TOKEN` thì hai chức năng upload firmware và phân tích AI của server trả 503.
+   Firmware 8.0 có trên `main` trước lần merge không tự nạp bản mới:
+   sau khi khởi động có WiFi nó hỏi địa chỉ OTA đã lưu một lần, và chỉ nạp khi nhận `ota confirm` hoặc một lần bấm nút
+   ngắn trong 30 s sau thông báo (địa chỉ mặc định của bản đó hiện trả 404). Các quyết định còn mở: mục 5.
 
 ## 1. Trạng thái và con số kiểm tra (các lượt chạy 20/12 trong clone sạch; lượt nào ở commit nào: ghi chú dưới bảng)
 
@@ -60,7 +78,7 @@ commit `77fdba6`.
 | Dashboard, Chromium không giao diện (`review-handoff/web/harness`) | Đạt: 1009 kiểm tra / 0 lỗi trong 37 kịch bản | trang thật + Web Serial giả + ECU giả |
 | Server (`review-handoff/server/check.sh --slow`, chỉ localhost) | Đạt: 469 kiểm tra / 0 lỗi, 1 mục bỏ qua vì máy thử không có IPv6 | dịch vụ AI thay bằng bản giả |
 
-Bốn bộ được chạy cùng lúc trong một clone sạch ở commit `77fdba6` — commit cuối cùng có đụng tới code, test hoặc tài liệu sản phẩm (các commit sau đó chỉ thêm hồ sơ trong `review-handoff/`). Trước đó cùng ngày bốn bộ đã chạy ở `feb4640` và ở `7e12dfd` (dashboard 1008 rồi 1009 kiểm tra, server 467 rồi 469, RPM 102 rồi 105 kiểm tra; lượt đột biến đầy đủ ở `feb4640`: 187 bản = 174 bị bắt / 0 lọt / 13 chấp nhận; ở `7e12dfd` mình dừng lượt đột biến giữa chừng vì file test sắp đổi). Cách chạy lại nằm trong `review-handoff/RESUME.md` (khoảng 1,5–2 giờ máy).
+Bốn bộ được chạy cùng lúc trong một clone sạch ở commit `77fdba6` — commit cuối cùng có đụng tới code hoặc tài liệu sản phẩm. Sau nó chỉ còn commit `98bf85a` (sửa 8 chỗ trong bộ mô phỏng của test host, xem ngay sau đây) và các commit hồ sơ trong `review-handoff/`. **Chạy thử trạng thái sau khi CI tăng version** (bản sao của đỉnh nhánh + `scripts/bump-version.js`, 8.0 → 8.1), làm trước khi merge: dashboard 1009 / 0, server 469 / 0, compile mặc định 0 cảnh báo và cùng kích thước — nhưng bộ mô phỏng chỉ qua 113 / 118: 5 kịch bản ghi cứng `VER=8.0`. Đây là lỗi của bộ test do mình viết; không sửa thì lượt CI của chính lần merge vẫn qua (CI chạy test trước khi tăng version) nhưng mọi lần push sau đó vào `main` sẽ hỏng ở bước test host. Đã sửa ở `98bf85a`: các kiểm tra so trường `VER=` với version mà sketch định nghĩa. Kiểm tra lại trong clone sạch (chỉ có mình tự kiểm): `tests/host/run.sh` qua toàn bộ ở bản 8.0 và ở bản đã tăng lên 8.1; bốn biến thể firmware in version cố định hoặc sai dạng đều bị bộ mô phỏng bắt. Trước đó cùng ngày bốn bộ đã chạy ở `feb4640` và ở `7e12dfd` (dashboard 1008 rồi 1009 kiểm tra, server 467 rồi 469, RPM 102 rồi 105 kiểm tra; lượt đột biến đầy đủ ở `feb4640`: 187 bản = 174 bị bắt / 0 lọt / 13 chấp nhận; ở `7e12dfd` mình dừng lượt đột biến giữa chừng vì file test sắp đổi). Cách chạy lại nằm trong `review-handoff/RESUME.md` (khoảng 1,5–2 giờ máy).
 
 Cái các con số này KHÔNG chứng minh:
 
@@ -373,8 +391,8 @@ do chính mô hình thời gian (lệnh bị trả BUSY đúng thiết kế), đ
 | 2 | `set ppr 1` hay `2` | **ppr 1**, trừ khi máy hiện sóng cho thấy hai xung cách đều ở nhiều tốc độ. Số chu kỳ mỗi vòng của nam châm phải đo ở bước M0 (kỳ vọng theo mạch: 1). |
 | 3 | Cập nhật qua mạng (OTA) | Nếu bật đăng nhập ở lớp proxy cho cả tên miền thì ECU không đăng nhập được: phải miễn đăng nhập cho đúng đường dẫn `/firmware.bin`, hoặc chấp nhận chỉ nạp qua USB. Mình nghiêng về **chỉ nạp qua USB** cho tới khi mọi thứ ổn định trên bàn. |
 | 4 | Từ chối lệnh cấp năng lượng khi chân nút dừng đang LOW | **Chưa làm** (là thay đổi hành vi, cần bạn đồng ý). Nên làm: nút kẹt / dây chạm mát từ lúc ECU khởi động hiện giờ chỉ lộ ra khi bạn bấm thử nút trước mỗi lần chạy. Nếu không làm thì bước "bấm thử nút, phải thấy `-> [BUTTON]`" trong checklist là bắt buộc. |
-| 5 | Tăng version + merge vào `main` | **Chưa**, cho tới khi xong checklist trên bàn. Merge vào `main` sẽ kích hoạt tăng version, build và deploy server trên runner của bạn. Trước khi deploy phải đặt `ADMIN_TOKEN` (ít nhất 16 ký tự, không khoảng trắng; và `UPLOAD_DIR` nếu cần) trong `.env` của server. |
-| 6 | Thư mục `review-handoff/` | Giữ tới khi merge xong rồi xoá (khoảng 26.000 dòng báo cáo / phiếu việc / công cụ; harness dashboard và bộ kiểm tra server cũng nằm trong đó — nếu muốn giữ hai bộ test này lâu dài thì chuyển sang `tests/` trước khi xoá). |
+| 5 | Tăng version + merge vào `main` | **Đã quyết định ngày 20/12: merge và phát hành ngay** (khuyến nghị trước đó của mình là chờ xong checklist trên bàn). Merge kích hoạt tăng version (8.0 → 8.1), build và deploy server trên runner của bạn. Việc còn lại: đặt `ADMIN_TOKEN` (ít nhất 16 ký tự, không khoảng trắng; và `UPLOAD_DIR` nếu cần) — bằng secret `ADMIN_TOKEN` của repo rồi chạy lại workflow deploy, hoặc trực tiếp trong `.env` của server rồi khởi động lại server; chưa đặt thì upload firmware và phân tích AI trả 503. **Checklist trên bàn vẫn phải làm trước khi dùng firmware 8.1 với nhiên liệu.** |
+| 6 | Thư mục `review-handoff/` | Đã vào `main` cùng lần merge (các nhánh khác bị xoá theo yêu cầu của bạn, nên `main` là nơi duy nhất còn giữ nó). Khi không cần nữa thì xoá bằng một commit riêng — lưu ý mọi push vào `main` đều kích hoạt tăng version, build và deploy (khoảng 31.000 dòng báo cáo / phiếu việc / công cụ; harness dashboard và bộ kiểm tra server cũng nằm trong đó — nếu muốn giữ hai bộ test này lâu dài thì chuyển sang `tests/` trước khi xoá). |
 | 7 | Bộ nhớ flash | Nếu muốn giữ ArduinoOTA lâu dài: đổi bảng phân vùng. Nếu không: bỏ hẳn cờ build đó. |
 | 8 | Quy tắc vòng 4 ở ppr 1 ("gần gấp đôi = xung thừa", một dòng code trong `contradicts()`): giữ hay bỏ | **Giữ.** Bỏ thì nhiễu lúc không tải lại khóa số đọc và dừng máy bằng E07 (khoảng 65 % các đợt nhiễu kiểu đó trong mô phỏng); giữ thì trả cái giá ở mục 4. Không tìm thấy lần E06 thật nào bị mất vì quy tắc này. Nếu bạn muốn ưu tiên tuyệt đối cho E06 sớm thì bỏ một dòng đó là quay về hành vi cũ. |
 
@@ -437,7 +455,7 @@ Mình ghi lại để bạn biết độ tin cậy của kết quả, không ph�
    ở mục 4 A–C; bản chuyển thuật toán RPM cũ và bảng so sánh cũ / mới; và chính báo cáo này): hôm 13/12 mình đã soạn
    phiếu kiểm chứng nhưng **không chạy** vì bạn yêu cầu dừng tốn thêm token. **Ngày 20/12 tất cả đã được kiểm chứng độc
    lập** — kết quả ở điểm 9: phần code và test đạt, phần câu chữ và diễn giải của mình thì không.
-   **Tính tới lúc viết bản này, phần chỉ có mình tự kiểm là:** vòng 8 của module RPM (`e8e619d`, chỉ test + chú thích); các đoạn README sửa ngày 20/12 (`e57f29d`, `6a295c1`, `77fdba6`); bốn câu của prompt server (`d285ce0`); kiểm tra mới của dashboard (`0d8420f`); phép đo nhanh cho cách (c) ở quyết định số 1; và bản cập nhật 20/12 của chính báo cáo này cùng hồ sơ bàn giao (SPEC A25–A26, mục N).
+   **Tính tới lúc viết bản này, phần chỉ có mình tự kiểm là:** vòng 8 của module RPM (`e8e619d`, chỉ test + chú thích); các đoạn README sửa ngày 20/12 (`e57f29d`, `6a295c1`, `77fdba6`); bốn câu của prompt server (`d285ce0`); kiểm tra mới của dashboard (`0d8420f`); phép đo nhanh cho cách (c) ở quyết định số 1; và bản cập nhật 20/12 của chính báo cáo này cùng hồ sơ bàn giao (SPEC A25–A26, mục N); thêm vào đó là bản sửa bộ mô phỏng của test host (`98bf85a`, điểm 11). Lượt kiểm chứng độc lập dự định cho các phần này (phiếu `review-handoff/orders/order-v8-final.md`) đã được khởi động ngày 20/12 nhưng bị dừng sau khoảng 7 phút, chưa có báo cáo, và không được chạy lại trước khi merge.
 8. **Checklist chạy thử là bản nháp tốt, chưa phải quy trình đã thử.** Agent viết và agent soát đều để lọt hai chỗ
    đánh số bước sai (mình bắt được khi đọc lại). Mình đã đối chiếu các chuỗi thông báo và khoảng giá trị với
    firmware, nhưng lần đầu làm trên bo thật gần như chắc chắn sẽ có dòng không khớp — ghi lại và coi đó là dữ liệu.
@@ -479,6 +497,12 @@ Mình ghi lại để bạn biết độ tin cậy của kết quả, không ph�
    chữ do chính mình viết rồi tự kiểm thì không đáng tin bằng phần đã có người khác kiểm — hãy đọc các phần "chỉ có mình
    tự kiểm" với mức nghi ngờ tương ứng.
 
+11. **Ngày 20/12, ngay trước khi merge: bộ test của chính mình hỏng sau khi tăng version.** Chạy thử trạng thái "sau khi CI
+   tăng version lên 8.1" cho thấy 5 trong 118 kịch bản mô phỏng ghi cứng `VER=8.0` (ghi chú dưới bảng ở mục 1). Hồ sơ bàn
+   giao của mình từ 13/12 đã ghi "test có kiểm tra giá trị này" mà mình không xử lý, và một lần tìm kiếm của mình ngày
+   20/12 kết luận sai rằng test host không phụ thuộc version (tìm thiếu loại file `.inc`). Đã sửa ở `98bf85a`; chỉ có mình tự
+   kiểm.
+
 ## 8. Việc tiếp theo (theo thứ tự)
 
 1. Đọc mục 0, 3, 4, 5 của báo cáo này và trả lời các quyết định ở mục 5 — trước hết là số 1.
@@ -487,7 +511,9 @@ Mình ghi lại để bạn biết độ tin cậy của kết quả, không ph�
 4. Chỉ khi checklist đạt: chạy có nhiên liệu, có người thứ hai giữ van tay / bình chữa cháy, so RPM với máy đo độc
    lập, và áp dụng quy tắc ở điểm 2 của mục 0: `SIG` khác `OK` hoặc có `EV:W07` — đang tăng ga thì trả ga / dừng
    ngay; đang giữ tốc độ thì không tăng ga, kéo dài quá 1–2 s thì dừng.
-5. Sau đó mới tăng version và merge. Đặt `ADMIN_TOKEN` trước khi deploy server.
+5. Tăng version, merge và phát hành: đã làm ngày 20/12 theo quyết định của bạn, trước các bước 2–4 (khung ở đầu báo
+   cáo). Còn lại ở bước này: đặt `ADMIN_TOKEN` cho server. Các bước 1–4 giữ nguyên giá trị và phải xong trước khi chạy
+   có nhiên liệu.
 
 ## 9. Tìm chi tiết ở đâu
 
@@ -501,4 +527,4 @@ Mình ghi lại để bạn biết độ tin cậy của kết quả, không ph�
   `review-handoff/review2/work-experiments-rpm-r6.zip`: công cụ và số liệu thô của phép đo ở mục 4 A–C (kể cả bản
   chuyển thuật toán cũ); `review-handoff/review2/work-experiments-rpm-r7.zip`: công cụ, cấu hình lưới và số liệu thô
   của các người kiểm chứng RPM ngày 20/12 (ba lượt), cùng công cụ của phép đo nhanh cho cách (c) ở quyết định số 1.
-- 50 commit trên nhánh (06/12 → 13/12), 300 file thay đổi, khoảng 51.000 dòng thêm / 3.200 dòng bớt so với `main` (khoảng một nửa là hồ sơ review trong `review-handoff/`).
+- 65 commit trên nhánh (06/12 → 20/12), 326 file thay đổi, khoảng 56.000 dòng thêm / 3.200 dòng bớt so với `main` trước khi merge (hơn một nửa số dòng thêm là hồ sơ review trong `review-handoff/`).

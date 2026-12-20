@@ -1,12 +1,22 @@
 # Gói bàn giao review (review hand-off)
 
-Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` và danh sách sửa đã chốt, để
-không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; trước khi merge vào `main` có thể xoá.
+Thư mục này lưu kết quả vòng review cuối của nhánh `claude/focused-goldberg-me13z8` (PR 44; merge vào `main` ngày
+20/12/2026, giữ nguyên các commit; sau đó nhánh được xoá theo yêu cầu của chủ repo) và danh sách sửa đã chốt, để không bị
+mất và để có thể làm tiếp sau. Nó KHÔNG phải tài liệu vận hành ECU; khi không cần nữa có thể xoá khỏi `main` bằng một
+commit riêng.
 
 ## Trạng thái của nhánh (cập nhật 20/12/2026; code tại `e8e619d`)
 
 **Cập nhật 20/12/2026 — đoạn này thắng các gạch đầu dòng phía dưới (viết ngày 13/12) ở chỗ khác nhau:**
 
+- **Quyết định của chủ repo ngày 20/12: merge PR 44 vào `main`, phát hành, xoá các nhánh khác.** Các câu "chưa merge",
+  "PR nháp", "làm tiếp trên nhánh" ở phía dưới và trong `RESUME.md` mô tả trạng thái trước quyết định đó; từ nay đọc
+  "nhánh" là `main`. Mọi push vào `main` kích hoạt CI (test host → tăng version, lần này 8.0 → 8.1 → build
+  `firmware.bin` → deploy server). Lượt kiểm chứng độc lập cuối (phiếu `orders/order-v8-final.md`: vòng 8 của module
+  RPM và câu chữ viết lại ngày 20/12) bị dừng sau khoảng 7 phút, chưa có báo cáo và không được chạy lại — các phần đó
+  chỉ có lượt kiểm tra của lead. Trước khi merge, trạng thái sau khi CI tăng version được chạy thử:
+  5 kịch bản của bộ mô phỏng test host ghi cứng `VER=8.0` hỏng; sửa ở `98bf85a` (chỉ có lượt kiểm tra của lead). Kết quả các
+  lượt chạy cuối và chi tiết: `review2/docs-carry-forward.md` mục N.13.
 - Lượt kiểm chứng độc lập cuối — mục "Chưa làm" trong danh sách dưới — **đã chạy** ở `feb4640` (phiếu
   `orders/order-v6-rpm.md`, `order-v6-lead-measure.md`, `order-v6-text-a.md`, `order-v6-text-b.md`, và
   `order-r3-web.md` ở chế độ `verify`; báo cáo `review2/reverify-r6-fw-rpm.md`, `reverify-v6-lead-measure.md`,
@@ -144,9 +154,9 @@ không bị mất và để có thể làm tiếp sau. Nó KHÔNG phải tài li
   `orders/order-v6-measure.md` (key `r6-fw-rpm`) và `orders/order-v6-text.md` (key `v6-text`, bản đồ nguồn
   `notes/X-v6-text.md`). Tóm tắt số đo và quyết định: `review2/docs-carry-forward.md` mục M.
 - Báo cáo cuối cho chủ repo: `BAO_CAO_CUOI.md` trong thư mục này (bản 13/12 viết khi nhánh ở `7a54a8e`; **cập nhật
-  20/12** sau các lượt kiểm chứng độc lập, code khi đó ở `e8e619d`). Version chưa tăng.
-- Chưa có thay đổi nào được chạy trên ECU thật hay động cơ thật. **Chưa nên merge PR và chưa nên chạy có nhiên liệu
-  với firmware của nhánh này** cho tới khi làm xong checklist chạy thử trên bàn
+  20/12** sau các lượt kiểm chứng độc lập, code khi đó ở `e8e619d`). Version do CI tăng khi merge (8.0 → 8.1).
+- Chưa có thay đổi nào được chạy trên ECU thật hay động cơ thật. **PR đã được merge ngày 20/12 theo quyết định của chủ repo, trước khi
+  checklist được làm; chưa nên chạy có nhiên liệu với firmware này** cho tới khi làm xong checklist chạy thử trên bàn
   (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) và chủ repo trả lời các quyết định mở
   (`BAO_CAO_CUOI.md` mục 5; bản ghi tiếng Anh: `review2/docs-carry-forward.md` mục M.8 và N.7; quyết định số 1: cách
   xử lý việc E06 không cắt được khi tín hiệu RPM nhiễu kéo dài lúc động cơ chưa đạt chuẩn).
@@ -199,7 +209,8 @@ Còn lại (việc của chủ repo):
    trên bàn không nhiên liệu (`PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`) - chưa ai làm thử checklist này
    trên bo thật.
 2. Trả lời các quyết định mở (`BAO_CAO_CUOI.md` mục 5).
-3. Sau đó mới xét tăng version và merge.
+3. Tăng version, merge và phát hành: đã làm ngày 20/12 theo quyết định của chủ repo, trước các bước 1–2. Còn lại: đặt
+   `ADMIN_TOKEN` cho server (secret của repo hoặc `.env`) nếu chưa có.
 
 ## Chạy bộ test dashboard
 

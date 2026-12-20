@@ -1,7 +1,9 @@
 # Làm tiếp từ một môi trường mới (resume guide)
 
-Tài liệu này để người (hoặc phiên trợ lý) làm tiếp có thể bắt đầu chỉ từ nhánh `claude/focused-goldberg-me13z8`,
-không cần gì ngoài repo. Trạng thái và danh sách việc còn lại: xem `README.md` cùng thư mục.
+Tài liệu này để người (hoặc phiên trợ lý) làm tiếp có thể bắt đầu chỉ từ repo, không cần gì khác. Nó được viết khi công
+việc còn nằm trên nhánh `claude/focused-goldberg-me13z8`; ngày 20/12/2026 nhánh đó được merge vào `main` (PR 44) rồi
+xoá theo yêu cầu của chủ repo. Ở các mục dưới, đọc "nhánh" là `main`; việc mới thì làm trên một nhánh mới rồi mở PR,
+vì mọi push vào `main` đều kích hoạt tăng version, build firmware và deploy server. Trạng thái và danh sách việc còn lại: xem `README.md` cùng thư mục.
 
 ## 1. Chuẩn bị (khoảng 2 phút + thời gian chạy test)
 
@@ -62,7 +64,9 @@ kiểm chứng, kể cả các phần trước đó chỉ có lượt kiểm tra
 module RPM vòng 5 và 6, các đoạn số đo trong README, công cụ đo của lead và bản chuyển thuật toán RPM cũ) - kiểm chứng
 ngày 20/12 với các phiếu `orders/order-v6-*.md` và `order-r3-web.md`; các bản sửa sau đó (module RPM vòng 7 và 8, câu chữ):
 vòng 7 đã kiểm chứng độc lập (`review2/reverify-v7-rpm.md`); vòng 8 và câu chữ: chỉ có lượt kiểm tra của lead. Bước 7 xong (`54583d1`). Bước 8 xong (kết quả: `README.md` cùng thư
-mục). Việc còn lại là của chủ repo: checklist chạy thử trên bàn, các quyết định mở, tăng version và merge.
+mục). Việc còn lại là của chủ repo: checklist chạy thử trên bàn và các quyết định mở (tăng version, merge và phát hành đã làm
+ngày 20/12 theo quyết định của chủ repo). Lượt kiểm chứng cuối theo phiếu `orders/order-v8-final.md` chưa chạy xong —
+xem `README.md`.
 
 Sau MỖI lần chạy script:
 
@@ -81,13 +85,14 @@ cửa sổ không đủ cho cả lượt của họ: một lượt bị cắt gi
 
 ## 3. Quy tắc
 
-- **Checkpoint:** commit + push lên nhánh `claude/focused-goldberg-me13z8` từng phần ĐÃ XONG và đã kiểm tra, ngay khi
+- **Checkpoint:** commit + push lên nhánh làm việc (đợt 06–20/12: `claude/focused-goldberg-me13z8`) từng phần ĐÃ XONG và đã kiểm tra, ngay khi
   không còn agent nào đang sửa các file đó. Không bao giờ commit file mà một agent đang sửa. `git add` theo đường dẫn
   cụ thể. Agent không được chạy lệnh git ghi (commit, push, checkout, reset, stash…).
-- **Không tăng version** trong các commit checkpoint (firmware giữ "8.0", test có kiểm tra giá trị này). Việc tăng
-  version và merge do chủ repo quyết định sau khi đọc báo cáo cuối.
-- **Không đẩy gì lên `main`**: push lên `main` kích hoạt tăng version, build firmware và deploy server. PR giữ ở trạng
-  thái nháp cho tới khi chủ repo duyệt.
+- **Không tăng version** bằng tay trong các commit: CI tự tăng khi có push vào `main` (lần merge 20/12: 8.0 → 8.1). Bộ
+  test dashboard dùng chuỗi "8.0" của ECU giả lập và server giả lập của chính nó, không đọc version thật; bộ mô phỏng của
+  test host so trường `VER=` với version mà sketch định nghĩa (từ `98bf85a`; trước đó nó ghi cứng "8.0").
+- **Không đẩy thẳng lên `main`**: push lên `main` kích hoạt tăng version, build firmware và deploy server. Làm trên một
+  nhánh riêng và mở PR nháp; merge khi chủ repo yêu cầu (PR 44 được merge ngày 20/12 theo yêu cầu đó).
 - **Repo công khai:** commit message, mô tả PR, tài liệu và comment trong code chỉ mô tả trung tính phần mềm hiện làm
   gì; không ghi tên miền, e-mail, token hay chi tiết hạ tầng; test chỉ dùng `localhost` và `https://ecu.example`;
   không gửi request tới server đang chạy thật.
@@ -105,5 +110,5 @@ cửa sổ không đủ cho cả lượt của họ: một lượt bị cắt gi
    `FIX_INTRODUCED_DEFECT` nào chưa xử lý.
 2. Báo cáo cuối cho chủ repo: đã sửa gì, hành vi nào thay đổi với người vận hành, các quyết định cần chủ repo chọn,
    các giới hạn còn lại, checklist chạy thử trên bàn phải làm trước khi chạy có nhiên liệu.
-3. Cập nhật mô tả PR; hỏi chủ repo về tăng version và merge. Thư mục `review-handoff/` có thể xóa trước khi merge
-   (nếu muốn giữ bộ test dashboard và bộ kiểm tra server thì chuyển chúng sang `tests/`).
+3. Cập nhật mô tả PR; hỏi chủ repo về merge (đợt 06–20/12: chủ repo quyết định merge và phát hành ngày 20/12). Thư mục
+   `review-handoff/` có thể xoá bằng một commit riêng (nếu muốn giữ bộ test dashboard và bộ kiểm tra server thì chuyển chúng sang `tests/`).
