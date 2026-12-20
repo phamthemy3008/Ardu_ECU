@@ -178,6 +178,23 @@ new Tester('s31').run(async (T) => {
     ts = (await toasts(page)).join(' || ');
     T.check('start sequence, episode opened just after the step: starter dropped, no "chỉ tăng Đề", busy text for the starter',
       !q0.busyOpen && q1.start === 1000 && q1.rx[0] === 'ERR:REFUSED|BUSY|getcfg' && !/chỉ tăng Đề/.test(ts) && BUSY_STARTER.test(ts), { q0, q1, ts: ts.slice(-300) });
+    // episode already open when the step is sent and closed (EV:RX_BUSY) before the toast
+    await sleep(1500);
+    await starterOnlyState();
+    await clearToasts(page);
+    q0 = await page.evaluate(() => ({ start: window.__ecu.st.start, rx: window.__ecu.rx.length }));
+    await page.evaluate(() => {
+      const g = window.__ecu.gate; g.used = 2560 + 11.52 * 500; g.t = performance.now();
+      sendCmd('getcfg');
+      window.__RT.setTimeout(() => { window.__busyAtStep = link.busyOpen; adjustDual(1); }, 60);
+    });
+    await sleep(1400);
+    q1 = await page.evaluate((n) => ({ start: window.__ecu.st.start, busyAtStep: window.__busyAtStep, busyNow: link.busyOpen,
+      rx: window.__ecu.rx.slice(n).map(e => e.line).filter(l => /BUSY/.test(l)) }), q0.rx);
+    ts = (await toasts(page)).join(' || ');
+    T.check('start sequence, episode open when the step is sent and closed before the toast: starter dropped, no "chỉ tăng Đề", busy text for the starter',
+      q1.busyAtStep && !q1.busyNow && q1.start === 1000 && q1.rx[0] === 'ERR:REFUSED|BUSY|getcfg' && /^EV:RX_BUSY/.test(q1.rx[1] || '') &&
+      !/chỉ tăng Đề/.test(ts) && BUSY_STARTER.test(ts), { q0, q1, ts: ts.slice(-300) });
     // no episode: the starter is raised and reported as before
     await sleep(1500);
     await starterOnlyState();
