@@ -28,7 +28,7 @@ Yêu cầu máy: Linux x86_64, `bash`, `git`, `curl`, `tar`, `unzip`, `python3`,
 
 | Lệnh | Kết quả đúng |
 |---|---|
-| `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (RPM: 49 PASS / 0 FAIL / 1 INFO và 102 PASS / 0 FAIL / 13 INFO; mô phỏng 118/118 ở cả hai bản build) |
+| `bash tests/host/run.sh` | `Host tests: 3 suite(s) passed (egt rpm sim), 0 failed` (RPM: 49 PASS / 0 FAIL / 1 INFO và 105 PASS / 0 FAIL / 19 INFO; mô phỏng 118/118 ở cả hai bản build) |
 | `$W/toolchain/compile.sh PROJECT_CURRENT/Firmware/ECU_ManualV1 $W/fix/build/base` | 0 cảnh báo, 1.229.200 byte (93 %) |
 | như trên với thư mục build khác, thêm `--build-property 'compiler.cpp.extra_flags=-DECU_ENABLE_ARDUINO_OTA=1 "-DECU_OTA_PASSWORD="bench-pass-123""'` | bản bench có ArduinoOTA: 0 cảnh báo, 1.282.416 byte (97 %) |
 | `ECU_BOOT_APP0=$W/toolchain/arduino-data/packages/esp32/hardware/esp32/3.3.11/tools/partitions/boot_app0.bin node review-handoff/web/harness/run_all.js` | `TOTAL: 1009 pass, 0 fail in 37 scenarios` (khoảng 13 phút) |
