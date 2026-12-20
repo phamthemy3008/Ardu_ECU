@@ -28,6 +28,7 @@ Options:
 - `RPM_TEST_TIMEOUT` (seconds, default 600) limits each RPM test binary; a binary that does not finish is reported as
   `TIMEOUT` (exit 3), separately from a failed check (exit 1).
 - `RPM_POLICY_ONLY=name,name` runs only the named policy tests.
+- `RPM_POLICY_SKIP_INFO=1` skips the policy groups whose rows are all INFO (`mutate.sh` sets it; a normal run prints them).
 - `tests/host/sim/run.sh <scenario>` runs one scenario verbosely in every build that has it.
 - `SIM_UART_ALL=1` switches the UART timing model on for every simulation scenario. Three scenarios then fail by design:
   `tel_help_cfg`, `cmd_deferred_nvs` and `rpm_rpmfilter_clamp` send their commands back to back without waiting for the
@@ -59,7 +60,7 @@ INCONCLUSIVE mutant; 2: the unmodified header fails.
 |---|---|
 | `bash tests/host/run.sh` | 3 suites passed |
 | `rpm_tests` | 49 PASS / 0 FAIL / 1 INFO |
-| `policy_tests` | 102 PASS / 0 FAIL / 13 INFO |
+| `policy_tests` | 105 PASS / 0 FAIL / 19 INFO |
 | Firmware simulation | 118/118 scenarios in both builds |
 | `mutate.sh` | 187 mutants |
 | Dashboard harness | 1009 checks / 0 failed in 37 scenarios |

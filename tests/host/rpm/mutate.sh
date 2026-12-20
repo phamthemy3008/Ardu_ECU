@@ -6,6 +6,7 @@
 # SURVIVED when everything passes, INVALID when the edit no longer matches or does not build. A run that ends in a time
 # limit (MUTATE_TIMEOUT s, default 600) or whose only failing checks depend on host speed (TIMING) is INCONCLUSIVE: it
 # is re-run alone after the parallel pass with 3 x the limit, and stays INCONCLUSIVE if that does not decide it.
+# policy_tests runs with RPM_POLICY_SKIP_INFO=1: the groups whose rows are all INFO (they cannot kill a mutant) are skipped.
 # Usage: tests/host/rpm/mutate.sh [mutant-id ...]      (default: all; MUTATE_JOBS = parallel mutants, default CPUs)
 # Exit status: 1 if any mutant not listed in ACCEPTED SURVIVED, or any is INVALID or INCONCLUSIVE; 2 if the
 # unmodified header fails.
@@ -233,6 +234,19 @@ M = [
   ("J05", "ppr-1 doubling band up to 2.3 x", [(DBL1, DBL1.replace("k <= 2.2f", "k <= 2.3f"))]),
   ("J06", "doubling contradicts whatever the age also at ppr 2", [(DBL1, DBL1.replace("ppr_ == 1u && ", ""))]),
   ("J07", "doubling contradicts whatever the age at ppr 2 instead of ppr 1", [(DBL1, DBL1.replace("ppr_ == 1u", "ppr_ == 2u"))]),
+  # E07 timing: a qualified engine under continuing noise is cut within 2.5 s after the crossing (P18aq); the fast
+  # rule trips at the 2nd evaluation (P07c); the loss run is 1.5 s from its first LOST / NO_SIGNAL evaluation and one
+  # VALID evaluation starts it again (P07d)
+  ("L01", "E07 loss run 2.0 s instead of 1.5 s", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS + 500u) lossTrip_ = true;")]),
+  ("L02", "fast E07 on the 4th non-VALID evaluation", [("if (lostFast_ >= 2u) lossTrip_ = true;", "if (lostFast_ >= 4u) lossTrip_ = true;")]),
+  ("L03", "fast E07 on the 3rd non-VALID evaluation", [("if (lostFast_ >= 2u) lossTrip_ = true;", "if (lostFast_ >= 3u) lossTrip_ = true;")]),
+  ("L04", "E07 loss run 1.6 s instead of 1.5 s", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS + 100u) lossTrip_ = true;")]),
+  ("L05", "E07 loss run 1.4 s instead of 1.5 s", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS - 100u) lossTrip_ = true;")]),
+  ("L06", "E07 loss run starts at the first non-VALID evaluation (STALE counted)", [("if (qualified_ && (state_ == LOST_NOISY || state_ == NO_SIGNAL)) {", "if (qualified_ && state_ != VALID) {")]),
+  ("L07", "E07 loss run ends only after two consecutive VALID evaluations",
+   [("  bool started_, fuelPrev_, fuel3s_, qualified_, qualRun_, lostRun_, overspeed_, lossTrip_;\n", "  bool started_, fuelPrev_, fuel3s_, qualified_, qualRun_, lostRun_, overspeed_, lossTrip_;\n  uint8_t okRun_ = 0;\n"),
+    ("      if (qualified_ && (state_ == LOST_NOISY || state_ == NO_SIGNAL)) {\n", "      if (qualified_ && (state_ == LOST_NOISY || state_ == NO_SIGNAL)) {\n        okRun_ = 0;\n"),
+    ("      } else lostRun_ = false;\n", "      } else { if (state_ == VALID) { if (okRun_ < 255u) okRun_++; } if (state_ != VALID || okRun_ >= 2u) lostRun_ = false; }\n")]),
 ]
 
 # Survivors accepted after analysis (no policy requirement distinguishes them; reason printed with the result).
@@ -287,6 +301,7 @@ def failing(out):
 LIMIT = int(os.environ.get("MUTATE_TIMEOUT", "600"))
 ALL = os.environ.get("MUTATE_ALL", "") == "1"
 TIMING = set()   # check ids whose result depends on host speed (none: A02 counts loop work, C01 is not run here)
+RUN_ENV = dict(os.environ, RPM_POLICY_SKIP_INFO="1")   # policy_tests skips its INFO-only groups (no row there can FAIL)
 
 def run(mid, desc, edits, src, limit=LIMIT):
   try: return run1(mid, desc, edits, src, limit)
@@ -307,7 +322,7 @@ def run1(mid, desc, edits, src, limit):
   for p in ("policy_tests", "rpm_tests"):
     if killers and not ALL: break
     try:
-      r = subprocess.run([os.path.join(t, p), "1"], capture_output=True, text=True, timeout=limit)
+      r = subprocess.run([os.path.join(t, p), "1"], capture_output=True, text=True, timeout=limit, env=RUN_ENV)
       ids = failing(r.stdout)
       if r.returncode and not ids: ids = ["%s exit %d" % (p, r.returncode)]
       killers += [i for i in ids if i not in TIMING]
