@@ -62,6 +62,6 @@ INCONCLUSIVE mutant; 2: the unmodified header fails.
 | `policy_tests` | 102 PASS / 0 FAIL / 13 INFO |
 | Firmware simulation | 118/118 scenarios in both builds |
 | `mutate.sh` | 187 mutants |
-| Dashboard harness | 1008 checks / 0 failed in 37 scenarios |
-| Server check | 467 passed / 0 failed (1 skipped on a machine without IPv6) |
+| Dashboard harness | 1009 checks / 0 failed in 37 scenarios |
+| Server check | 469 passed / 0 failed (1 skipped on a machine without IPv6) |
 | ESP32 compile (core 3.3.11, `--warnings all`) | 0 warnings; image 1,229,200 B (default build), 1,282,416 B (bench build with ArduinoOTA); app partition 1,310,720 B |
