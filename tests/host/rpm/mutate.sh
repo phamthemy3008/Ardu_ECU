@@ -241,9 +241,6 @@ ACCEPTED = {
   "P02": "the pair value is the mean pulse rate of its 9 intervals (2 pulses per neighbour sum): on a non-alternating train with "
          "consistent sums it equals the train's own rate, so such a (jittery) train is only reported PAIR/AMBIG with its true "
          "rate as the E06 value instead of NOISY (P17a: never an over-read)",
-  "R02": "outside the envelope the re-locked value starts a new episode (trusted only when acquired <= 25k, as acquisition) "
-         "and still passes the step check (0.4..0.625 x and fast 1.6..2.5 x are ambiguous); acquisition reads the same value "
-         "from 8 single intervals",
   "R03": "with >= 80 % of the window explained as 1..4 multiples of its median, >= 30 % are singles of it anyway; the value "
          "must still lie in the plausible-step envelope of the last VALID and pass the step check",
   "R04": "both rules need >= 50 % single intervals (+-15 %) and >= 80 % explained; when both fit, the window median is a "
