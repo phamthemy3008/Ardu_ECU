@@ -749,3 +749,32 @@ c. Round 7 (`fix/orders/order-r7-fw-rpm.md`): header comment corrected to b, pre
 d. Dashboard: one check added to scenario s31 (start sequence, BUSY episode open at the step and closed before the
    message): passes on the page, fails on the mutant that reads the BUSY state when the message is shown.
 
+### A26 (20/12) - second verification of round 7; follow-up by the lead (comments and tests only)
+
+a. Verified independently at `7e12dfd` (report `fix/review2/reverify-v7-rpm.md`, order `fix/orders/order-v7-rpm.md`):
+   round 7 is comment-only in the header (preprocessed text and object files identical), every number of the comment
+   is the printed value of the row it names, the old rows are unchanged, the new rows measure what they print,
+   L01..L07 are killed. No code defect. A qualified engine under continuing noise was cut in every one of 228,480
+   further runs, latest 1874 ms after the crossing.
+b. Corrected facts (they replace A25 b.1 and the numbers of A25 b.7 where they differ; details: carry-forward N.12):
+   1. Qualified engine, noise present before the rise: "at most 1.5 s" holds on the grid of P18am only (limits
+      80k / 100k). Limit 60k, rise 100k..200k RPM/s: up to 1.77 s (new row P18aw; 1759 ms on the verifier's grid,
+      later than 1.5 s in 166 of 50,400 runs). The bound of every grid measured so far is 1.9 s.
+   2. Noise that starts together with the throttle: with 100 us pulses in 30 % of the periods the reading is not OK
+      only 0.47 s before the crossing at +50k RPM/s (`W07` 0.56 s), 1.75 s at +20k RPM/s; at +100k RPM/s
+      0.25..1.19 s. The operator rule of A25 b.7 is unchanged.
+   3. Numbers that come from one grid are named as such (state after a pair, pair + loss, ended noise): N.12 c.
+c. Test coverage: two weaker variants of the E07 rules passed every row of round 7 (a loss run of 1.599 s; the fast
+   rule armed from 86..87.4 % of the limit instead of 85 %), because P07c / P07d compared the 100 ms rows of the
+   simulator, which are the module's evaluations only for a loop without jitter. Follow-up: an evaluation trace on
+   the module's own evaluation clock, both rows rewritten on it with loop jitter and a boundary pair at 85 %, P18aq
+   tightened to 2.0 s over three grids, six new mutants (L08..L13; 200 in total). L13 (the fast count kept over
+   non-VALID evaluations that do not count) survives and is accepted with its reason: E07 then comes at the same
+   evaluation or earlier, never later, in a sequence no row has.
+d. The follow-up changes comment lines of `RpmV2.h` (same tokens), tests, `mutate.sh` and the two READMEs. It was
+   done and checked by the lead only (clean clone: complete `run.sh`, both compiles, the mutants of the E07 rules).
+   No functional change; the functional options stay with the owner (A25 c). A quick measurement for one of them
+   (STALE evaluations count for the loss run, and the run ends only after two consecutive VALID evaluations), lead
+   only and not verified, on the grids of P18am / P18ap: latest cut 705 / 1576 ms instead of 1476 / 1862 ms, at the
+   price of stops by E07 before any over-speed in 242 / 254 of 256 runs at a 20 % / 30 % share instead of 49 / 181.
+   Not measured on the grid of P18aw.

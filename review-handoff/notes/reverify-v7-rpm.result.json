@@ -1,0 +1,83 @@
+{
+ "summary": "I verified RPM round 7 at tip 7e12dfd against feb4640. The full report is at SCR/fix/review2/reverify-v7-rpm.md and my notes at SCR/fix/notes/X-v7-rpm.md (SCR = SCR). Experiments are in SCR/fix/review2/work/reverify-v7-rpm.\n\nWhat holds:\n- The header change is comments only. Preprocessed output and the object files built against each header are byte-identical.\n- Every number in the comment equals the printed value of the row it cites, and every rule matches evaluate().\n- The old test rows are unchanged; the new rows measure what they print.\n- The skip variable skips only INFO rows, and the guard fails a full run when a listed group prints a PASS or FAIL row.\n- Mutants L01..L07 are all KILLED.\n- run.sh passes: rpm_tests 49/0/1, policy_tests 105/0/19, sim 118/118. policy_tests takes 14.3 s longer than at feb4640.\n\nWhat does not hold:\n- The header bound \"at most 1.5 s after the crossing when the noise started before the rise\" is wrong on a wider grid: the latest cut is 1759 ms, and 1649 ms with the same 8 % noise as P18am. The 1.9 s bound for a qualified engine holds: latest cut 1874 ms in 228,480 runs, none uncut.\n- Two weaker variants of the protection pass the whole of run.sh:\n  - a loss run of 1.599 s instead of 1.5 s (latest cut 1986 ms);\n  - the fast rule armed from 86..87.4 % of the limit instead of 85 %.\n- The new pin rows P07c and P07d only hold when evaluations are exactly 100 ms apart.\n\nSmaller points: P18av-based widths are slightly wider on my grids, the 20 % pair-loss maximum is 4.2 s instead of 3.7 s, the throttle warning drops to 0.47 s with 100 us noise, the ppr-2 case is missing from the E06-value-0 list, and one test comment states the wrong pulse width.",
+ "items": [
+  {
+   "id": "V7-0",
+   "verdict": "FIXED",
+   "reasoning": "Two methods of my own. (1) `g++ -fpreprocessed -dD -E -P` on both headers: 701 lines each, byte-identical (md5 06b8a2c3604b1e16f6f4042ca68d116a). (2) The feb4640 rpm_tests.o and policy_tests.o built with the run.sh flags against the feb4640 header and against the tip header are byte-identical. Only comment lines changed."
+  },
+  {
+   "id": "V7-1",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "Every number in the comment is the printed value of the named row (P18al/am/ap/aq/ar/as/at/au/av). The E07 rule (lines 911-918) matches the code exactly, and 'VALID or STALE ends the run' is the same as 'VALID ends it' because STALE never follows a LOST evaluation. Own grids:\n- (e) Qualified engine, 228,480 runs: none uncut and none later than 1.9 s (latest 1874 ms). But 'at most 1.5 s when the noise started before the rise (P18am)' is refuted. On a 50,400-run grid with the noise 0.5..2 s before the rise, the latest cut is 1759 ms (limit 60k, idle 31k, 30 %, +200k RPM/s, 60 us noise); 1649 ms with the 8 % noise of P18am at +150k RPM/s; 166 runs are later than 1.5 s. P18am only covers limits 80k/100k.\n  Corrected statement: 'at most 1.5 s on the P18am grid (1476 ms); up to about 1.8 s (1759 ms) on wider grids with the noise present before the rise; at most 1.9 s in every case measured (1874 ms)'.\n  The mechanism sentence is confirmed by traces at 1730 ms and 1870 ms.\n- (a) Pair state: holds in kind. 'Every run from 22.5k at +50k' holds for pair phases 0.55 and 0.68, but not for a pair pulse at 0.80 at limit 152k. Held E06 is at 0.50..0.58 x the limit (stated 0.51..0.56). E06 comes at most 95 ms after the crossing at +150k (stated 90 ms). None missing. These differences are on the fail-safe side.\n- (b) 'Loss alone at most 0.7 s at 40 %' holds (588 ms). With 20 % loss after a pair the worst case is 4.2 s on my grid (row: 3.7 s). After noise that ended, 0.8..2.1 % of runs are late or uncut.\n- (d) The E06-value-0 list omits the ppr-2 first occurrence below 85 % of the limit. It is only implied by the parenthetical; demonstrated with e06zero, and it cannot hide an over-speed.\n- (f) The comment claims no trip for dense noise or noise that starts with the throttle. The lead time drops to 0.47 s with 100 us noise, but only in runs that then tripped E06.\n- (g) Wording is neutral, and no leftover sentence contradicts the new text."
+  },
+  {
+   "id": "V7-2",
+   "verdict": "FIXED",
+   "reasoning": "(a) feb4640 prints 115 rows, the tip 124. Every old row is byte-identical except P18al and P18am. Their numbers are unchanged, the splits add up (2=2+0, 49=49+0, 181=181+0, 250=250+0, 256=254+2), and the wording is as required.\n(b) The generators match the printed texts: share and phase ranges, widths (43.6 us at 1.1 x 100k), continuation, loss model, tLim, windows, early E06 cleared (so the 'none' counts are conservative), and qualification before the noise.\n(c) Every '= verification' number is reproduced. My own generator gives the P18ap reproducer at 1862 ms. P18as uses 16 of 32 offsets, so its counts are about half while the worst cases are the same.\n(d) The DistOpt defaults leave every old train unchanged.\nNit: the P18as code comment '(at idle: >= 96 us)' is 52.6 us for mode 3 (line 2568); this is a code comment, not printed."
+  },
+  {
+   "id": "V7-3",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "(a) 23 mutants of my own. P18aq fails under A1, A2, A4, A5 and C1, and it is the only row that kills A5. Delays below 2.5 s pass P18aq and are caught by P07b/P07c/P07d/P05/P16b.\nThree weakening mutants survive the whole run.sh:\n- A3c/A3d/A3e: the fast rule armed from 86..87.4 % instead of 85 % (at 87 %: P18am 1476 -> 1721 ms);\n- A2b: LOSS_MS effectively 1.599 s (latest cut 1986 ms on a 96,000-run grid, 87 runs later than 1.9 s; P18ap 1902 ms).\nE1 (STALE does not end the run) is an equivalent mutant.\n(b) The P18aq bound of 2.5 s is loose. P07c and P07d pin the constants only to one 100 ms evaluation step.\n(c) mutate.sh L01..L07: 7/7 KILLED. L03 is killed only by P07c; L05 and L07 only by P07d.\n(d) P07c/P07d state the code correctly, but only for the jitter-free loop of runEdges. With 0.3 or 1 ms loop jitter, all 54 jittered configurations fail (27 per row), although the module behaves as the header says: P07d trips at the 16th evaluation, +1.42..1.44 s. P07d's third case also fails in 8 of the 9 configurations with the change at 9.037 s (the clean gap holds no VALID evaluation). The printed text '(the 17th)' omits this condition. Each row is killed by at least 3 mutants of my own. The README sentence (lines 518-523) states the same rule as the header."
+  },
+  {
+   "id": "V7-4",
+   "verdict": "FIXED",
+   "reasoning": "(a) With RPM_POLICY_SKIP_INFO=1: 105/0/11. The 116 rows that run are byte-identical to the full run; the 8 missing rows (P18aj, ak, an, ar, as, at, au, av) are all INFO. Guard probe in a copy (P18ar turned into a PASS row): without the variable the run prints 'FAIL: group pairLoss is listed as INFO only...' and exits 1. With the variable the group is not run (exit 0), so only full runs (run.sh) see the guard.\n(b) mutate.sh counts a crash as KILLED ('exit N') and a time-out as INCONCLUSIVE. In tip2_mutate.log (feb4640, 174 KILLED), no mutant was killed by 'exit' and none only by rows of skipped groups, so the skip cannot turn an earlier kill into a survivor. tip3_mutate.log contains only 'Terminated'.\n(c) The diff of mutate.sh: one comment line, L01..L07 appended (187 -> 194 mutants), RUN_ENV/env=RUN_ENV. The ACCEPTED table is identical and no mutant was removed."
+  },
+  {
+   "id": "V7-5",
+   "verdict": "FIXED",
+   "reasoning": "tests/host/run.sh run once: exit 0, 2 min 07 s on 2 CPUs. egt PASS; rpm: C01 PASS, C01b INFO, rpm_tests 49/0/1, policy_tests 105/0/19; sim 118/118 in both builds. policy_tests with 2 threads: feb4640 25.4 s wall (102/0/13), tip 39.7 s (105/0/19), so +14.3 s, within the allowed +20 s. With the skip variable: 23.8 s."
+  },
+  {
+   "id": "V7-6",
+   "verdict": "PARTLY_FIXED",
+   "reasoning": "Statements still more optimistic than measured:\n1. Header lines 97-98, '<= 1.5 s with the noise before the rise': 1759 ms measured.\n2. The 1.9 s bound depends on LOSS_MS = 1500 being exact, and no row pins it (a 1.599 s mutant gives 1986 ms).\n3. P07d prints '(the 17th)' without the jitter-free condition.\n4. Minor widenings: held E06 0.50..0.58 x the limit; 95 ms at +150k; 20 % pair loss up to 4.2 s; 'rare' late E06 after ended noise 0.8..2.1 % on my grid against 0.6 % on P18as; throttle warning 0.47 s with 100 us noise (those runs then tripped E06).\nItems 1 and 2 matter for a decision about the protection; each is about 0.1..0.3 s more than stated."
+  }
+ ],
+ "new_defects": [
+  {
+   "severity": "medium",
+   "file": "tests/host/rpm/policy_tests.cpp",
+   "lines": "537-595 (P07c/P07d), 2449-2523 (P18aq)",
+   "title": "Weaker E07 constants survive run.sh: loss run 1.599 s and fast rule armed from 86..87.4 %",
+   "evidence": "Mutants of my own, built and run against the tip header (WD/out/mut2.txt), pass every row of run.sh:\n- A2b, `> LOSS_MS + 99` (1.599 s): latest cut 1986 ms on a 96,000-run grid, 87 runs later than 1.9 s; P18ap 1862 -> 1902 ms.\n- A3d/A3e, fast rule at 0.86 / 0.874 x the limit: at 87.4 %, P18am 1476 -> 1721 ms.\nCause: P07d is jitter-free, so every LOSS_MS in (1500, 1599] trips at the same 17th evaluation; P07b/P07c sit at 87.5 %; the P18aq bound is 2.5 s.",
+   "suggested_fix": "Add a loss-run pin that runs with a loop jitter and compares evaluation times (trip at the first evaluation more than 1500 ms after the run start and within one evaluation period after it). Add a qualified row with the last VALID value at about 0.855..0.86 x the limit that requires the trip at the 2nd non-VALID evaluation. Tighten P18aq to about 2.0 s."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "97-98",
+   "title": "'at most 1.5 s ... when the noise started before the rise (P18am)' is refuted on a wider grid",
+   "evidence": "Grid of 50,400 runs with the noise 0.5/1/2 s before the rise, limits 60k..152k, idle 31k..45k, shares 5..100 %, +20k..+200k RPM/s, widths 8 %/60/100 us. Latest cut 1759 ms: limit 60k, idle 31k, 30 %, +200k, 60 us, noise 2 s before the rise, offset 2. With the 8 % width of P18am: 1542 ms at +100k and 1649 ms at +150k (limit 60k, idle 31k, 20 %, offset 1). 166 runs are later than 1.5 s. P18am covers limits 80k/100k only. The trace shows the same lag / STALE / sporadic-VALID mechanism.",
+   "suggested_fix": "Reword: 'at most 1.5 s on the grid of P18am (1476 ms); with the noise present before the rise up to about 1.8 s on wider grids (1759 ms, limit 60k, +200k RPM/s); at most 1.9 s in every case measured'."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/policy_tests.cpp",
+   "lines": "537-595",
+   "title": "P07c/P07d are exact only for the jitter-free 100 ms loop and for one phase of the clean gap",
+   "evidence": "Parametrised copy (WD/src/p07.cpp, 81 configurations per row). With loop jitter 0.3 or 1 ms all 54 jittered configurations fail although the module is correct:\n- P07c: row dt 0.010..0.037 s;\n- P07d: trip at the 16th LOST evaluation, +1.42..1.44 s; cable break +1.81..1.87 s.\nWithout jitter, P07d's 'noise - 0.1 s clean - noise' case fails in 8 of 9 configurations with the change at 9.037 s (no VALID evaluation in the gap). The printed text '(the 17th)' lacks the condition. L03, L05, L07, D1 and C3 are each killed only by one of these rows.",
+   "suggested_fix": "State 'with evaluations exactly 100 ms apart' in the printed text, or measure from the recorded evaluation times so that the rows pass with a loop jitter. Use a clean gap of at least 0.2 s."
+  },
+  {
+   "severity": "low",
+   "file": "PROJECT_CURRENT/Firmware/ECU_ManualV1/RpmV2.h",
+   "lines": "88-91",
+   "title": "E06-value-0 list does not name the ppr-2 first occurrence below 85 % of the limit",
+   "evidence": "WD/bin/e06zero 60000 0.60 0.20 160000 2: ppr 2, one pulse per revolution read as VALID 30,000, then a second pulse at 0.60 of the revolution. The evaluation at 6.10 s is LOST_NOISY, shape PAIR, ambiguous, E06 value 0; from 6.20 s the value is 60,000. The list's main clause names only the ppr-1 first occurrence; the ppr-2 case is implied only by the parenthetical. It cannot hide an over-speed because occV counts from 85 %.",
+   "suggested_fix": "Add 'or, at ppr 2, the first occurrence of such a pair with a pair value below 85 % of the limit and no self-consistent single train'."
+  },
+  {
+   "severity": "low",
+   "file": "tests/host/rpm/policy_tests.cpp",
+   "lines": "2568",
+   "title": "P18as code comment '(at idle: >= 96 us)' is wrong for mode 3",
+   "evidence": "Mode 3 uses three extra pulses 4 % of the period wide. At 0.30 x 152k = 45,600 RPM that is 52.6 us, not >= 96 us. It is still above the 40 us floor, so the printed row is not affected.",
+   "suggested_fix": "Change it to '(at idle: >= 52 us; 4 % for mode 3)'."
+  }
+ ],
+ "suites": "- tests/host/run.sh run once from the repository root with TMPDIR in the work directory, taskset to 2 CPUs and nice 10: exit 0 in 2 min 07 s.\n  - egt PASS.\n  - rpm: C01 PASS, C01b INFO, rpm_tests 49/0/1, policy_tests 105/0/19.\n  - sim: 118/118 in both builds.\n  - Log: WD/out/run_sh.log.\n- tests/host/rpm/mutate.sh L01..L07 (MUTATE_JOBS=2): 7/7 KILLED, exit 0.\n- Own builds:\n  - policy_tests with 2 threads: feb4640 102/0/13 in 25.4 s; tip 105/0/19 in 39.7 s; tip with RPM_POLICY_SKIP_INFO=1 105/0/11 in 23.8 s.\n  - guard probe: exit 1 without the skip variable, as intended.\n  - own mutant runs (23 mutants).\n- Measurement grids (hunt), about 450,000 simulated runs in total.\n- Not run, as ordered: the complete mutate.sh, the arduino-cli compile, the dashboard harness and the server check.\n- All jobs ran with nice 10 and at most 2 jobs at a time."
+}

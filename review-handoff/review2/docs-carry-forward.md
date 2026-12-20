@@ -401,3 +401,84 @@ N.8 Other corrections: clean-signal E06 latency worst 44 ms (not "35..40 ms in e
    m >= 3 pulses reads 1/m with `SIG=OK`; a VALID reading lags the true speed during a fast rise (M.5) - now in the
    README; the stop-button exception applies to any start of the ECU, not only to power-on; R02 was removed from
    the accepted table (`feb4640`), so the note in M.5 is done.
+N.9 RPM module after the verification (`c905b9d`; comments and tests only - the code of `RpmV2.h` has the same
+   tokens as `feb4640`, both firmware images keep their size). The header comment now states N.2..N.5 and N.7 (the
+   condition that keeps the state after an established pair, by rate and idle speed; pair + loss and noise that
+   ended: several seconds late or absent in 6 s windows; the E07 rule as evaluated; the complete list of
+   evaluations whose E06 value is 0; dense continuing noise; the qualified engine: 1.5 s / 1.9 s; noise that starts
+   with the acceleration). Rows of `policy_tests` (now 105 PASS / 0 FAIL / 19 INFO): P18al and P18am print the noise
+   pulse width, the runs that qualified during the run and the split of the early cuts (no number changed); new
+   INFO rows P18ap (qualified engine, noise that starts during the rise: latest cut 1862 ms; later than 1.5 s in
+   3 / 29 / 89 of 480 runs at +50k / +100k / +150k RPM/s), P18ar (pair + loss, 768 runs per level, 6 s), P18as (noise
+   that ended + loss, 1728 runs per level - half of the grid of N.5 - 6 s: 40 % loss - later than 1 s in 8, none
+   in 2, worst 5749 ms; 30 % - worst 2766 ms), P18at (noise that starts with the acceleration), P18au (dense noise
+   with a fixed width of 60 / 100 us: no E06 in 15..16 of 16 per cell), P18av (state after a pair by idle speed and
+   rate); new checks P18aq (every qualified run of the grids of P18am and P18ap is cut by E07 or E06 at most 2.5 s
+   after the crossing), P07c (the fast E07 rule trips at the 2nd consecutive non-VALID evaluation) and P07d (the
+   loss run: E07 at the first LOST / NO_SIGNAL evaluation more than 1.5 s after the first one of the run - the 17th
+   with 100 ms evaluations; the STALE evaluations before it do not count; one VALID evaluation starts the run
+   again). `RPM_POLICY_SKIP_INFO=1` skips the groups whose rows are all INFO; `mutate.sh` sets it and has seven new
+   mutants of the E07 timing (L01..L07; 194 mutants in all). Why P07c and P07d exist: in the lead's check a mutant
+   that lets the fast rule trip at the 3rd instead of the 2nd evaluation passed every row (P18aq then measures
+   1963 ms instead of 1862 ms); with the two rows the mutants "3rd evaluation", "loss run 1.4 s" and "the run ends
+   only after two VALID evaluations" are killed by exactly these rows.
+N.10 Quick measurement for the owner's decision on the E07 loss run (lead only, NOT independently verified; tools and
+   outputs in the archive of the experiments, directory `optc`): on the grids of P18am (1280 runs) and P18ap (1440
+   runs), a variant in which the STALE evaluations count for the 1.5 s AND the run ends only after two consecutive
+   VALID evaluations cuts at the latest 705 ms / 1576 ms after the crossing (today 1476 ms / 1862 ms; later than
+   1.5 s in 0 / 11 / 40 of 480 instead of 3 / 29 / 89). Its price on the same grids: noise that the present rule
+   rides through stops the engine - an extra pulse in 20 % / 30 % of the periods stops it before any over-speed in
+   242 / 254 of 256 runs instead of 49 / 181 (10 %: 4 instead of 2). Counting STALE alone: 1476 / 1665 ms; two VALID
+   evaluations alone: 705 / 1762 ms. The variant does nothing for an engine that is not qualified (N.3).
+N.11 Other changes of 20/12 (none changes the behaviour of the firmware, the dashboard or the server):
+   `0d8420f` - the dashboard scenario `s31` has one more check (a busy episode that is open when the step of the
+   start sequence is sent and closed before the toast: the starter is dropped and the busy text names it); the
+   harness total is 1009. `d285ce0` - four sentences of the assistant prompt of the server (the cost of the
+   near-doubling rule; pair + loss: "many seconds late or absent"; the qualified engine: "up to about 1.9 s"; the
+   operator rule of N.7) with their pinned strings in `review-handoff/server/check.sh` (469 checks with `--slow`).
+   `e57f29d`, `6a295c1` - `PROJECT_CURRENT/README.md`: the ppr-1 limits with the numbers of N.2..N.8, the operator
+   rule of N.7, the E07 rule as evaluated, the rows of `policy_tests` that print each number.
+N.12 Verification of N.9 (report `reverify-v7-rpm.md`, state `7e12dfd`) and the follow-up (`e8e619d`; comments and
+   tests only, the code of `RpmV2.h` has the same tokens as before). Confirmed: the header change is comment-only
+   (preprocessed text and objects byte-identical), every number of the comment is the printed value of the row it
+   names, the old rows are unchanged, the new rows measure what they print, the skip variable skips INFO rows only,
+   L01..L07 are killed. The qualified engine was cut in every run of 228,480 further runs, latest 1874 ms. Corrected
+   by the follow-up (this wins over N.2 and N.9 where they differ):
+   a. "At most 1.5 s after the crossing when the noise started before the rise" holds on the grid of P18am only
+      (limits 80k / 100k). With limit 60k and a rise of 100k..200k RPM/s that starts 0.5 / 1 / 2 s after the noise:
+      latest cut 1774 ms, later than 1.5 s in 32 / 39 / 62 of 576 runs (new INFO row P18aw, 1,728 runs; the
+      verification measured 1759 ms and 166 of 50,400 runs on its own grid). The bound that holds in every grid
+      measured so far is 1.9 s. P18aq now checks the grids of P18am, P18ap and P18aw against 2.0 s (was 2.5 s).
+   b. Test coverage: two weaker variants passed every row - a loss run of 1.599 s (latest cut 1986 ms on the
+      verifier's grid) and the fast E07 rule armed from 86..87.4 % of the limit instead of 85 %. P07c / P07d of N.9
+      were exact only for a loop without jitter (they compared the 100 ms row times of the simulator, not the
+      module's evaluations), and the third case of P07d depended on the phase of the clean stretch. Now: the edge
+      simulator has an optional observer after every update(); an evaluation trace repeats the module's evaluation
+      clock (RpmV2::EVAL_MS on its millisecond clock) next to the run and fails the row when the module changes its
+      state at a loop pass the trace does not call an evaluation. P07c: E07 at the 2nd consecutive non-VALID
+      evaluation with a loop jitter of 0 / 0.3 / 1 / 2.5 ms and two phases, and the boundary pair - last VALID
+      0.852 x the limit: fast rule; 0.848 x: loss run - at limits 160k / 100k / 60k. P07d: E07 at the first LOST /
+      NO_SIGNAL evaluation whose time is more than 1500 ms after the first one of the run while the evaluation
+      before it is not (the 17th with exact 100 ms evaluations, the 16th with a jittering loop; a cable break is
+      cut 1.81..2.00 s after the last pulse); the restart after ONE VALID evaluation over ten phases of the clean
+      stretch (exactly one VALID evaluation in 17 of 20 runs). `mutate.sh`: L08 (fast rule from 86 %), L09 (from
+      84 %), L10 (evaluation every 101 ms), L11 (loss run 1.599 s), L12 (trip at >= 1.5 s), and L13 (the fast count is
+      kept over non-VALID evaluations that do not count): 200 mutants; L01..L12 are killed (lead check; the complete run of the script: N.13). L13 survives and is listed as
+      accepted: its count is never lower than before, so E07 comes at the same evaluation or earlier, never later,
+      and it differs only in a sequence no row has (a non-VALID evaluation without arriving edges between two with
+      edges) - the word "consecutive" of the fast rule is therefore not pinned for that sequence.
+      Totals: `policy_tests` 105 PASS / 0 FAIL / 20 INFO.
+   c. Numbers that come from one grid are now named as such in the header comment and the README, with the less
+      favourable value of the wider measurement: state after a pair (P18av: second pulse at 68 % of the period; with
+      the second pulse at 80 % and limit 152k the state did not last; held E06 at 0.50..0.58 x the limit; E06 up to
+      95 ms after the crossing at +150k RPM/s); pair + 20 % loss up to 4.2 s (P18ar: 3.7 s); noise that ended +
+      40 % loss: 0.8..2.1 % of the runs late or uncut (P18as: 0.6 %); noise that starts with the throttle (N.7): with
+      100 us pulses in 30 % of the periods the reading is not OK only 0.47 s (W07 0.56 s) before the crossing at
+      +50k RPM/s and 1.75 s at +20k RPM/s; at +100k RPM/s 0.25..1.19 s (W07 0.33..1.27 s) - the runs with the
+      shortest warning were cut by E06 afterwards, no run without an E06 had less than 0.65 s. The list of
+      evaluations with an E06 value of 0 names the ppr-2 first occurrence below 85 % of the limit.
+   d. Who checked what: N.9 was verified independently (above). The follow-up of this section was checked by the
+      lead only (clean clone: complete `run.sh`, both compiles, the mutants of the E07 rules). Variants the lead tried
+      outside the script: `>=`, +50 ms and -50 ms on the loss run fail P07d; 85.3 %, 87.4 % and 84.7 % on the fast rule
+      fail P07c; 85.1 % and 84.9 % pass (they lie inside the boundary pair 0.852 / 0.848). A later independent
+      verification of this follow-up, if one ran, is recorded in N.13.
