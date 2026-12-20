@@ -46,6 +46,10 @@ so a following boot sees them (reboot persistence). After every scenario the run
 (0 violations, pins idle), the RPM spinlock use (0 violations) and that the RPM interrupt was attached once (CHANGE,
 GPIO33).
 
+No scenario names a firmware version: every printed `VER=` field has to equal the version the sketch defines
+(`ECU_FW_VERSION`; `FW_VER` / `FW_VER_RE` in `harness.cpp`), and a `static_assert` keeps its form `X.Y`. The suite
+therefore passes unchanged after the version bump of the CI.
+
 ## What is simulated
 
 - Time: 32-bit `micros()`/`millis()` that wrap like the target. `runMs()` calls `loop()` every 250 us of simulated time;

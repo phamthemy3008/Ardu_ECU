@@ -68,9 +68,9 @@ static void sc_boot_report() {
   CHECK(simShutdownHandler != nullptr, "shutdown handler registered (esp_register_shutdown_handler)");
   CHECK(simBrownoutRegWrites == 0, "brown-out detector not disabled (ECU_DISABLE_BROWNOUT=0), writes=%d", simBrownoutRegWrites);
   CHECK(countSince(0, "EV:BOOT") == 1, "exactly one EV:BOOT line (%d)", countSince(0, "EV:BOOT"));
-  CHECK(hasLine(0, "EV:BOOT|RST=TASK_WDT|VER=8.0|PROTO=2|BUILD=01234567"), "EV:BOOT|RST=TASK_WDT|VER=8.0|PROTO=2 printed");
-  CHECK(sdEventsContaining("EV:BOOT|RST=TASK_WDT|VER=8.0|PROTO=2|BUILD=01234567") == 1, "EV:BOOT logged to SD");
-  CHECK(lines.back().s == "EV:BOOT|RST=TASK_WDT|VER=8.0|PROTO=2|BUILD=01234567", "EV:BOOT is the last line of setup() (last='%s')", lines.back().s.c_str());
+  CHECK(hasLine(0, "EV:BOOT|RST=TASK_WDT|VER=" ECU_FW_VERSION "|PROTO=2|BUILD=01234567"), "EV:BOOT|RST=TASK_WDT|VER=" ECU_FW_VERSION "|PROTO=2 printed");
+  CHECK(sdEventsContaining("EV:BOOT|RST=TASK_WDT|VER=" ECU_FW_VERSION "|PROTO=2|BUILD=01234567") == 1, "EV:BOOT logged to SD");
+  CHECK(lines.back().s == "EV:BOOT|RST=TASK_WDT|VER=" ECU_FW_VERSION "|PROTO=2|BUILD=01234567", "EV:BOOT is the last line of setup() (last='%s')", lines.back().s.c_str());
   CHECK(simTwdtReconfigCalls == 1 && simTwdtCfg.timeout_ms == 8000 && simTwdtCfg.idle_core_mask == 0 && simTwdtCfg.trigger_panic,
         "TWDT reconfigured: %u ms, idle_core_mask=%u, panic=%d", simTwdtCfg.timeout_ms, simTwdtCfg.idle_core_mask, (int)simTwdtCfg.trigger_panic);
   CHECK(simLoopWdtSubscribed, "loop task subscribed to the TWDT");
@@ -78,7 +78,7 @@ static void sc_boot_report() {
   CHECK(sup, "supervisor esp_timer running every 50 ms");
   runMs(1200);
   std::string w = lastWebData();
-  std::regex tail(".* \\| VER=8\\.0 \\| PROTO=2 \\| TRIP=NONE \\| LINK=IDLE \\| PURGE=0 \\| LIVE=0 \\| RQ=[0-9]+ \\| REDGE=[0-9]+ \\| LOOP=[0-9]+$");
+  std::regex tail(".* \\| VER=" + FW_VER_RE + " \\| PROTO=2 \\| TRIP=NONE \\| LINK=IDLE \\| PURGE=0 \\| LIVE=0 \\| RQ=[0-9]+ \\| REDGE=[0-9]+ \\| LOOP=[0-9]+$");
   CHECK(std::regex_match(w, tail), "WEB_DATA tail in the final order: '%s'", w.substr(w.find(" | VER") == std::string::npos ? 0 : w.find(" | VER")).c_str());
 }
 

@@ -4,7 +4,7 @@
 // telemetry tail in several states
 static void sc_telemetry_tail() {
   boot();
-  std::regex tail(".* \\| VER=8\\.0 \\| PROTO=2 \\| TRIP=(NONE|E0[2-7]) \\| LINK=(OFF|IDLE|ARMED) \\| PURGE=[01] \\| LIVE=[01] \\| RQ=(100|[1-9]?[0-9]) \\| REDGE=[0-9]+ \\| LOOP=[0-9]+$");
+  std::regex tail(".* \\| VER=" + FW_VER_RE + " \\| PROTO=2 \\| TRIP=(NONE|E0[2-7]) \\| LINK=(OFF|IDLE|ARMED) \\| PURGE=[01] \\| LIVE=[01] \\| RQ=(100|[1-9]?[0-9]) \\| REDGE=[0-9]+ \\| LOOP=[0-9]+$");
   runMs(600);
   std::string w = lastWebData();
   CHECK(std::regex_match(w, tail) && webField(w, "LIVE") == "0", "idle: %s", w.c_str());
@@ -27,7 +27,7 @@ static const std::regex WEB_RE(
     " \\| RPM=[0-9]+ \\| FRPM=[0-9]+ \\| RRPM=[0-9]+ \\| SIG=(OK|STALE|LOST|NONE) \\| RNOISE=(CLEAN|WARN|NOISY|NO_SIGNAL|AMBIG|UNTRUSTED)"
     " \\| PUMP=[12][0-9]{3}us \\| START=[12][0-9]{3}us \\| IGN=[01] \\| V1=[01] \\| V2=[01] \\| SD=(OK|-|OFF) \\| ALEARN=0/0"
     " \\| PRAMP=[01] \\| SRAMP=[01] \\| OTA=(OFF|READY|BUSY|PENDING_[0-9]+S)"
-    " \\| WIFI=(OFF|CONNECTING|[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}) \\| VER=8\\.0 \\| PROTO=2 \\| TRIP=(NONE|E0[2-7])"
+    " \\| WIFI=(OFF|CONNECTING|[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}) \\| VER=" + FW_VER_RE + " \\| PROTO=2 \\| TRIP=(NONE|E0[2-7])"
     " \\| LINK=(OFF|IDLE|ARMED) \\| PURGE=[01] \\| LIVE=[01] \\| RQ=(100|[1-9]?[0-9]) \\| REDGE=[0-9]+ \\| LOOP=[0-9]+\r\n");
 static const std::regex CONFIG_RE(
     "CONFIG_DATA\\|START_SET=[0-9]+ \\| PUMP_SET=[0-9]+ \\| START_STEP=[0-9]+ \\| PUMP_STEP=[0-9]+ \\| PEGT_MAX=[0-9]+\\.[0-9]"
@@ -140,7 +140,7 @@ static void sc_tel_config_build() {
     simTxChunkLog = true;
     boot();
     CHECK(simSketchMd5Calls == 1 && simSketchMd5Unsafe == 0, "MD5 read once during setup, every output safe at that moment (%d calls, %d unsafe)", simSketchMd5Calls, simSketchMd5Unsafe);
-    std::regex bootRe("EV:BOOT\\|RST=[A-Z_]+\\|VER=8\\.0\\|PROTO=2\\|BUILD=01234567");
+    std::regex bootRe("EV:BOOT\\|RST=[A-Z_]+\\|VER=" + FW_VER_RE + "\\|PROTO=2\\|BUILD=01234567");
     int boots = 0; for (auto& l : lines) if (std::regex_match(l.s, bootRe)) boots++;
     CHECK(boots == 1 && sdEventsContaining("|PROTO=2|BUILD=01234567") == 1, "EV:BOOT|..|PROTO=2|BUILD=01234567 printed once and logged");
     runMs(100);
@@ -511,7 +511,7 @@ static void sc_tel_help_cfg() {
   m = lines.size(); cmd("showcfg");
   std::string s; for (auto& l : since(m)) if (!starts(l.s, "WEB_DATA|")) s += l.s + "\n";
   for (const char* k : {"pegtmax=740.0 C | egtmax=800.0 C | maxrpm=160000 | linktimeout=3000 ms", "startset=1200 us | pumpset=1200 us",
-                        "rpmfilter=40 us (effective 40 us)", "rpmedge=RISING", "wifi ssid=- | ota url=-", "SD=OK | BUILD=01234567 | VER=8.0 | NVS up to date"})
+                        "rpmfilter=40 us (effective 40 us)", "rpmedge=RISING", "wifi ssid=- | ota url=-", "SD=OK | BUILD=01234567 | VER=" ECU_FW_VERSION " | NVS up to date"})
     CHECK(s.find(k) != std::string::npos, "showcfg shows '%s'", k);
   // UART model: a burst of 'help' fills the TX ring -> the next ones are refused or get one short line, never block
   simTxUsPerByte = 1e6 / 11520.0; simTxMaxBlockUs = 0;

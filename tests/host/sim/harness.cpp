@@ -348,6 +348,19 @@ int HardwareSerial::availableForWrite() {
 
 #include "../../../PROJECT_CURRENT/Firmware/ECU_ManualV1/ECU_ManualV1.ino"
 static_assert(PIN_RPM == PIN_RPM_SIM, "sim RPM pin");
+// The scenarios compare every printed VER= field with the version the sketch defines (ECU_FW_VERSION) instead of naming
+// one version, so the suite follows the version bump of the CI. FW_VER_RE: the same text with the dot escaped for std::regex.
+constexpr bool fwVerShape(const char* s) {   // digits '.' digits, e.g. 8.1
+  int i = 0, a = 0, b = 0;
+  while (s[i] >= '0' && s[i] <= '9') { i++; a++; }
+  if (s[i] != '.') return false;
+  i++;
+  while (s[i] >= '0' && s[i] <= '9') { i++; b++; }
+  return a > 0 && b > 0 && s[i] == '\0';
+}
+static_assert(fwVerShape(ECU_FW_VERSION), "ECU_FW_VERSION must have the form X.Y (scripts/bump-version.js rewrites it)");
+static const std::string FW_VER = ECU_FW_VERSION;
+static const std::string FW_VER_RE = std::regex_replace(FW_VER, std::regex("\\."), "\\.");
 #include "max31855_model.inc"
 
 // =============================== helpers ===============================
