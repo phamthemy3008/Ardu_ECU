@@ -39,7 +39,7 @@ Options:
 
     MUTATE_JOBS=2 bash tests/host/rpm/mutate.sh [mutant-id ...]
 
-Seeds 187 defects into a copy of `RpmV2.h` one at a time and checks that the RPM tests catch each one (KILLED). It
+Seeds 200 defects into a copy of `RpmV2.h` one at a time and checks that the RPM tests catch each one (KILLED). It
 takes about 70 minutes with `MUTATE_JOBS=2` on a 4-CPU machine. Survivors that no policy requirement can distinguish
 are listed in the script's `ACCEPTED` table with their reason. `MUTATE_TIMEOUT` (seconds, default 600) limits one run;
 `MUTATE_ALL=1` runs both test binaries for every mutant. Exit status 1: an unexpected survivor or an INVALID /
@@ -60,9 +60,9 @@ INCONCLUSIVE mutant; 2: the unmodified header fails.
 |---|---|
 | `bash tests/host/run.sh` | 3 suites passed |
 | `rpm_tests` | 49 PASS / 0 FAIL / 1 INFO |
-| `policy_tests` | 105 PASS / 0 FAIL / 19 INFO |
+| `policy_tests` | 105 PASS / 0 FAIL / 20 INFO |
 | Firmware simulation | 118/118 scenarios in both builds |
-| `mutate.sh` | 187 mutants |
+| `mutate.sh` | 200 mutants |
 | Dashboard harness | 1009 checks / 0 failed in 37 scenarios |
 | Server check | 469 passed / 0 failed (1 skipped on a machine without IPv6) |
 | ESP32 compile (core 3.3.11, `--warnings all`) | 0 warnings; image 1,229,200 B (default build), 1,282,416 B (bench build with ArduinoOTA); app partition 1,310,720 B |

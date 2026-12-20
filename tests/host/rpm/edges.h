@@ -78,6 +78,7 @@ struct ECfg {
   uint32_t bootUs = 0, bootMs = 0; unsigned seed = 1; bool initLevel = false;
   std::function<ECtl(double)> ctl = [](double) { return ECtl(); };   // argument: simulated time in s
   std::function<void(double, RpmV2&)> hook = nullptr;                // before update(), argument in s
+  std::function<void(uint32_t, double, RpmV2&)> post = nullptr;      // after update(): the nowMs it was given, time in s
 };
 struct ERow {                                                          // one per 100 ms evaluation, after update()
   double t; RpmV2::State st; RpmV2::Shape sh; float rpm, e06, fast; bool amb, trusted, rot, e06Trip, e07Trip, qual;
@@ -114,6 +115,7 @@ inline ERun runEdges(RpmV2& r, const std::vector<Edge>& edges, double T, const E
     const uint32_t nowMs = (uint32_t)(c.bootMs + (uint64_t)std::floor(tick / 1000.0));
     const bool wasOff = g_irq.off;
     r.update(nowMs, us32(tick), k.fuel, k.drive);
+    if (c.post) c.post(nowMs, tick / 1e6, r);
     if (!wasOff && g_irq.off) R.irqOff++;
     const bool m = k.masked || g_irq.off;
     if (masked && !m) unmaskAt = tick;                               // a latched edge is serviced after unmasking

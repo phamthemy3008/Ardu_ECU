@@ -234,7 +234,7 @@ M = [
   ("J05", "ppr-1 doubling band up to 2.3 x", [(DBL1, DBL1.replace("k <= 2.2f", "k <= 2.3f"))]),
   ("J06", "doubling contradicts whatever the age also at ppr 2", [(DBL1, DBL1.replace("ppr_ == 1u && ", ""))]),
   ("J07", "doubling contradicts whatever the age at ppr 2 instead of ppr 1", [(DBL1, DBL1.replace("ppr_ == 1u", "ppr_ == 2u"))]),
-  # E07 timing: a qualified engine under continuing noise is cut within 2.5 s after the crossing (P18aq); the fast
+  # E07 timing: a qualified engine under continuing noise is cut within 2.0 s after the crossing (P18aq); the fast
   # rule trips at the 2nd evaluation (P07c); the loss run is 1.5 s from its first LOST / NO_SIGNAL evaluation and one
   # VALID evaluation starts it again (P07d)
   ("L01", "E07 loss run 2.0 s instead of 1.5 s", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS + 500u) lossTrip_ = true;")]),
@@ -247,6 +247,12 @@ M = [
    [("  bool started_, fuelPrev_, fuel3s_, qualified_, qualRun_, lostRun_, overspeed_, lossTrip_;\n", "  bool started_, fuelPrev_, fuel3s_, qualified_, qualRun_, lostRun_, overspeed_, lossTrip_;\n  uint8_t okRun_ = 0;\n"),
     ("      if (qualified_ && (state_ == LOST_NOISY || state_ == NO_SIGNAL)) {\n", "      if (qualified_ && (state_ == LOST_NOISY || state_ == NO_SIGNAL)) {\n        okRun_ = 0;\n"),
     ("      } else lostRun_ = false;\n", "      } else { if (state_ == VALID) { if (okRun_ < 255u) okRun_++; } if (state_ != VALID || okRun_ >= 2u) lostRun_ = false; }\n")]),
+  ("L08", "fast E07 only from 86 % of the limit", [("lastValid_ >= 0.85f * maxRpm_) {", "lastValid_ >= 0.86f * maxRpm_) {")]),
+  ("L09", "fast E07 from 84 % of the limit", [("lastValid_ >= 0.85f * maxRpm_) {", "lastValid_ >= 0.84f * maxRpm_) {")]),
+  ("L10", "evaluation every 101 ms instead of 100 ms", [("const bool doEval = (uint32_t)(nowMs - lastEvalMs_) >= EVAL_MS;", "const bool doEval = (uint32_t)(nowMs - lastEvalMs_) > EVAL_MS;")]),
+  ("L11", "E07 loss run 1.599 s instead of 1.5 s", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS + 99u) lossTrip_ = true;")]),
+  ("L12", "E07 loss run trips at 1.5 s (>= instead of >)", [("else if ((uint32_t)(nowMs - lostSinceMs_) > LOSS_MS) lossTrip_ = true;", "else if ((uint32_t)(nowMs - lostSinceMs_) >= LOSS_MS) lossTrip_ = true;")]),
+  ("L13", "fast E07 count kept over non-VALID evaluations that do not count", [("      } else lostFast_ = 0;\n", "      } else if (state_ == VALID) lostFast_ = 0;\n")]),
 ]
 
 # Survivors accepted after analysis (no policy requirement distinguishes them; reason printed with the result).
@@ -283,6 +289,9 @@ ACCEPTED = {
   "H19": "while a pair is established the reference is the pair value: a VALID evaluation needs a single train outside "
          "0.4..0.625 x of it and of the kept reference that did not release the pair; the next pair would then establish "
          "at once instead of after a second occurrence (no case in the burst, pair or random-signal tests reaches it)",
+  "L13": "the count is then reset in fewer cases, so it is never lower than before: E07 comes at the same evaluation or "
+         "earlier, never later. It differs only when a non-VALID evaluation that does not count (no edges arriving) lies "
+         "between two that count; no row has that sequence",
 }
 
 TESTS = {f: open(os.path.join(HERE, f)).read() for f in ("sim.h", "edges.h", "rpm_tests.cpp", "policy_tests.cpp")}   # read once

@@ -40,22 +40,25 @@
 //     (step check below): not VALID, E06 value 2 x, and every such evaluation renews the reference at 2 x. This lasts
 //     as long as the train continues and each value is 0.8..1.25 x the one before (0.4..0.625 x the renewed
 //     reference): at constant speed without end (P18ao); during a rise while the measured speed grows by less than
-//     about 25 % per evaluation, so it depends on rate and speed (P18av, no pulse loss): +50k RPM/s from an idle of
-//     22,500 RPM or more stays in it in every run (20,000 RPM: 38 of 48 runs; 15,000 RPM or less: none), +100k RPM/s
-//     from 35,000..40,000 RPM in 58 of 96, +150k RPM/s from 40,000 RPM or less in none; while it lasts E06 trips at
-//     about half the limit (0.51..0.56 x). A value outside the band ends it; a measurement 1.6..2.5 x the kept
-//     reference is still an occurrence, and other checks (up-step, acquisition during a fast rise) can delay VALID
-//     further: the first VALID came at up to 8.3 x the idle speed (the kept reference) at +150k RPM/s. The E06 value
-//     follows the candidate meanwhile: E06 at most 39 ms after the crossing at +50k RPM/s (90 ms at +150k), none
-//     missing. Random pulse loss in this state leaves evaluations without a candidate (E06 value 0) and can let the
-//     reference expire; re-acquisition needs 8 loss-free periods: E06 several seconds late or absent. Measured
+//     about 25 % per evaluation, so it depends on rate and speed. Measured on the grid of P18av (second pulse at 68 %
+//     of the period, no pulse loss): +50k RPM/s from an idle of 22,500 RPM or more stays in it in every run (20,000
+//     RPM: 38 of 48 runs; 15,000 RPM or less: none), +100k RPM/s from 35,000..40,000 RPM in 58 of 96, +150k RPM/s
+//     from 40,000 RPM or less in none; while it lasts E06 trips at about half the limit (0.51..0.56 x; a wider
+//     measurement gave 0.50..0.58 x, and with the second pulse at 80 % of the period and limit 152k the state did not
+//     last at all). A value outside the band ends it; a measurement 1.6..2.5 x the kept reference is still an
+//     occurrence, and other checks (up-step, acquisition during a fast rise) can delay VALID further: the first VALID
+//     came at up to 8.3 x the idle speed (the kept reference) at +150k RPM/s. The E06 value follows the candidate
+//     meanwhile: E06 at most 39 ms after the crossing at +50k RPM/s (90 ms at +150k; 95 ms in the wider measurement),
+//     none missing. Random pulse loss in this state leaves evaluations without a candidate (E06 value 0) and can let
+//     the reference expire; re-acquisition needs 8 loss-free periods: E06 several seconds late or absent. Measured
 //     (P18ar: a 1 s pair at 0.15..0.30 x the limit, 1 / 3 s later +50k RPM/s to 1.1 x the limit, 768 runs per loss
-//     level, window 6 s): 20 % loss - up to 3.7 s late, none missing; 30 % - up to 6.2 s, later than 2 s in 145,
-//     none within 6 s in 10; 40 % - none within 6 s in 238. Extra pulses at random phases that ended before the loss
-//     set in usually give the latencies of pulse loss alone (at most 0.7 s at 40 % loss), but such noise can itself
-//     establish a pair, or extend the step reference to about 2 x (a halving without a pair): in rare runs E06 is
-//     several seconds late or absent (P18as, 40 % loss: later than 1 s in 8 of 1728 runs, worst 5.7 s, none within
-//     6 s in 2; 30 % loss: worst 2.8 s).
+//     level, window 6 s): 20 % loss - up to 3.7 s late, none missing (4.2 s in a wider measurement: pair at
+//     0.12..0.35 x the limit, rise 0.5..3 s later); 30 % - up to 6.2 s, later than 2 s in 145, none within 6 s in 10;
+//     40 % - none within 6 s in 238. Extra pulses at random phases that ended before the loss set in usually give the
+//     latencies of pulse loss alone (at most 0.7 s at 40 % loss), but such noise can itself establish a pair, or
+//     extend the step reference to about 2 x (a halving without a pair): in rare runs E06 is several seconds late or
+//     absent (P18as, 40 % loss: later than 1 s in 8 of 1728 runs, worst 5.7 s, none within 6 s in 2; 30 % loss: worst
+//     2.8 s; a wider measurement: 0.8..2.1 % of the runs at 40 % loss).
 //   Acquisition: newest 8 intervals (<= 500 ms) all single periods within +-15 %. Tracking (window 6 periods, 100..400 ms):
 //   >= 80 % of the window explained as 1..4 periods of its median, else of the last period; newest pulse <= 3
 //   periods old. Re-lock within 2 s of the last VALID: >= 80 % explained as 1..4 periods of the last period, or of the
@@ -87,21 +90,26 @@
 //   Limit: the E06 value is 0 (below) in a non-VALID evaluation that is stormed (no candidate is considered), or that
 //   has no measurement, no self-consistent train with a value <= PLAUSIBLE_MAX_RPM (self-consistent: the newest 8
 //   intervals of the train are single periods within +-15 % and its newest pulse is at most 3 periods old) and no
-//   pair candidate (none is formed for CHATTER), or, at ppr 1, that is the first occurrence of a pair contradicting a
-//   reference set by VALID evaluations (at ppr 2 the pair value then counts when >= 85 % of the limit, above).
-//   Neither E06 path can then trip, however fast the shaft turns. Continuing noise does this: at ppr 1 one extra
-//   pulse at a random phase in about a third or more of the periods (P18al: from 0.20 / 0.25 x the limit, +50k RPM/s
-//   to 1.1 x, not qualified at the start, 32 runs per share: 20 % of the periods - E06 up to 1.3 s late; 30 % - none
-//   within 2 s in 21 runs; 50 % - none in 32; 100 % - none in 20, a false E06 before the crossing in 5); three extra
-//   pulses per period, wider than the floor, likewise (P18au: no E06 in 15..16 of 16 runs per limit 60k..140k and
-//   rate). Over-speed protection is then E07, which needs a qualified engine: every qualified run was cut by E07 or
-//   E06, at most 1.5 s after the true speed crossed the limit when the noise started before the rise (P18am), at most
-//   1.9 s (1862 ms) when it started during the rise (P18ap: later than 1.5 s in 3 / 29 / 89 of 480 runs at 50k / 100k /
-//   150k RPM/s; P18aq checks <= 2.5 s). The latest cuts come when the last VALID value lags the true speed and stays
-//   below 85 % of the limit (no fast E07), the STALE evaluations after it do not count for the 1.5 s run and a
-//   sporadic VALID evaluation restarts it. Not qualified, only W07 (fuel on without a trusted VALID, every 5 s); when
-//   the noise starts with the acceleration the first non-VALID evaluation comes only 0.7..1.5 s (W07 0.8..1.6 s)
-//   before the crossing at +50k RPM/s, 2.0..3.9 s at +20k RPM/s (P18at).
+//   pair candidate (none is formed for CHATTER), or that is the first occurrence of a pair contradicting a reference
+//   set by VALID evaluations: at ppr 1 always; at ppr 2 the pair value of such an occurrence counts when it is
+//   >= 85 % of the limit (above), below that the value is 0 as well when no single train is self-consistent (a pair
+//   value below 85 % of the limit is not an over-speed). Neither E06 path can then trip, however fast the shaft turns.
+//   Continuing noise does this: at ppr 1 one extra pulse at a random phase in about a third or more of the periods
+//   (P18al: from 0.20 / 0.25 x the limit, +50k RPM/s to 1.1 x, not qualified at the start, 32 runs per share: 20 % of
+//   the periods - E06 up to 1.3 s late; 30 % - none within 2 s in 21 runs; 50 % - none in 32; 100 % - none in 20, a
+//   false E06 before the crossing in 5); three extra pulses per period, wider than the floor, likewise (P18au: no E06
+//   in 15..16 of 16 runs per limit 60k..140k and rate). Over-speed protection is then E07, which needs a qualified
+//   engine: every qualified run was cut by E07 or E06, at most 1.9 s after the true speed crossed the limit (latest
+//   1874 ms in the widest measurement). By grid: noise present before the rise, limits 80k / 100k, +50k / +150k RPM/s
+//   (P18am): at most 1.5 s (1476 ms); the same with limit 60k and +100k..+200k RPM/s (P18aw): up to 1774 ms, later
+//   than 1.5 s in 32 / 39 / 62 of 576 runs at 100k / 150k / 200k RPM/s; noise starting during the rise (P18ap): up to
+//   1862 ms, later than 1.5 s in 3 / 29 / 89 of 480 runs at 50k / 100k / 150k RPM/s. P18aq checks <= 2.0 s on these
+//   three grids. The latest cuts come when the last VALID value lags the true speed and stays below 85 % of the limit
+//   (no fast E07), the STALE evaluations after it do not count for the 1.5 s run and a sporadic VALID evaluation
+//   restarts it. Not qualified, only W07 (fuel on without a trusted VALID, every 5 s); when the noise starts with the
+//   acceleration the first non-VALID evaluation comes only 0.7..1.5 s (W07 0.8..1.6 s) before the crossing at +50k
+//   RPM/s, 2.0..3.9 s at +20k RPM/s (P18at: extra pulses 8 % of the period wide; with 100 us pulses in 30 % of the
+//   periods as little as 0.5 s at +50k RPM/s and 1.8 s at +20k RPM/s were measured).
 // ppr: ppr 1 errs on over-read (two pulses per revolution read 2x -> false E06 = fail-safe), ppr 2 errs on
 //   under-read (an evenly spaced single train can be half the true speed; the pair value is then the true speed, which
 //   is why at ppr 2 it counts for E06 from its first occurrence; for the same reason a doubling there is judged as a

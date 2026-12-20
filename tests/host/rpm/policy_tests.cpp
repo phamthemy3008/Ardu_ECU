@@ -484,6 +484,39 @@ static void tLoss(TestOut& o) {
 
 // ------------------------------------------------------------------------------------------------------------
 // P07 E07: noisy loss of a qualified engine (V_Q1), fast rule near the limit (P3), cable break, one missed evaluation
+
+// The module's own evaluations of a run. update() evaluates when RpmV2::EVAL_MS have passed on its millisecond clock
+// since the last evaluation (the first call only starts the clock); the trace repeats that rule next to the run and
+// records the result of each evaluation. sync turns false when state(), rpm() or the E07 flag changed at a loop pass
+// the rule does not call an evaluation: then the trace does not describe the module and the row using it fails.
+struct EvalRec { uint32_t ms; double t; RpmV2::State st; bool e07; float lastValid; };
+struct EvalTrace {
+  std::vector<EvalRec> ev; bool sync = true;
+  int tripAt() const { for (size_t i = 0; i < ev.size(); i++) if (ev[i].e07) return (int)i; return -1; }
+  // number of consecutive evaluations ending at i that are non-VALID (lostOnly: LOST_NOISY / NO_SIGNAL only)
+  int runBefore(int i, bool lostOnly) const {
+    int n = 0;
+    for (; i >= 0; i--, n++) {
+      const RpmV2::State s = ev[i].st;
+      if (lostOnly ? !(s == RpmV2::LOST_NOISY || s == RpmV2::NO_SIGNAL) : s == RpmV2::VALID) break;
+    }
+    return n;
+  }
+  int validBefore(int i) const { int n = 0; for (i--; i >= 0 && ev[i].st == RpmV2::VALID; i--) n++; return n; }   // consecutive VALID evaluations right before i
+};
+static ERun runTraced(RpmV2& r, const std::vector<Edge>& e, double T, ECfg c, EvalTrace& tr) {
+  bool started = false, ptrip = false; uint32_t last = 0; RpmV2::State pst = r.state(); float prpm = r.rpm();
+  c.post = [&](uint32_t nowMs, double t, RpmV2& m) {
+    bool isEval = false;
+    if (!started) { started = true; last = nowMs; }
+    else if ((uint32_t)(nowMs - last) >= RpmV2::EVAL_MS) { last = nowMs; isEval = true; }
+    if (isEval) tr.ev.push_back({nowMs, t, m.state(), m.rpmLostTrip(), m.lastValidRpm()});
+    else if (m.state() != pst || m.rpm() != prpm || m.rpmLostTrip() != ptrip) tr.sync = false;
+    pst = m.state(); prpm = m.rpm(); ptrip = m.rpmLostTrip();
+  };
+  return runEdges(r, e, T, c);
+}
+
 static void tE07(TestOut& o) {
   auto noise = [](double rate, double t0, double t1, unsigned seed) {
     std::mt19937_64 g(seed); std::exponential_distribution<double> ex(rate); std::vector<Edge> e; bool lvl = false;
@@ -536,61 +569,105 @@ static void tE07(TestOut& o) {
   }
   {
     // The fast rule trips at the SECOND consecutive non-VALID evaluation, not at a later one (P07b pins the other side:
-    // one such evaluation does not trip). The rows of the run are the 100 ms evaluations.
+    // one such evaluation does not trip), and only when the last VALID value is at least 85 % of the limit. Counted on
+    // the module's own evaluations (evalTrace), with and without loop jitter and at two phases of the change.
     std::string d; bool ok = true;
     for (int mode : {0, 1}) {                                       // 0 noise, 1 pulses vanish below the floor
-      RpmV2 r; r.configure(1, 40, 160000.0f, true); const double tL = 9.0;
-      Fn rp = spool(140000);
-      auto a = fromIntervals(shaftIntervals(rp, 0, tL * 1e6, {{0, 0.5}}));
-      const std::vector<Edge> e = mode == 0 ? mergeEdges(a, tL * 1e6, noise(20000, tL * 1e6, 12e6, 5))
-                                            : mergeEdges(a, tL * 1e6, fromIntervals(shaftIntervals(rp, tL * 1e6, 12e6, {{0, 0.07}})));
-      ECfg c; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
-      ERun R = runEdges(r, e, 12e6, c);
-      int run = 0, atTrip = -1, validBefore = 0; double tFirst = -1;  // consecutive non-VALID evaluations up to the trip
-      for (const ERow& w : R.rows) {
-        if (w.t < tL - 1.0) continue;
-        if (w.st == RpmV2::VALID) { run = 0; validBefore += w.t < tL; } else { if (run == 0) tFirst = w.t; run++; }
-        if (w.e07Trip) { atTrip = run; break; }
+      int n = 0, good = 0; uint32_t dMin = ~0u, dMax = 0; std::string bad;
+      for (double jit : {0.0, 0.3, 1.0, 2.5}) for (double tL : {9.0, 9.037}) {
+        RpmV2 r; r.configure(1, 40, 160000.0f, true);
+        Fn rp = spool(140000);
+        auto a = fromIntervals(shaftIntervals(rp, 0, tL * 1e6, {{0, 0.5}}));
+        const std::vector<Edge> e = mode == 0 ? mergeEdges(a, tL * 1e6, noise(20000, tL * 1e6, 12e6, 5))
+                                              : mergeEdges(a, tL * 1e6, fromIntervals(shaftIntervals(rp, tL * 1e6, 12e6, {{0, 0.07}})));
+        ECfg c; c.loopJitterMs = jit; c.seed = 7; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
+        EvalTrace tr; ERun R = runTraced(r, e, 12e6, c, tr);
+        const int iT = tr.tripAt(), run = tr.runBefore(iT, false);   // consecutive non-VALID evaluations up to the trip
+        const int iF = iT - run + 1;
+        const bool g = tr.sync && R.qual > 0 && R.qual < tL && R.e06 < 0 && iT >= 0 && run == 2 && tr.validBefore(iF) >= 9 &&
+                       tr.ev[iF].t >= tL && tr.ev[iF].t < tL + 0.35;
+        n++; good += g;
+        if (g) { const uint32_t dd = tr.ev[iT].ms - tr.ev[iF].ms; dMin = std::min(dMin, dd); dMax = std::max(dMax, dd); }
+        else bad += fmt(" [jitter %.1f ms, change %.3f s: sync %d, E07 at non-VALID evaluation %d]", jit, tL, (int)tr.sync, iT >= 0 ? run : -1);
       }
-      const bool g = R.qual > 0 && R.qual < tL && R.e06 < 0 && validBefore >= 9 && atTrip == 2 && R.e07 >= 0 && tFirst >= tL &&
-                     R.e07 - tFirst > 0.05 && R.e07 - tFirst < 0.15;
-      ok = ok && g;
-      d += fmt("%s: E07 at non-VALID evaluation %d of the run, %+.2f s after the first one (%+.2f s after the change); ",
-               mode == 0 ? "noise" : "pulses vanish", atTrip, R.e07 >= 0 && tFirst >= 0 ? R.e07 - tFirst : -1.0, R.e07 >= 0 ? R.e07 - tL : -1.0);
+      ok = ok && good == n;
+      d += fmt("%s: E07 at non-VALID evaluation 2 of the run in %d/%d runs, %u..%u ms after the first one%s; ",
+               mode == 0 ? "noise" : "pulses vanish", good, n, dMin, dMax, bad.c_str());
     }
-    check(o, "P07c", "qualified at 140k (>= 0.85 x 160k), VALID until the signal turns into noise / the pulses vanish: E07 at the 2nd consecutive non-VALID evaluation, one evaluation period after the first",
+    // the 85 % boundary: last VALID value 0.852 x the limit -> fast rule; 0.848 x -> the loss run (below)
+    for (double f : {0.852, 0.848}) {
+      std::string at; bool g = true;
+      for (double L : {160000.0, 100000.0, 60000.0}) {
+        RpmV2 r; r.configure(1, 40, (float)L, true); const double tL = 9.0;
+        Fn rp = spool(f * L);
+        auto a = fromIntervals(shaftIntervals(rp, 0, tL * 1e6, {{0, 0.5}}));
+        ECfg c; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
+        EvalTrace tr; ERun R = runTraced(r, mergeEdges(a, tL * 1e6, noise(20000, tL * 1e6, 12e6, 5)), 12e6, c, tr);
+        const int iT = tr.tripAt(), run = tr.runBefore(iT, false);
+        const double lv = iT >= 0 ? tr.ev[iT].lastValid / L : 0.0;
+        g = g && tr.sync && R.qual > 0 && R.e06 < 0 && iT >= 0 && std::fabs(lv - f) < 0.001 && (f > 0.85 ? run == 2 : run >= 15);
+        at += fmt("%s%d (%.4f x)", at.empty() ? "" : " / ", iT >= 0 ? run : -1, lv);
+      }
+      ok = ok && g;
+      d += fmt("last VALID %.3f x limit (160k / 100k / 60k): E07 at non-VALID evaluation %s; ", f, at.c_str());
+    }
+    check(o, "P07c", "qualified, VALID at 140k (limit 160k) until the signal turns into noise / the pulses vanish: E07 at the 2nd consecutive non-VALID evaluation (module's own evaluations, loop jitter 0 / 0.3 / 1 / 2.5 ms, two phases); last VALID 0.852 x limit: the same; 0.848 x: not (loss run)",
           ok, d);
   }
   {
-    // The loss run below 85 % of the limit (no fast rule): E07 at the first LOST_NOISY / NO_SIGNAL evaluation MORE than
-    // 1.5 s after the first one of the run = the 17th consecutive one with 100 ms evaluations; the STALE evaluations
-    // before the run (3 after a cable break) are not part of it, and ONE VALID evaluation in between starts it again.
+    // The loss run below 85 % of the limit (no fast rule): E07 at the first LOST_NOISY / NO_SIGNAL evaluation whose
+    // time on the module's millisecond clock is MORE than 1.5 s after the first one of the run - the evaluation
+    // before it was not (with exact 100 ms evaluations: the 17th; with a jittering loop they are longer and it is the
+    // 16th). The STALE evaluations before the run (3 after a cable break) are not part of it, and ONE VALID evaluation
+    // in between starts it again.
     std::string d; bool ok = true;
-    for (int mode : {0, 1, 2}) {                                    // 0 cable break, 1 dense random noise, 2 noise - 0.1 s clean - noise
-      RpmV2 r; r.configure(1, 40, 160000.0f, true); const double tL = 9.0, tC = 9.85, tD = 9.95;
-      Fn rp = spool(60000);
-      const auto full = fromIntervals(shaftIntervals(rp, 0, 14e6, {{0, 0.5}}));
-      std::vector<Edge> e = mergeEdges(full, tL * 1e6, mode == 0 ? std::vector<Edge>() : noise(20000, tL * 1e6, 14e6, 5));
-      if (mode == 2) e = mergeEdges(mergeEdges(e, tC * 1e6, full), tD * 1e6, noise(20000, tD * 1e6, 14e6, 6));
-      ECfg c; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
-      ERun R = runEdges(r, e, 14e6, c);
-      int run = 0, stale = 0, atTrip = -1, validAfter = 0, runs = 0; double tFirst = -1;
-      for (const ERow& w : R.rows) {
-        if (w.t < tL - 0.05) continue;
-        const bool lost = w.st == RpmV2::LOST_NOISY || w.st == RpmV2::NO_SIGNAL;
-        if (lost) { if (run == 0) { tFirst = w.t; runs++; } run++; }
-        else { validAfter += w.st == RpmV2::VALID && w.t > tL + 0.05; if (runs == 0) stale += w.st == RpmV2::STALE; run = 0; }
-        if (w.e07Trip) { atTrip = run; break; }
+    for (int mode : {0, 1}) {                                       // 0 cable break, 1 dense random noise
+      int n = 0, good = 0, cMin = 999, cMax = 0, exact = -1; uint32_t dMin = ~0u, dMax = 0; double aMin = 1e9, aMax = -1; std::string bad;
+      for (double jit : {0.0, 0.3, 1.0, 2.5}) for (double tL : {9.0, 9.037}) {
+        RpmV2 r; r.configure(1, 40, 160000.0f, true);
+        const auto full = fromIntervals(shaftIntervals(spool(60000), 0, 14e6, {{0, 0.5}}));
+        const std::vector<Edge> e = mergeEdges(full, tL * 1e6, mode == 0 ? std::vector<Edge>() : noise(20000, tL * 1e6, 14e6, 5));
+        ECfg c; c.loopJitterMs = jit; c.seed = 7; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
+        EvalTrace tr; ERun R = runTraced(r, e, 14e6, c, tr);
+        const int iT = tr.tripAt(), run = tr.runBefore(iT, true), iF = iT - run + 1;
+        int stale = 0; for (int i = iF - 1; i >= 0 && tr.ev[i].st == RpmV2::STALE; i--) stale++;
+        const bool rule = iT >= 0 && run >= 2 && tr.ev[iT].ms - tr.ev[iF].ms > RpmV2::LOSS_MS && tr.ev[iT - 1].ms - tr.ev[iF].ms <= RpmV2::LOSS_MS;
+        const bool g = tr.sync && R.qual > 0 && R.qual < tL && R.e06 < 0 && rule && tr.validBefore(iF - stale) >= 9 &&
+                       (mode == 0 ? stale == 3 : true) && (jit > 0 || run == 17);
+        n++; good += g;
+        if (g) {
+          const uint32_t dd = tr.ev[iT].ms - tr.ev[iF].ms; dMin = std::min(dMin, dd); dMax = std::max(dMax, dd);
+          cMin = std::min(cMin, run); cMax = std::max(cMax, run); if (jit == 0) exact = run;
+          aMin = std::min(aMin, tr.ev[iT].t - tL); aMax = std::max(aMax, tr.ev[iT].t - tL);
+        }
+        else bad += fmt(" [jitter %.1f ms, change %.3f s: sync %d, %d STALE, E07 at LOST / NO_SIGNAL evaluation %d]", jit, tL, (int)tr.sync, stale, iT >= 0 ? run : -1);
       }
-      const double dt = R.e07 >= 0 && tFirst >= 0 ? R.e07 - tFirst : -1.0;
-      const bool g = R.qual > 0 && R.qual < tL && R.e06 < 0 && atTrip == 17 && dt > 1.55 && dt < 1.65 &&
-                     (mode == 0 ? stale == 3 && validAfter == 0 && runs == 1 : mode == 1 ? validAfter == 0 && runs == 1
-                                : validAfter == 1 && runs == 2 && tFirst > tD);
-      ok = ok && g;
-      d += fmt("%s: %d STALE evaluation(s) before the run, %d VALID evaluation(s) after the change, %d run(s), E07 at LOST / NO_SIGNAL evaluation %d of the last run, %+.2f s after its first one (%+.2f s after the change); ",
-               mode == 0 ? "cable break" : mode == 1 ? "noise" : "noise, 0.1 s clean, noise", stale, validAfter, runs, atTrip, dt, R.e07 >= 0 ? R.e07 - tL : -1.0);
+      ok = ok && good == n;
+      d += fmt("%s: E07 at the first LOST / NO_SIGNAL evaluation more than 1500 ms after the first one of the run in %d/%d runs (%u..%u ms after it; evaluation %d..%d of the run, %d without jitter; %.2f..%.2f s after the change)%s%s; ",
+               mode == 0 ? "cable break" : "noise", good, n, dMin, dMax, cMin, cMax, exact, aMin, aMax, mode == 0 ? ", 3 STALE evaluations before the run" : "", bad.c_str());
     }
-    check(o, "P07d", "qualified at 60k (< 0.85 x 160k), cable break / dense noise: E07 at the first LOST / NO_SIGNAL evaluation more than 1.5 s after the first one of the run (the 17th); the STALE evaluations before it do not count; one VALID evaluation in between starts the run again",
+    {                                                               // noise - 0.1 s clean - noise, ten phases of the clean stretch
+      int n = 0, good = 0, one = 0, none = 0, more = 0, restarted = 0; std::string bad;
+      for (double jit : {0.0, 1.0}) for (int ph = 0; ph < 10; ph++) {
+        RpmV2 r; r.configure(1, 40, 160000.0f, true); const double tL = 9.0, tC = 9.80 + 0.01 * ph, tD = tC + 0.1;
+        const auto full = fromIntervals(shaftIntervals(spool(60000), 0, 14e6, {{0, 0.5}}));
+        std::vector<Edge> e = mergeEdges(full, tL * 1e6, noise(20000, tL * 1e6, 14e6, 5));
+        e = mergeEdges(mergeEdges(e, tC * 1e6, full), tD * 1e6, noise(20000, tD * 1e6, 14e6, 6));
+        ECfg c; c.loopJitterMs = jit; c.seed = 7; c.ctl = [&](double t) { ECtl k; k.fuel = t >= 0.5; return k; };
+        EvalTrace tr; ERun R = runTraced(r, e, 14e6, c, tr);
+        const int iT = tr.tripAt(), run = tr.runBefore(iT, true), iF = iT - run + 1;
+        int i1 = -1; for (size_t i = 0; i < tr.ev.size(); i++) if (tr.ev[i].t >= tL && tr.ev[i].st != RpmV2::VALID) { i1 = (int)i; break; }   // first evaluation of the first run
+        int valid = 0; for (int i = std::max(i1, 0); i >= 0 && i < iT; i++) valid += tr.ev[i].st == RpmV2::VALID;
+        const bool rule = iT >= 0 && run >= 2 && tr.ev[iT].ms - tr.ev[iF].ms > RpmV2::LOSS_MS && tr.ev[iT - 1].ms - tr.ev[iF].ms <= RpmV2::LOSS_MS;
+        const bool g = tr.sync && R.qual > 0 && R.qual < tL && R.e06 < 0 && rule && i1 >= 0 && (valid == 0 ? iF == i1 : iF > i1 && tr.ev[iF].t > tC);
+        n++; good += g; one += valid == 1; none += valid == 0; more += valid > 1; restarted += g && valid == 1 && iF > i1;
+        if (!g) bad += fmt(" [jitter %.1f ms, clean from %.2f s: sync %d, %d VALID, E07 at LOST / NO_SIGNAL evaluation %d]", jit, tC, (int)tr.sync, valid, iT >= 0 ? run : -1);
+      }
+      ok = ok && good == n && one >= 4 && restarted == one;
+      d += fmt("noise, 0.1 s clean, noise (%d runs: ten phases of the clean stretch, loop jitter 0 / 1 ms): exactly ONE VALID evaluation in %d runs (none in %d, more in %d); the run started again after it in %d/%d, and in %d/%d runs E07 came at the first LOST / NO_SIGNAL evaluation more than 1500 ms after the first one of the LAST run%s",
+               n, one, none, more, restarted, one, good, n, bad.c_str());
+    }
+    check(o, "P07d", "qualified at 60k (< 0.85 x 160k), cable break / dense noise: E07 at the first LOST / NO_SIGNAL evaluation more than 1.5 s after the first one of the run, not at the one before (module's own evaluations and millisecond clock, loop jitter 0 .. 2.5 ms); the STALE evaluations before it do not count; one VALID evaluation in between starts the run again",
           ok, d);
   }
 }
@@ -2447,7 +2524,7 @@ static DistRun distRun(double L, double S0, Dist md, bool thru, double share, do
   return X;
 }
 static void tNoiseThrough(TestOut& o) {
-  int amN = 0, amBad = 0, apN = 0, apBad = 0; double amLatest = -9, apLatest = -9;   // P18aq
+  int amN = 0, amBad = 0, apN = 0, apBad = 0, awN = 0, awBad = 0; double amLatest = -9, apLatest = -9, awLatest = -9;   // P18aq
   {
     // Not qualified (idle 12k..25k): one extra pulse at a random phase in a share of the periods from t0 on, continuing
     // through the acceleration 2 s later, no pulse loss.
@@ -2516,11 +2593,37 @@ static void tNoiseThrough(TestOut& o) {
              w.lat * 1e3, w.e07 ? "E07" : "E06", w.L / 1000, w.S0 / 1000, w.sh * 100, w.rate / 1000, w.f, w.k, repro * 1e3, reproE07 ? "E07" : "E06");
     info(o, "P18ap", "[known limit] ppr 1, qualified (idle 31k, limit 60k / 80k / 100k), an extra pulse (8 % of the period, >= 43 us up to 1.1 x limit) at a random phase in 20 / 25 / 30 / 50 % of the periods that STARTS during an acceleration at 50k / 100k / 150k RPM/s (when the true speed passes 0.60..0.95 x limit) and continues: time from the true speed crossing the limit to the first E07 or E06 (E07 rule: P18am)", d);
   }
-  check(o, "P18aq", "ppr 1, qualified, an extra pulse at a random phase in a share of the periods continuing through the acceleration (grids of P18am and P18ap): every run qualified before the noise, no trip before the noise, fuel cut by E07 or E06 at most 2.5 s after the true speed crossed the limit",
-        amN > 0 && apN > 0 && amBad == 0 && apBad == 0 && amLatest <= 2.5 && apLatest <= 2.5,
-        fmt("P18am: %d runs, latest cut %s; P18ap: %d runs, latest cut %s; not qualified or tripped before the noise %d / %d",
-            amN, amLatest > 1e8 ? "missing" : fmt("%.0f ms after the crossing", amLatest * 1e3).c_str(), apN,
-            apLatest > 1e8 ? "missing" : fmt("%.0f ms after the crossing", apLatest * 1e3).c_str(), amBad, apBad));
+  {
+    // Qualified as in P18am, limit 60k (idle 31k / 35k): the same noise, or extra pulses of a fixed 60 us, in 20 / 25 /
+    // 30 % of the periods from 6.0 s on; the acceleration at 100k / 150k / 200k RPM/s starts 0.5 / 1 / 2 s after the noise.
+    // No trip is cleared.
+    struct Worst { double lat = -9, S0 = 0, sh = 0, rate = 0, q = 0, nw = 0; int k = 0; bool e07 = false; } w;
+    std::string d;
+    for (double rate : {100000.0, 150000.0, 200000.0}) {
+      int n = 0, by06 = 0, by07 = 0, before = 0, late1 = 0, late15 = 0, bad = 0; double latest = -9;
+      for (double S0 : {31000.0, 35000.0}) for (double sh : {0.20, 0.25, 0.30}) for (double q : {0.5, 1.0, 2.0})
+        for (double nw : {0.0, 60.0}) for (int k = 0; k < 16; k++) {
+          DistOpt op; op.nwUs = nw;
+          const DistRun X = distRun(60000.0, S0, DI_SHARE, true, sh, 0.0, q, 0.0, rate, 6.0, k, false, op);
+          const double t06 = X.R.e06 >= 0 ? X.R.e06 : 1e9, t07 = X.R.e07 >= 0 ? X.R.e07 : 1e9, cut = std::min(t06, t07), lat = cut - X.tLim;
+          const bool b = !(X.R.qual >= 0 && X.R.qual < X.t0) || cut < X.t0;
+          n++; bad += b; awN++; awBad += b; awLatest = std::max(awLatest, lat);
+          if (cut < 1e8) (t06 <= t07 ? by06 : by07)++;
+          before += lat < 0; late1 += lat > 1.0; late15 += lat > 1.5; latest = std::max(latest, lat);
+          if (lat > w.lat) w = {lat, S0, sh, rate, q, nw, k, t07 < t06};
+        }
+      d += fmt("%.0fk RPM/s: %d runs, cut by E07 %d, by E06 %d, before the crossing %d, later than 1 s %d, later than 1.5 s %d, latest %.0f ms, not qualified or tripped before the noise %d; ",
+               rate / 1000, n, by07, by06, before, late1, late15, latest * 1e3, bad);
+    }
+    d += fmt("latest: %.0f ms by %s (idle %.0fk, %.0f %%, %.0fk RPM/s, rise %.1f s after the noise started, extra pulse %s, offset %d)",
+             w.lat * 1e3, w.e07 ? "E07" : "E06", w.S0 / 1000, w.sh * 100, w.rate / 1000, w.q, w.nw > 0 ? "60 us" : "8 % of the period", w.k);
+    info(o, "P18aw", "[known limit] ppr 1, qualified (idle 31k / 35k, limit 60k), an extra pulse (8 % of the period, or 60 us) at a random phase in 20 / 25 / 30 % of the periods that starts 0.5 / 1 / 2 s BEFORE an acceleration at 100k / 150k / 200k RPM/s to 1.1 x limit and continues: time from the true speed crossing the limit to the first E07 or E06 (E07 rule: P18am)", d);
+  }
+  auto cutText = [](double lat) { return lat > 1e8 ? std::string("missing") : fmt("%.0f ms after the crossing", lat * 1e3); };
+  check(o, "P18aq", "ppr 1, qualified, an extra pulse at a random phase in a share of the periods continuing through the acceleration (grids of P18am, P18ap and P18aw): every run qualified before the noise, no trip before the noise, fuel cut by E07 or E06 at most 2.0 s after the true speed crossed the limit",
+        amN > 0 && apN > 0 && awN > 0 && amBad == 0 && apBad == 0 && awBad == 0 && amLatest <= 2.0 && apLatest <= 2.0 && awLatest <= 2.0,
+        fmt("P18am: %d runs, latest cut %s; P18ap: %d runs, latest cut %s; P18aw: %d runs, latest cut %s; not qualified or tripped before the noise %d / %d / %d",
+            amN, cutText(amLatest).c_str(), apN, cutText(apLatest).c_str(), awN, cutText(awLatest).c_str(), amBad, apBad, awBad));
 }
 static void tNoiseEnded(TestOut& o) {
   // Not qualified: a disturbance for 1 s that ends (one extra pulse per period at a random phase, the same in half of the
@@ -2565,7 +2668,8 @@ static void tPairLoss(TestOut& o) {
 }
 static void tNoiseEndedLong(TestOut& o) {
   // As P18an: one extra pulse per period at a random phase (8 %), the same in half of the periods, or three per period (4 %)
-  // for 1 s from t0 = 3 s (at idle: >= 96 us), then random pulse loss; +50k RPM/s 0 / 0.1 / 1.0 s after the end of the
+  // for 1 s from t0 = 3 s (at idle wider than the 40 us floor: 8 % >= 105 us, 4 % >= 52 us), then random pulse loss;
+  // +50k RPM/s 0 / 0.1 / 1.0 s after the end of the
   // noise; limits 60k / 100k / 152k, idle 0.15..0.30 x L, offsets 0..15, window 6 s; next to the same loss alone.
   std::string d;
   for (double p : {0.3, 0.4}) {
