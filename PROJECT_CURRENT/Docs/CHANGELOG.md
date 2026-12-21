@@ -1,6 +1,8 @@
 # Ardu ECU Manual V1 - Changelog & Version History
 
-## [Unreleased]
+## [v8.1] - 2026-12-21
+- **CI/CD Auto Release**: Automatically incremented version to v8.1.
+- Synchronized Web UI v8.1 and Firmware ECU_ManualV1.ino (VER=8.1).
 > Chưa có thay đổi nào dưới đây được chạy trên động cơ thật hoặc board ECU thật (chỉ mô phỏng trên máy tính). Trước lần
 > chạy có nhiên liệu đầu tiên: `PROJECT_CURRENT/Docs/BENCH_DRY_RUN_CHECKLIST.md`. Chi tiết: `PROJECT_CURRENT/README.md`.
 

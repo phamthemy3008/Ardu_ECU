@@ -1,4 +1,4 @@
-# Ardu_ECU — ECU Manual V1 (Version 8.0)
+# Ardu_ECU — ECU Manual V1 (Version 8.1)
 
 ECU (Engine Control Unit) cho động cơ phản lực mô hình mini (Enjet E86), chạy trên vi điều khiển ESP32.
 Phiên bản **Manual V1** tập trung vào điều khiển thủ công qua **Web Serial API**, cập nhật firmware qua USB hoặc **HTTP OTA**.

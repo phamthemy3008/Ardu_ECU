@@ -25,7 +25,7 @@
 #include "esp_rom_gpio.h"
 
 // Single firmware version marker (VER= in telemetry, EV:BOOT)
-#define ECU_FW_VERSION "8.0"
+#define ECU_FW_VERSION "8.1"
 char buildId[9] = "00000000";   // BUILD=: first 8 hex chars of the running image MD5 (set in setup(); zeros = unknown)
 
 // 1 = disable the brown-out detector (old behaviour). Default 0: a supply sag resets the chip cleanly (outputs float low).

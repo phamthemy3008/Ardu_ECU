@@ -1,7 +1,7 @@
-# PROJECT_CURRENT — ECU Manual V1 (Version 8.0)
+# PROJECT_CURRENT — ECU Manual V1 (Version 8.1)
 
-**Trạng thái**: Phiên bản v8.0 (bản cập nhật an toàn — chưa chạy trên động cơ thật, xem cảnh báo bên dưới)  
-**Cập nhật**: 2026-08-24  
+**Trạng thái**: Phiên bản v8.1 (bản cập nhật an toàn — chưa chạy trên động cơ thật, xem cảnh báo bên dưới)  
+**Cập nhật**: 2026-12-21  
 
 > [!WARNING]
 > **Chưa có thay đổi nào của bản cập nhật này (firmware, dashboard, server) được chạy trên động cơ thật hoặc trên board ECU
